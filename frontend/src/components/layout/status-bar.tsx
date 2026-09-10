@@ -7,9 +7,10 @@ export function StatusBar() {
   const navigate = useNavigate()
   const { isRunning, currentPct, currentMsg, events, error } = usePipelineStore()
 
+  const _pct = Number.isFinite(Number(currentPct)) ? Number(currentPct) : 0
   const status = error ? { icon: XCircle, color: "text-red/80", label: "Error" }
     : isRunning ? { icon: Loader2, color: "text-accent-sub", label: "Running" }
-    : currentPct >= 100 || events.some((e) => e.step === "done") ? { icon: CheckCircle2, color: "text-green/80", label: "Done" }
+    : _pct >= 100 || events.some((e) => e.step === "done") ? { icon: CheckCircle2, color: "text-green/80", label: "Done" }
     : { icon: Activity, color: "text-text-faint", label: "Idle" }
 
   const StatusIcon = status.icon
@@ -25,10 +26,10 @@ export function StatusBar() {
             <span className="h-[3px] w-24 shrink-0 overflow-hidden rounded-full bg-white/[0.04]">
               <span
                 className="block h-full rounded-full bg-accent/60 transition-[width] duration-300"
-                style={{ width: `${currentPct}%` }}
+                style={{ width: `${Number.isFinite(Number(currentPct)) ? Number(currentPct) : 0}%` }}
               />
             </span>
-            <span className="shrink-0 font-mono text-[9px] text-text-faint">{Math.round(currentPct)}%</span>
+            <span className="shrink-0 font-mono text-[9px] text-text-faint">{Number.isFinite(Number(currentPct)) ? Math.round(Number(currentPct)) : 0}%</span>
             <span className="min-w-0 truncate text-text-muted">{currentMsg}</span>
           </>
         )}

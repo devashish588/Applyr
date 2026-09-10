@@ -173,17 +173,17 @@ def pipeline_stream(run_id):
     def generate():
         q = _pipeline_queues.get(run_id)
         if not q:
-            yield f"data: {json.dumps({'step':'error','msg':'Run not found'})}\n\n"
+            yield f"data: {json.dumps({'step':'error','msg':'Run not found','pct':0,'status':'error'})}\n\n"
             return
         try:
             while True:
                 try:
                     event = q.get(timeout=120)
                     yield f"data: {json.dumps(event)}\n\n"
-                    if event.get("step") in ("done", "error"):
+                    if event.get("step") in ("done", "error", "blocked", "timeout"):
                         break
                 except queue.Empty:
-                    yield f"data: {json.dumps({'step':'timeout','msg':'No activity'})}\n\n"
+                    yield f"data: {json.dumps({'step':'timeout','msg':'No activity','pct':0,'status':'timeout'})}\n\n"
                     break
         finally:
             _pipeline_queues.pop(run_id, None)
@@ -218,6 +218,7 @@ def _emit_event(run_id: str, step: str, msg: str, pct: int = 0,
             "duration_ms": extra.get("duration_ms"),
             "output": extra.get("output"),
             "error": extra.get("error"),
+            "pct": pct,
         })
     except Exception as e:
         logger.warning(f"[app] Failed to persist pipeline event: {e}")

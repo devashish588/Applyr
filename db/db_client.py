@@ -251,7 +251,8 @@ class DBClient:
                         message     TEXT,
                         duration_ms INTEGER,
                         output_json TEXT,
-                        error       TEXT
+                        error       TEXT,
+                        pct         INTEGER
                     )
                 """)
                 cur.execute("""
@@ -911,10 +912,16 @@ class DBClient:
         conn = self._conn()
         try:
             with conn.cursor() as cur:
+                # pct is nullable for backward compat with old rows
+                pct_val = event.get("pct")
+                try:
+                    pct_val = int(pct_val) if pct_val is not None else None
+                except Exception:
+                    pct_val = None
                 cur.execute("""
                     INSERT INTO pipeline_events
-                    (run_id, timestamp, agent, step, status, message, duration_ms, output_json, error)
-                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                    (run_id, timestamp, agent, step, status, message, duration_ms, output_json, error, pct)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                 """, (
                     run_id,
                     event.get("timestamp"),
@@ -925,11 +932,33 @@ class DBClient:
                     event.get("duration_ms"),
                     json.dumps(event.get("output")) if event.get("output") else None,
                     event.get("error"),
+                    pct_val,
                 ))
             conn.commit()
         except Exception as e:
-            conn.rollback()
-            logger.error(f"[db] save_pipeline_event failed: {e}")
+            # Fallback for deployments without pct column yet (pre-015)
+            try:
+                conn.rollback()
+                with conn.cursor() as cur:
+                    cur.execute("""
+                        INSERT INTO pipeline_events
+                        (run_id, timestamp, agent, step, status, message, duration_ms, output_json, error)
+                        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                    """, (
+                        run_id,
+                        event.get("timestamp"),
+                        event.get("agent"),
+                        event.get("step"),
+                        event.get("status", "running"),
+                        event.get("message"),
+                        event.get("duration_ms"),
+                        json.dumps(event.get("output")) if event.get("output") else None,
+                        event.get("error"),
+                    ))
+                conn.commit()
+            except Exception as e2:
+                conn.rollback()
+                logger.error(f"[db] save_pipeline_event failed: {e2} (original {e})")
         finally:
             self._put_conn(conn)
 
