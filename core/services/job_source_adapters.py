@@ -293,6 +293,32 @@ def ats_adapter(source) -> Tuple[list[dict], str, str | None, int]:
     except Exception as e:
         return [], "PARSER_ERROR", str(e)[:500], 0
 
+def _looks_like_empty_json(text: str) -> bool:
+    """True when text is structurally valid JSON denoting zero jobs ([] or {"jobs": []}).
+
+    Used only to distinguish a legitimate empty extraction (NO_RESULTS) from
+    unparseable model output (PARSER_ERROR). Mirrors the fence handling of the
+    canonical parser without duplicating it.
+    """
+    t = (text or "").strip()
+    if "```" in t:
+        m = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", t)
+        if m:
+            t = m.group(1).strip()
+    try:
+        data = json.loads(t)
+    except Exception:
+        return False
+    if isinstance(data, list):
+        return len(data) == 0
+    if isinstance(data, dict):
+        lists = [v for v in data.values() if isinstance(v, list)]
+        if lists:
+            return all(len(v) == 0 for v in lists)
+        return True
+    return False
+
+
 # SearchAdapter wraps existing web_research_agent per-source site-filtered Tavily call
 def search_adapter(source, profile: dict, resume_data: dict | None) -> Tuple[list[dict], str, str | None, int]:
     # For built-in search sources, we run a site-specific Tavily query (one host only)
@@ -322,46 +348,8 @@ def search_adapter(source, profile: dict, resume_data: dict | None) -> Tuple[lis
     loc = (prefs.get("target_locations") or ["Remote"])[0]
     query = f"({role_str}) {skill_str} {loc} jobs hiring now (site:{host})"
     try:
-        from agents.web_research_agent import _run_tavily
+        from agents.web_research_agent import _run_tavily, _parse_json_safely
         from utils.llm_client import get_llm
-        import json as _json
-        import re as _re
-        import ast as _ast
-        def _local_parse(text: str):
-            t = text.strip()
-            if "```" in t:
-                m = _re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", t)
-                if m:
-                    t = m.group(1).strip()
-            # try JSON
-            try:
-                data = _json.loads(t)
-                if isinstance(data, list):
-                    return data
-                if isinstance(data, dict):
-                    for v in data.values():
-                        if isinstance(v, list):
-                            return v
-                    return [data]
-            except Exception:
-                pass
-            # try array extract
-            m = _re.search(r"\[\s*\{[\s\S]*\}\s*\]", t)
-            if m:
-                try:
-                    return _json.loads(m.group(0))
-                except Exception:
-                    pass
-            # try ast literal_eval for Python repr (tests)
-            try:
-                data = _ast.literal_eval(t)
-                if isinstance(data, list):
-                    return data
-                if isinstance(data, dict):
-                    return [data]
-            except Exception:
-                pass
-            return []
         # Respect missing key -> UNSUPPORTED
         import os
         if not os.getenv("TAVILY_API_KEY"):
@@ -406,9 +394,15 @@ Return ONLY the JSON array, no other text."""
             response = llm.invoke(messages)
         raw_json = getattr(response, "content", str(response)).strip() if hasattr(response, "content") else str(response).strip()
         provider_attempts = getattr(response, "provider_attempts", [])
-        listings = _local_parse(raw_json)
+        if not raw_json:
+            logger.warning("[search_adapter] empty model response from %s (%d raw results)", host, provider_raw)
+            return [], "PROVIDER_ERROR", "Empty model response", provider_raw, provider_attempts
+        listings = _parse_json_safely(raw_json)
         if not listings:
-            return [], "NO_RESULTS", "LLM extracted 0 jobs", provider_raw, provider_attempts
+            if _looks_like_empty_json(raw_json):
+                return [], "NO_RESULTS", "LLM extracted 0 jobs", provider_raw, provider_attempts
+            logger.warning("[search_adapter] unparseable model output from %s: %d chars", host, len(raw_json))
+            return [], "PARSER_ERROR", "LLM output could not be parsed", provider_raw, provider_attempts
         # normalize to standard shape
         out = []
         for j in listings[:15]:

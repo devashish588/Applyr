@@ -30,4 +30,6 @@ main = _mod.main
 # Adapters need low-level helpers for per-source search
 _run_tavily = getattr(_mod, "_run_tavily", None)
 _extract_job_listings = getattr(_mod, "_extract_job_listings", None)
+# Canonical job-extraction parser shared by production search_adapter (single implementation)
+_parse_json_safely = getattr(_mod, "_parse_json_safely", None)
 _JOB_SITE_POOL = getattr(_mod, "_JOB_SITE_POOL", [])

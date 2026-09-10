@@ -2,6 +2,8 @@
 Observability hardening — SEARCH pipeline telemetry (provider raw, LLM, gate, site-mismatch, failure taxonomy)
 NO recall change, NO provider change, stdlib only where possible.
 """
+import json
+
 import pytest
 from unittest.mock import patch, MagicMock
 
@@ -24,7 +26,7 @@ def test_provider_raw_count_recorded():
             m = MagicMock()
             # mock invoke to return content and provider_attempts
             mock_resp = MagicMock()
-            mock_resp.content = str(fake_listings)
+            mock_resp.content = json.dumps(fake_listings)
             mock_resp.provider_attempts = [{"provider": "groq", "attempts": 1, "final_category": "SUCCESS"}]
             m.invoke.return_value = mock_resp
             mllm.return_value = m
