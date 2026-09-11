@@ -317,6 +317,42 @@ def ats_adapter(source) -> Tuple[list[dict], str, str | None, int]:
     except Exception as e:
         return [], "PARSER_ERROR", str(e)[:500], 0
 
+def scrapling_http_adapter(source, profile: dict | None = None, resume_data: dict | None = None) -> Tuple[list[dict], str, str | None, int]:
+    """Phase 21 production path: plain-HTTP Scrapling acquisition (builtin.com only).
+
+    Reuses the hardened fetch+extract implementation from core.services.scrapling_poc
+    (single implementation — no duplicate extractor). Plain HTTP Fetcher only:
+    no browsers, no stealth, no proxies; robots/UA/timeout conventions shared
+    with the other direct adapters. Returns the standard 4-tuple; provider_raw
+    is the extracted page-candidate count on SUCCESS (a listing page has no
+    separate raw-feed count; documented in the Phase 21 report).
+    """
+    _ = profile
+    _ = resume_data
+    host = (getattr(source, "host", "") or "").lower()
+    url = getattr(source, "url", "") or ""
+    if host != "builtin.com":
+        return [], "UNSUPPORTED", "ScraplingHTTPAdapter supports builtin.com only (Phase 21)", 0
+    if not url:
+        return [], "UNSUPPORTED", "missing source URL", 0
+    try:
+        from core.services import scrapling_poc as _poc
+    except Exception as e:
+        return [], "UNSUPPORTED", f"scrapling POC module unavailable: {e}"[:500], 0
+    try:
+        fetched = _poc.fetch_page(url)
+    except Exception as e:
+        return [], "UNKNOWN", f"scrapling fetch failed: {e}"[:500], 0
+    if not fetched.get("ok"):
+        return [], fetched.get("category") or "UNKNOWN", (fetched.get("error") or "")[:500], 0
+    try:
+        jobs, _info = _poc.parse_page("builtin.com", fetched.get("html") or "", url)
+    except Exception as e:
+        return [], "PARSER_ERROR", f"scrapling parse failed: {e}"[:500], 0
+    if not jobs:
+        return [], "NO_RESULTS", "strategies found 0 candidates", 0
+    return jobs, "SUCCESS", None, len(jobs)
+
 def _looks_like_empty_json(text: str) -> bool:
     """True when text is structurally valid JSON denoting zero jobs ([] or {"jobs": []}).
 
@@ -520,6 +556,8 @@ def dispatch(source, profile: dict | None = None, resume_data: dict | None = Non
     adapter = (source.adapter or "").lower()
     if "search" in adapter:
         return _norm(search_adapter(source, profile or {}, resume_data))
+    if "scrapling" in adapter:
+        return _norm(scrapling_http_adapter(source, profile or {}, resume_data))
     if "rss" in adapter:
         return _norm(rss_adapter(source))
     if "json" in adapter:
@@ -538,6 +576,8 @@ def dispatch(source, profile: dict | None = None, resume_data: dict | None = Non
         return _norm(ats_adapter(source))
     if st == "search":
         return _norm(search_adapter(source, profile or {}, resume_data))
+    if st == "scrapling":
+        return _norm(scrapling_http_adapter(source, profile or {}, resume_data))
     return _norm(generic_html_adapter(source))
 
 def _mode_to_adapter(mode: str) -> str:
@@ -552,6 +592,8 @@ def _mode_to_adapter(mode: str) -> str:
         return "ATSAdapter"
     if m == "SEARCH":
         return "SearchAdapter"
+    if m == "SCRAPLING_HTTP":
+        return "ScraplingHTTPAdapter"
     if m == "PLAYWRIGHT":
         return "PlaywrightAdapter"
     return "GenericHTMLAdapter"
@@ -637,7 +679,7 @@ def dispatch_with_policy(source, profile: dict | None = None, resume_data: dict 
         if cat in ("PARSER_ERROR","HTTP_ERROR","BLOCKED","ROBOTS_DISALLOWED","TIMEOUT","NETWORK","UNKNOWN","UNSUPPORTED","AUTH","PAYMENT_REQUIRED","PROVIDER_ERROR"):
             should_fallback = True
         # Also fallback if SUCCESS but 0 jobs and primary was HTML with search allowed? But NO_RESULTS is not failure, don't fallback
-        if should_fallback and search_allowed and primary in ("HTML","RSS","JSON","ATS","PLAYWRIGHT") and cat != "NO_RESULTS":
+        if should_fallback and search_allowed and primary in ("HTML","RSS","JSON","ATS","SCRAPLING_HTTP","PLAYWRIGHT") and cat != "NO_RESULTS":
             # Wellfound direct false already handled, so here direct was allowed but failed
             # Try SEARCH as fallback
             primary_failure = cat

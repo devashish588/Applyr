@@ -1109,7 +1109,7 @@ def api_job_sources_test(source_id):
         duration = int((time.time() - t0) * 1000)
         status = "success" if cat in ("SUCCESS", "NO_RESULTS", "FILTERED") else "failed"
         # Truthful terminology mapping
-        mode_label = {"SEARCH":"Search discovery","HTML":"Direct source","RSS":"RSS feed","JSON":"JSON/API","ATS":"ATS/API"}.get(actual_mode, actual_mode)
+        mode_label = {"SEARCH":"Search discovery","HTML":"Direct source","RSS":"RSS feed","JSON":"JSON/API","ATS":"ATS/API","SCRAPLING_HTTP":"Scraping HTTP"}.get(actual_mode, actual_mode)
         # Site-mismatch for this dry-run (observability only, do not drop)
         site_mismatch_count = 0
         site_mismatch_examples: list[dict] = []

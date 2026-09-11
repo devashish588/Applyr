@@ -377,27 +377,45 @@ def test_robots_refusal_falls_back_truthfully():
     assert provider_raw == 10
 
 
-def test_no_scrapling_dependency():
+def test_scrapling_poc_isolation():
+    # Phase 21: scrapling is installed as a POC-only dependency; production
+    # reuses the single POC extractor via import (no duplicate implementation).
     import importlib.util
     from pathlib import Path
-    assert importlib.util.find_spec("scrapling") is None
+    assert importlib.util.find_spec("scrapling") is not None
     req = Path("requirements.txt").read_text(encoding="utf-8", errors="replace")
-    assert "scrapling" not in req.lower()
+    assert "scrapling[fetchers]" in req.lower()
+    # Exactly one authoritative BuiltIn extraction implementation (Step 8).
+    hits = []
+    for rel in ("core/services/scrapling_poc.py", "core/services/job_source_adapters.py"):
+        src = Path(rel).read_text(encoding="utf-8", errors="replace")
+        hits.append(src.count("def extract_builtin_card("))
+    assert hits == [1, 0], hits
+    # Production adapter reuses it via import, not a copy.
+    prod = Path("core/services/job_source_adapters.py").read_text(encoding="utf-8", errors="replace")
+    assert "from core.services import scrapling_poc" in prod
+    # Orchestrator/service stay free of direct scrapling imports.
+    for rel in ("core/services/job_source_service.py", "pipeline/orchestrator.py"):
+        src = Path(rel).read_text(encoding="utf-8", errors="replace")
+        assert "import scrapling" not in src and "from scrapling" not in src, rel
 
 
 # ================= Shared guarantees =================
 
 def test_other_nine_sources_unchanged():
+    # Phase 21: builtin.com graduated to SCRAPLING_HTTP (see
+    # tests/test_builtin_graduation.py); the remaining SEARCH hosts are unchanged.
     seeded = _seeded()
     assert len(seeded) == 12
     for host in ("linkedin.com", "wellfound.com", "indeed.com", "ycombinator.com",
-                 "builtin.com", "dice.com", "glassdoor.com", "naukri.com", "arc.dev"):
+                 "dice.com", "glassdoor.com", "naukri.com", "arc.dev"):
         s = seeded[host]
         assert s.source_type == "search", host
         assert s.adapter == "SearchAdapter", host
         assert s.primary_mode == "SEARCH", host
         assert s.direct_fetch_allowed is False, host
         assert s.enabled is True, host
+    assert seeded["builtin.com"].primary_mode == "SCRAPLING_HTTP"
 
 
 def test_dispatch_routes_direct_and_never_search():

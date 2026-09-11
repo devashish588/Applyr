@@ -38,6 +38,7 @@ _BUILTIN_FEED_URLS = {
     "weworkremotely.com": ("https://weworkremotely.com/remote-jobs.rss", "rss"),
     "remoteok.com": ("https://remoteok.com/api", "json"),
     "remotive.com": ("https://remotive.com/api/remote-jobs", "json"),
+    "builtin.com": ("https://builtin.com/jobs", "scrapling"),  # Phase 21: graduated listing page
 }
 
 # Map host substring -> (source_type, adapter)
@@ -61,7 +62,7 @@ VALID_FAILURE_CATEGORIES = {
 
 # Source policy vocabulary (single enum)
 SOURCE_ROLES = {"EMPLOYER","JOB_BOARD","AGGREGATOR","ATS","FEED","SEARCH","CUSTOM","UNKNOWN"}
-SOURCE_MODES = {"HTML","RSS","JSON","ATS","SEARCH","PLAYWRIGHT","UNSUPPORTED","AUTO"}
+SOURCE_MODES = {"HTML","RSS","JSON","ATS","SEARCH","SCRAPLING_HTTP","PLAYWRIGHT","UNSUPPORTED","AUTO"}
 
 # Minimal built-in host → policy (source_role, primary_mode, direct_fetch_allowed, search_discovery_allowed)
 # Wellfound and boards → JOB_BOARD SEARCH direct false (must not direct crawl)
@@ -76,7 +77,7 @@ _BUILTIN_POLICY = {
     "dice.com": ("JOB_BOARD","SEARCH", False, True),
     "naukri.com": ("JOB_BOARD","SEARCH", False, True),
     "ycombinator.com": ("JOB_BOARD","SEARCH", False, True),
-    "builtin.com": ("JOB_BOARD","SEARCH", False, True),
+    "builtin.com": ("JOB_BOARD","SCRAPLING_HTTP", True, True),  # Phase 21: graduated to Scrapling HTTP
     "arc.dev": ("JOB_BOARD","SEARCH", False, True),
     "weworkremotely.com": ("AGGREGATOR","RSS", True, True),  # Phase 18: official public RSS feed
     "remoteok.com": ("AGGREGATOR","JSON", True, True),  # Phase 18: official public JSON API
@@ -140,6 +141,8 @@ def _classify_url(url: str, explicit_type: str | None = None) -> tuple[str, str]
         t = explicit_type.lower()
         if t in ("html", "generic"):
             return "html", "GenericHTMLAdapter"
+        if t == "scrapling":
+            return "scrapling", "ScraplingHTTPAdapter"
         if t in ("rss", "feed"):
             return "rss", "RSSAdapter"
         if t in ("json", "api"):
