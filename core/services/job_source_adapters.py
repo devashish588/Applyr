@@ -181,6 +181,18 @@ def rss_adapter(source) -> Tuple[list[dict], str, str | None, int]:
     except Exception as e:
         return [], "PARSER_ERROR", str(e)[:500], 0
 
+def _is_remoteok_notice(j: dict) -> bool:
+    """True when a RemoteOK feed element is the legal/attribution notice, not a job.
+
+    Evidence: RemoteOK's documented live shape is a JSON array whose element [0]
+    is `{"legal": ..., "last_updated": ...}` (confirmed via the publisher's API
+    note plus independent client implementations mirroring the keys exactly).
+    Detection mirrors that contract: "legal" present AND no job "id".
+    Scoped to remoteok.com at the call site; generic behavior for all other
+    hosts is unchanged.
+    """
+    return isinstance(j, dict) and "legal" in j and "id" not in j
+
 def json_adapter(source) -> Tuple[list[dict], str, str | None, int]:
     url = source.url
     status, text, cat = _http_get(url)
@@ -204,13 +216,25 @@ def json_adapter(source) -> Tuple[list[dict], str, str | None, int]:
         if not candidates:
             return [], "NO_RESULTS", "No job array in JSON", 0
         jobs = []
+        # Phase 18C: skip RemoteOK's legal-notice element so it never becomes an
+        # "Unknown Role" default job. Scoped to remoteok.com only.
+        skip_notices = (getattr(source, "host", "") or "").lower() == "remoteok.com"
         for j in candidates[:25]:
             if not isinstance(j, dict):
+                continue
+            if skip_notices and _is_remoteok_notice(j):
                 continue
             title = j.get("title") or j.get("name") or j.get("position") or "Unknown Role"
             company = j.get("company") or j.get("company_name") or j.get("organization") or source.name
             link = j.get("url") or j.get("absolute_url") or j.get("link") or j.get("apply_url") or url
-            loc = j.get("location") or j.get("city") or "Remote"
+            # Phase 18: resolve root-relative links (some public JSON feeds emit paths)
+            # against the feed endpoint so downstream canonical identity sees absolute URLs.
+            try:
+                if isinstance(link, str) and link.startswith("/") and not link.startswith("//"):
+                    link = urljoin(url, link)
+            except Exception:
+                pass
+            loc = j.get("location") or j.get("city") or j.get("candidate_required_location") or "Remote"
             desc = j.get("description") or j.get("content") or j.get("snippet") or j.get("jd_text") or ""
             if isinstance(desc, str):
                 desc = re.sub(r"<[^>]+>", " ", desc)[:1200]

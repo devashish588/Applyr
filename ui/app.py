@@ -1081,14 +1081,31 @@ def api_job_sources_test(source_id):
             pass
         t0 = time.time()
         _dp = dispatch_with_policy(src, profile, resume_data)
-        # Backward compat: dispatch_with_policy now returns 7 with provider_raw_count
-        if isinstance(_dp, tuple) and len(_dp) == 7:
+        # dispatch_with_policy returns 8 values (jobs, cat, err, actual_mode,
+        # fallback_used, primary_failure, provider_raw_count, provider_attempts).
+        # Older 7/6 shapes tolerated for backward compat; anything else is UNKNOWN.
+        provider_attempts: list = []
+        if isinstance(_dp, tuple) and len(_dp) == 8:
+            jobs, cat, err, actual_mode, fallback_used, primary_failure, provider_raw_count, provider_attempts = _dp
+        elif isinstance(_dp, tuple) and len(_dp) == 7:
             jobs, cat, err, actual_mode, fallback_used, primary_failure, provider_raw_count = _dp
         elif isinstance(_dp, tuple) and len(_dp) == 6:
             jobs, cat, err, actual_mode, fallback_used, primary_failure = _dp
             provider_raw_count = len(jobs) if cat in ("SUCCESS", "NO_RESULTS") else 0
         else:
             jobs, cat, err, actual_mode, fallback_used, primary_failure, provider_raw_count = [], "UNKNOWN", "Invalid dispatch", "UNKNOWN", False, None, 0
+        # Sanitize provider attempts for telemetry (no secrets, bounded) — mirrors orchestrator
+        _prov_hist = []
+        try:
+            for pa in (provider_attempts or [])[:6]:
+                if isinstance(pa, dict):
+                    _prov_hist.append({
+                        "provider": str(pa.get("provider") or "")[:20],
+                        "attempts": int(pa.get("attempts") or 0),
+                        "final_category": str(pa.get("final_category") or "")[:20],
+                    })
+        except Exception:
+            _prov_hist = []
         duration = int((time.time() - t0) * 1000)
         status = "success" if cat in ("SUCCESS", "NO_RESULTS", "FILTERED") else "failed"
         # Truthful terminology mapping
@@ -1157,6 +1174,7 @@ def api_job_sources_test(source_id):
             "sample": jobs[:3],
             "fallback_used": fallback_used,
             "primary_failure": primary_failure,
+            "provider_attempts": _prov_hist,
             "direct_fetch_allowed": bool(getattr(src, "direct_fetch_allowed", True)),
             "search_discovery_allowed": bool(getattr(src, "search_discovery_allowed", True)),
         }
