@@ -41,6 +41,67 @@ from email_module.email_templates import build_cold_email
 logger = logging.getLogger(__name__)
 
 
+def reconcile_source_new_duplicates(per_source, all_listings, new_listings, svc=None):
+    """Attribute persisted rows back to their contributing sources (additive).
+
+    Semantics (existing terminology, meanings unchanged):
+      jobs_found: per-source adapter-extracted candidates (pre-gate).
+      gate_eligible / normalized / jobs_normalized: gate survivors (JOB+UNDETERMINED).
+      jobs_duplicate (source): gate survivors of this source that produced NO
+        new persisted row (already in DB, or collapsed as a same-run repeat).
+      jobs_new (source): gate survivors of this source that produced a
+        persisted row. A canonical observed by several sources counts as new
+        for the FIRST contributing source only (per_source order); the others
+        count it as duplicate.
+      jobs_inserted (run): rows persisted this run == sum(source jobs_new).
+
+    Invariants: per source, jobs_new + jobs_duplicate == jobs_normalized;
+    across sources, sum(jobs_new) == len(new_listings) == jobs_inserted.
+    Mutates the per-source res dicts in place; when svc is given, refreshes
+    each source's job_source_runs row via finish_source_run(run_row_id, res)
+    so the counts survive finalization. Dedup/insert behavior untouched.
+    """
+    try:
+        surviving = set()
+        for j in new_listings or []:
+            try:
+                u = j.get("url") if isinstance(j, dict) else None
+            except Exception:
+                u = None
+            if u:
+                surviving.add(u)
+        remaining = set(surviving)
+        for res in per_source or []:
+            try:
+                sid = res.get("source_id") if isinstance(res, dict) else None
+                src_urls = [j.get("url") for j in (all_listings or [])
+                            if isinstance(j, dict) and j.get("_source_id") == sid and j.get("url")]
+            except Exception:
+                src_urls = []
+            new_here = 0
+            for u in src_urls:
+                if u in remaining:
+                    new_here += 1
+                    remaining.discard(u)
+            try:
+                if isinstance(res, dict):
+                    res["jobs_new"] = new_here
+                    res["jobs_duplicate"] = len(src_urls) - new_here
+                    res["duplicate_count"] = res["jobs_duplicate"]
+            except Exception:
+                pass
+            if svc is not None:
+                try:
+                    rid = res.get("run_row_id") if isinstance(res, dict) else None
+                    if rid:
+                        svc.finish_source_run(rid, res)
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    return per_source
+
+
 class Orchestrator:
     """Main pipeline orchestrator - coordinates all agents."""
 
@@ -267,6 +328,10 @@ class Orchestrator:
             self._emit("discover", "Searching for jobs...", agent="web_research")
             job_listings = self._step_discover(triggered_by, job_text, job_file)
             self.results["jobs_found"] = len(job_listings)
+            # Full gate-survivor list (with per-source _source_id tags) for later
+            # source-level new/duplicate reconciliation; job_listings is reassigned
+            # to batch representatives below, so snapshot before grouping.
+            all_gate_survivors = list(job_listings)
 
             if not job_listings:
                 logger.warning("[orchestrator] No jobs found -- pipeline ending early")
@@ -344,6 +409,17 @@ class Orchestrator:
                         )
             except Exception as e:
                 logger.warning(f"[orchestrator] attribution (duplicates) failed: {e}")
+
+            # 33.2 Source-level new/duplicate reconciliation (additive, no recall change):
+            # attribute each surviving canonical to its first contributing source
+            # so per-source jobs_new/jobs_duplicate reconcile with run-level
+            # jobs_inserted, and refresh the persisted source-run rows.
+            try:
+                from core.services.job_source_service import get_job_source_service as _gsvc2
+                reconcile_source_new_duplicates(self.results.get("sources") or [],
+                                                all_gate_survivors, new_listings, _gsvc2())
+            except Exception as e:
+                logger.warning(f"[orchestrator] source new/dup reconciliation failed: {e}")
 
             # STEP 3: process each job
             applied_count = 0
@@ -606,6 +682,7 @@ class Orchestrator:
                         _prov_hist = []
                     res = {
                         "source_id": src.id,
+                        "run_row_id": rid,
                         "status": status,
                         "adapter": actual_adapter,
                         "mode": actual_mode,
@@ -715,7 +792,7 @@ class Orchestrator:
                     except Exception:
                         _actual_adapter = getattr(src, "adapter", "SearchAdapter")
                         _actual_mode = "UNKNOWN"
-                    res = {"source_id": src.id, "status": "failed", "adapter": _actual_adapter, "mode": _actual_mode,
+                    res = {"source_id": src.id, "run_row_id": rid, "status": "failed", "adapter": _actual_adapter, "mode": _actual_mode,
                            "jobs_found": 0, "jobs_normalized": 0, "non_job_filtered": 0, "jobs_new": 0, "jobs_duplicate": 0,
                            "failure_category": "UNKNOWN", "error": safe, "duration_ms": duration, "fallback_used": False,
                            "provider_raw_count": 0, "llm_extracted_count": 0, "site_mismatch_count": 0, "site_mismatch_examples": [],

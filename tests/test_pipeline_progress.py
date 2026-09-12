@@ -7,19 +7,45 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 # Backend: save/get pct
+def _ensure_pipeline_events_schema(db):
+    """Idempotently ensure pipeline_events exists on the TEST database.
+
+    Mirrors db.db_client._init_schema's pipeline_events DDL verbatim (plus the
+    015 pct guard) because _init_schema skips creation when a jobs table
+    already exists — which is exactly the state of the disposable TEST DB.
+    TEST-DB only; never executed against production (callers use the guarded
+    require_isolated_test_db client).
+    """
+    conn = db._conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS pipeline_events (
+                    id          SERIAL PRIMARY KEY,
+                    run_id      TEXT NOT NULL,
+                    timestamp   TEXT NOT NULL,
+                    agent       TEXT,
+                    step        TEXT,
+                    status      TEXT DEFAULT 'running',
+                    message     TEXT,
+                    duration_ms INTEGER,
+                    output_json TEXT,
+                    error       TEXT,
+                    pct         INTEGER
+                )
+            """)
+        conn.commit()
+    finally:
+        db._put_conn(conn)
+
+
 def test_save_get_pct_persists():
-    # Use isolated test DB via TEST_DATABASE_URL
+    # Isolated TEST database only — fail closed (skip) when unavailable.
+    # NEVER production: require_isolated_test_db skips instead of falling back.
     import os
-    from dotenv import load_dotenv
-    load_dotenv(Path(__file__).parent.parent / ".env", override=True)
-    if not os.getenv("TEST_DATABASE_URL"):
-        prod = os.getenv("DATABASE_URL", "")
-        if "/neondb?" in prod:
-            os.environ["TEST_DATABASE_URL"] = prod.replace("/neondb?", "/applyr_test?")
-        elif "/neondb" in prod:
-            os.environ["TEST_DATABASE_URL"] = prod.replace("/neondb", "/applyr_test")
-    from db.db_client import get_db
-    db = get_db()
+    from tests.conftest import require_isolated_test_db
+    db = require_isolated_test_db()
+    _ensure_pipeline_events_schema(db)
     # Use a unique run_id
     run_id = f"test-pct-{os.urandom(4).hex()}"
     db.start_run_log(run_id, "test")
@@ -43,17 +69,10 @@ def test_save_get_pct_persists():
 
 def test_old_null_pct_readable():
     # Old rows with NULL pct should be readable (no error) — handles both pre- and post-015
-    import os
-    from dotenv import load_dotenv
-    load_dotenv(Path(__file__).parent.parent / ".env", override=True)
-    if not os.getenv("TEST_DATABASE_URL"):
-        prod = os.getenv("DATABASE_URL", "")
-        if "/neondb?" in prod:
-            os.environ["TEST_DATABASE_URL"] = prod.replace("/neondb?", "/applyr_test?")
-        elif "/neondb" in prod:
-            os.environ["TEST_DATABASE_URL"] = prod.replace("/neondb", "/applyr_test")
-    from db.db_client import get_db
-    db = get_db()
+    # Isolated TEST database only — fail closed (skip) when unavailable.
+    from tests.conftest import require_isolated_test_db
+    db = require_isolated_test_db()
+    _ensure_pipeline_events_schema(db)
     conn = db._conn()
     try:
         with conn.cursor() as cur:
@@ -77,6 +96,52 @@ def test_old_null_pct_readable():
             conn.rollback()
     finally:
         db._put_conn(conn)
+
+def test_missing_test_db_never_selects_production(monkeypatch):
+    # Fail-closed proof: with no TEST URL derivable, the guard skips instead
+    # of constructing any client — production is never contacted.
+    import psycopg2
+    from tests.conftest import require_isolated_test_db
+    monkeypatch.delenv("TEST_DATABASE_URL", raising=False)
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@localhost:5432/proddb")
+    calls = []
+    real_connect = psycopg2.connect
+    def _recording_connect(*a, **k):
+        calls.append((a, k))
+        return real_connect(*a, **k)
+    monkeypatch.setattr(psycopg2, "connect", _recording_connect)
+    try:
+        require_isolated_test_db()
+        raise AssertionError("expected an explicit skip when TEST DB is unavailable")
+    except BaseException as e:
+        assert "production" in str(e).lower() or "unavailable" in str(e).lower(), str(e)[:200]
+    assert calls == [], f"no DB connection may be attempted, got {calls}"
+
+
+def test_testdb_auth_failure_never_mutates_production(monkeypatch):
+    # Fail-closed proof: broken TEST auth skips; the production URL is never
+    # used for any connection attempt (auth errors are reported, not hidden).
+    import psycopg2
+    from psycopg2 import OperationalError
+    from tests.conftest import require_isolated_test_db
+    monkeypatch.setenv("TEST_DATABASE_URL", "postgresql://tester:wrong@localhost:5432/applyr_test")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://owner:secret@prod-host:5432/neondb")
+    seen = []
+    def _failing_pool(*a, **k):
+        seen.append((a, k))
+        raise OperationalError("password authentication failed for user tester")
+    monkeypatch.setattr(psycopg2.pool, "ThreadedConnectionPool", _failing_pool)
+    try:
+        require_isolated_test_db()
+        raise AssertionError("expected an explicit skip on TEST auth failure")
+    except BaseException as e:
+        msg = str(e).lower()
+        assert "unavailable" in msg or "authentication failed" in msg or "refusing" in msg, str(e)[:200]
+    assert seen, "expected at least the TEST pool attempt before skipping"
+    for a, k in seen:
+        blob = str(a) + str(k)
+        assert "neondb" not in blob and "prod-host" not in blob, blob[:200]
+
 
 def test_emit_event_persists_pct():
     # Regression for caller gap: _emit_event must pass pct into save_pipeline_event
