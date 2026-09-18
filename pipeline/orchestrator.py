@@ -1021,6 +1021,25 @@ class Orchestrator:
             conn = db._conn()
         except Exception:
             conn = None
+        # Batched read prefetch (Phase 31): collapse N url_exists + N
+        # find_candidates round-trips into ~2 queries with IDENTICAL results
+        # (same predicates, same evaluation order, no writes in between).
+        # Any prefetch failure falls back to the per-job path below.
+        _prefetched_urls = None
+        _prefetched_cands = None
+        if jobs:
+            try:
+                _prefetched_urls = db.urls_exist([
+                    j.get("url") or f"{j.get('company','')}-{j.get('title','')}" for j in jobs
+                ])
+            except Exception:
+                _prefetched_urls = None
+            if resolver and conn:
+                try:
+                    _prefetched_cands = resolver.find_candidates_batch(
+                        [j.get("company") or "" for j in jobs], conn)
+                except Exception:
+                    _prefetched_cands = None
         for job in jobs:
             url = job.get("url") or f"{job.get('company','')}-{job.get('title','')}"
             # In-batch duplicate check (same underlying job observed via different hosts in same pipeline run)
@@ -1036,7 +1055,11 @@ class Orchestrator:
                     continue
             except Exception:
                 pass
-            if db.url_exists(url):
+            if _prefetched_urls is not None:
+                _exists = url in _prefetched_urls
+            else:
+                _exists = db.url_exists(url)
+            if _exists:
                 try:
                     _batch_seen.add(batch_key)  # type: ignore
                 except Exception:
@@ -1045,7 +1068,11 @@ class Orchestrator:
             # Cross-host tiered identity vs DB: if same underlying job exists via different host, treat as duplicate
             if resolver and conn:
                 try:
-                    candidates = resolver.find_candidates(job, conn)
+                    if _prefetched_cands is not None:
+                        candidates = list(_prefetched_cands.get(
+                            (job.get("company") or "").strip().lower(), []))
+                    else:
+                        candidates = resolver.find_candidates(job, conn)
                     hit = resolver.resolve(job, candidates)
                     if hit is not None:
                         try:

@@ -668,6 +668,24 @@ class DBClient:
         finally:
             self._put_conn(conn)
 
+    def urls_exist(self, urls: list) -> set:
+        """Batched url_exists (Phase 31): one round-trip for N URLs.
+
+        Returns the subset of `urls` already present in jobs. Read-only;
+        result is identical to calling url_exists() per URL (exact-equality
+        predicate, no writes). Empty input returns empty set.
+        """
+        urls = [u for u in (urls or []) if u]
+        if not urls:
+            return set()
+        conn = self._conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT url FROM jobs WHERE url = ANY(%s)", (urls,))
+                return {r[0] for r in cur.fetchall()}
+        finally:
+            self._put_conn(conn)
+
     def job_exists(self, url: str) -> bool:
         return self.url_exists(url)
 

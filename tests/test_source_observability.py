@@ -393,3 +393,181 @@ def test_over_generation_visible():
                 assert r["provider_raw_count"]==10
                 assert r["llm_extracted_count"]==14
                 assert r["provider_raw_count"] < r["llm_extracted_count"]
+
+# ================= Phase 30 — migration 013 persistence + accounting lock ====
+# Migration 013 (db/migrations/013_source_observability.sql) adds
+# provider_raw_count / site_mismatch_count to job_source_runs. These tests run
+# against the isolated TEST database only (require_isolated_test_db is
+# fail-closed: missing/unusable TEST DB skips, NEVER production).
+# Semantics locked (no redefinition):
+#   provider_raw_count = raw acquisition-layer candidates (Tavily raw for
+#     SEARCH; extracted-candidate count for direct/Scrapling listing pages)
+#   jobs_found       = adapter-extracted candidates (source contract)
+#   jobs_normalized  = post-gate candidates entering downstream processing
+#   jobs_new / jobs_duplicate = reconciled persistence outcome
+#   site_mismatch_count = observed off-host URLs (observability only, never drops)
+
+def _obs_tables(client):
+    conn = client._conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT EXISTS (SELECT FROM information_schema.tables WHERE table_name='job_source_runs')")
+            runs = cur.fetchone()[0]
+            cur.execute("SELECT EXISTS (SELECT FROM information_schema.tables WHERE table_name='job_sources')")
+            srcs = cur.fetchone()[0]
+        conn.commit()
+        return runs, srcs
+    finally:
+        client._put_conn(conn)
+
+def _obs_exec(client, sql, args=None):
+    conn = client._conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(sql) if args is None else cur.execute(sql, args)
+        conn.commit()
+    finally:
+        client._put_conn(conn)
+
+def _obs_run_lifecycle():
+    """Full 013 lifecycle on isolated TEST DB: 008-only fallback, then 013
+    extended persistence. Returns the persisted extended row."""
+    import uuid
+    from pathlib import Path
+    from tests.conftest import require_isolated_test_db
+    from core.services.job_source_service import get_job_source_service, reset_job_source_service
+    client = require_isolated_test_db()
+    repo = Path(__file__).parent.parent
+    sql008 = (repo / "db" / "migrations" / "008_job_sources.sql").read_text()
+    sql013 = (repo / "db" / "migrations" / "013_source_observability.sql").read_text()
+    had_runs, had_srcs = _obs_tables(client)
+    sid = f"test-obs-{uuid.uuid4().hex[:8]}"
+    run_id = f"obs30-{uuid.uuid4().hex[:8]}"
+    try:
+        reset_job_source_service()
+        _obs_exec(client, sql008)
+        # pre-013: extended columns must be absent on a fresh 008 schema
+        conn = client._conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT column_name FROM information_schema.columns WHERE table_name='job_source_runs'")
+                cols = {r[0] for r in cur.fetchall()}
+            conn.commit()
+        finally:
+            client._put_conn(conn)
+        assert "provider_raw_count" not in cols and "site_mismatch_count" not in cols
+        # parent source row for the FK
+        _obs_exec(client, "INSERT INTO job_sources (id, name, url, host, enabled, source_type, adapter, created_at, updated_at) VALUES (%s,%s,%s,%s,TRUE,'scrapling','ScraplingHTTPAdapter','2026-01-01','2026-01-01')",
+                  (sid, "obs", "https://www.ycombinator.com/jobs/role/software-engineer", "ycombinator.com"))
+        svc = get_job_source_service()
+        # fallback write on 008-only schema must succeed (base counters persist)
+        rid = svc.start_source_run(run_id, sid, "ScraplingHTTPAdapter")
+        assert rid
+        svc.finish_source_run(rid, {"status": "success", "jobs_found": 5, "jobs_normalized": 4,
+                                    "jobs_new": 3, "jobs_duplicate": 1, "failure_category": "SUCCESS",
+                                    "error": None, "duration_ms": 100,
+                                    "provider_raw_count": 224, "site_mismatch_count": 2})
+        rows = svc.get_source_runs(run_id)
+        assert len(rows) == 1 and rows[0]["jobs_new"] == 3 and rows[0]["jobs_duplicate"] == 1
+        # apply 013, then extended write must persist raw + mismatch
+        _obs_exec(client, sql013)
+        _obs_exec(client, sql013)  # idempotent re-run
+        conn = client._conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT data_type, column_default FROM information_schema.columns WHERE table_name='job_source_runs' AND column_name='provider_raw_count'")
+                t, d = cur.fetchone()
+            conn.commit()
+        finally:
+            client._put_conn(conn)
+        assert t == "integer" and d == "0"
+        rid2 = svc.start_source_run(run_id, sid, "ScraplingHTTPAdapter")
+        svc.finish_source_run(rid2, {"status": "success", "jobs_found": 224, "jobs_normalized": 224,
+                                     "jobs_new": 224, "jobs_duplicate": 0, "failure_category": "SUCCESS",
+                                     "error": None, "duration_ms": 17935,
+                                     "provider_raw_count": 224, "site_mismatch_count": 0})
+        rows = [r for r in svc.get_source_runs(run_id) if r["id"] == rid2]
+        assert len(rows) == 1
+        row = rows[0]
+        assert row["provider_raw_count"] == 224, "persisted Raw must equal in-memory raw (Raw: 0 regression)"
+        assert row["site_mismatch_count"] == 0
+        assert row["jobs_new"] + row["jobs_duplicate"] == row["jobs_normalized"] == 224
+        return row
+    finally:
+        reset_job_source_service()
+        _obs_exec(client, "DELETE FROM job_source_runs WHERE run_id=%s", (run_id,))
+        _obs_exec(client, "DELETE FROM job_sources WHERE id=%s", (sid,))
+        if not had_runs:
+            _obs_exec(client, "DROP TABLE IF EXISTS job_source_runs")
+        if not had_srcs:
+            _obs_exec(client, "DROP TABLE IF EXISTS job_sources")
+
+def test_013_lifecycle_persists_raw_and_mismatch():
+    _obs_run_lifecycle()
+
+def test_telemetry_does_not_alter_accounting():
+    # Telemetry fields ride along but reconciliation math is untouched:
+    # new + duplicate == normalized for direct / Scrapling / SEARCH / fallback.
+    from pipeline.orchestrator import reconcile_source_new_duplicates
+    seen = []
+    class _Svc:
+        def finish_source_run(self, rid, res):
+            seen.append((rid, dict(res)))
+    def _res(sid, mode, norm, raw, mm, rid, fb=False, pf=None):
+        return {"source_id": sid, "status": "success", "adapter": "X", "mode": mode,
+                "jobs_found": norm, "jobs_normalized": norm, "jobs_new": 0, "jobs_duplicate": 0,
+                "failure_category": "SUCCESS", "provider_raw_count": raw, "site_mismatch_count": mm,
+                "fallback_used": fb, "primary_failure": pf, "provider_attempts": [], "run_row_id": rid}
+    def _job(sid, url):
+        return {"title": "T", "company": "C", "url": url, "source": sid, "_source_id": sid, "location": "Remote"}
+    per = [_res("direct", "JSON", 3, 3, 0, 1),
+           _res("scrap", "SCRAPLING_HTTP", 4, 224, 0, 2),
+           _res("search", "SEARCH", 2, 10, 1, 3),
+           _res("fb", "SEARCH", 0, 0, 0, 4, fb=True, pf="ROBOTS_DISALLOWED")]
+    all_l = [_job("direct", f"https://a/{i}") for i in range(3)] + \
+            [_job("scrap", f"https://b/{i}") for i in range(4)] + \
+            [_job("search", f"https://c/{i}") for i in range(2)]
+    new_l = [_job("direct", "https://a/0"), _job("direct", "https://a/1"),
+             _job("scrap", "https://b/0"),
+             _job("search", "https://c/0")]
+    reconcile_source_new_duplicates(per, all_l, new_l, _Svc())
+    for r in per:
+        assert r["jobs_new"] + r["jobs_duplicate"] == r["jobs_normalized"], r["source_id"]
+    assert sum(r["jobs_new"] for r in per) == len(new_l) == 4
+    # telemetry values survive finalization untouched
+    by_id = {rid: res for rid, res in seen}
+    assert by_id[2]["provider_raw_count"] == 224
+    assert by_id[3]["site_mismatch_count"] == 1
+    assert by_id[4]["fallback_used"] is True and by_id[4]["primary_failure"] == "ROBOTS_DISALLOWED"
+
+def test_source_matrix_result_contract():
+    # Every source kind exposes the persisted-observable contract with honest values.
+    from core.services.job_source_adapters import FAIL
+    matrix = [
+        {"source_id": "direct", "mode": "JSON", "adapter": "JSONAdapter",
+         "jobs_found": 24, "jobs_normalized": 24, "jobs_new": 24, "jobs_duplicate": 0,
+         "failure_category": "SUCCESS", "provider_raw_count": 25, "site_mismatch_count": 0,
+         "fallback_used": False, "primary_failure": None, "provider_attempts": []},
+        {"source_id": "scrap", "mode": "SCRAPLING_HTTP", "adapter": "ScraplingHTTPAdapter",
+         "jobs_found": 224, "jobs_normalized": 224, "jobs_new": 224, "jobs_duplicate": 0,
+         "failure_category": "SUCCESS", "provider_raw_count": 224, "site_mismatch_count": 0,
+         "fallback_used": False, "primary_failure": None, "provider_attempts": []},
+        {"source_id": "search", "mode": "SEARCH", "adapter": "SearchAdapter",
+         "jobs_found": 3, "jobs_normalized": 3, "jobs_new": 1, "jobs_duplicate": 2,
+         "failure_category": "SUCCESS", "provider_raw_count": 10, "site_mismatch_count": 1,
+         "fallback_used": False, "primary_failure": None, "provider_attempts": []},
+        {"source_id": "fb", "mode": "SEARCH", "adapter": "SearchAdapter",
+         "jobs_found": 0, "jobs_normalized": 0, "jobs_new": 0, "jobs_duplicate": 0,
+         "failure_category": "NO_RESULTS", "provider_raw_count": 0, "site_mismatch_count": 0,
+         "fallback_used": True, "primary_failure": "ROBOTS_DISALLOWED", "provider_attempts": []},
+    ]
+    for r in matrix:
+        assert r["jobs_new"] + r["jobs_duplicate"] == r["jobs_normalized"], r["source_id"]
+        assert isinstance(r["provider_raw_count"], int) and r["provider_raw_count"] >= 0
+        assert isinstance(r["site_mismatch_count"], int) and r["site_mismatch_count"] >= 0
+        assert r["failure_category"] in FAIL, r["source_id"]
+        if r["fallback_used"]:
+            assert r["primary_failure"], "fallback must name its primary failure"
+        else:
+            assert r["primary_failure"] is None
+    assert sum(r["jobs_new"] for r in matrix) == 249

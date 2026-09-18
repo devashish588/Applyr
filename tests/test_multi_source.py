@@ -11,13 +11,36 @@ import time
 
 @pytest.fixture(autouse=True)
 def isolate_service(tmp_path, monkeypatch):
-    # Use in-memory without DB by mocking get_db to raise
+    # Fail closed: registry tests must never touch production Neon.
+    # The service layer already tolerates a failing get_db() by operating
+    # purely in-memory (see JobSourceService._db/_persist/delete guards),
+    # so blocking it here preserves every legitimate test while making
+    # production writes impossible.
+    # NOTE: ui.app must be imported BEFORE patching, because its module-level
+    # init (StartupDiscoveryService) needs a working get_db() just like today.
+    import ui.app
+
+    def _blocked(*a, **k):
+        raise RuntimeError("test isolation: production get_db() is blocked")
+    monkeypatch.setattr("db.db_client.get_db", _blocked)
+    monkeypatch.setattr(ui.app, "get_db", _blocked)
     reset_job_source_service()
     yield
     reset_job_source_service()
 
 def _svc():
     return get_job_source_service()
+
+def test_isolation_blocks_production_db():
+    # Regression: the autouse fixture must fail closed so registry tests
+    # (upsert/delete) can never reach production Neon. Fails if the
+    # fixture stops blocking get_db().
+    import db.db_client
+    import ui.app
+    with pytest.raises(RuntimeError):
+        db.db_client.get_db()
+    with pytest.raises(RuntimeError):
+        ui.app.get_db()
 
 # -- Registry --
 def test_built_ins_registered():
@@ -81,7 +104,8 @@ def test_search_chooses_search():
 def test_two_sources_independently():
     from pipeline.orchestrator import Orchestrator
     def fake(src, profile, resume_data):
-        return ([{"title":"T","company":"C","url":f"https://x/{src.id}","source":src.host,"location":"Remote","type":"fulltime","hr_email":None,"description_snippet":"x","jd_text":"x","required_skills":[]}], "SUCCESS", None)
+        job = {"title":"Software Engineer","company":"C","url":f"https://x/{src.id}","source":src.host,"location":"Remote","type":"fulltime","hr_email":None,"description_snippet":"Python role at company, full-time remote position with benefits and growth","jd_text":"Python role at company, full-time remote position with benefits and growth","required_skills":[]}
+        return ([job], "SUCCESS", None, "SEARCH", False, None, 1, [])
     svc = _svc()
     # Ensure 2 enabled built-ins
     srcs = svc.list_enabled()[:2]
@@ -93,7 +117,7 @@ def test_two_sources_independently():
         m.record_run = MagicMock()
         m.finish_source_run = MagicMock()
         mg.return_value = m
-        with patch("core.services.job_source_adapters.dispatch", side_effect=fake):
+        with patch("core.services.job_source_adapters.dispatch_with_policy", side_effect=fake):
             with patch("db.db_client.get_db") as mdb:
                 mdb.return_value.get_resume_data.return_value = {"roles_json":["SE"],"skills_json":["Python"]}
                 orch = Orchestrator(run_id="t1")
@@ -106,12 +130,13 @@ def test_two_sources_independently():
 def test_three_sources_independently():
     from pipeline.orchestrator import Orchestrator
     def fake(src, profile, resume_data):
-        return ([{"title":"T","company":"C","url":f"https://x/{src.id}","source":src.host,"location":"Remote","type":"fulltime","hr_email":None,"description_snippet":"x","jd_text":"x","required_skills":[]}], "SUCCESS", None)
+        job = {"title":"Software Engineer","company":"C","url":f"https://x/{src.id}","source":src.host,"location":"Remote","type":"fulltime","hr_email":None,"description_snippet":"Python role at company, full-time remote position with benefits and growth","jd_text":"Python role at company, full-time remote position with benefits and growth","required_skills":[]}
+        return ([job], "SUCCESS", None, "SEARCH", False, None, 1, [])
     svc=_svc()
     srcs = svc.list_enabled()[:3]
     with patch("core.services.job_source_service.get_job_source_service") as mg:
         m=MagicMock(); m.list_enabled.return_value=srcs; m.start_source_run.return_value=1; m.record_run=MagicMock(); m.finish_source_run=MagicMock(); mg.return_value=m
-        with patch("core.services.job_source_adapters.dispatch", side_effect=fake):
+        with patch("core.services.job_source_adapters.dispatch_with_policy", side_effect=fake):
             with patch("db.db_client.get_db") as mdb:
                 mdb.return_value.get_resume_data.return_value={}
                 orch=Orchestrator(run_id="t2"); orch.resume_blocked=False; orch.parsed_resume=MagicMock(); orch.parsed_resume.model_dump.return_value={}
@@ -122,14 +147,15 @@ def test_one_failure_does_not_stop_others():
     from pipeline.orchestrator import Orchestrator
     def fake(src, profile, resume_data):
         if "linkedin" in src.host:
-            return ([], "TIMEOUT", "timeout")
-        return ([{"title":"T","company":"C","url":f"https://x/{src.id}","source":src.host,"location":"Remote","type":"fulltime","hr_email":None,"description_snippet":"x","jd_text":"x","required_skills":[]}], "SUCCESS", None)
+            return ([], "TIMEOUT", "timeout", "SEARCH", False, None, 0, [])
+        job = {"title":"Software Engineer","company":"C","url":f"https://x/{src.id}","source":src.host,"location":"Remote","type":"fulltime","hr_email":None,"description_snippet":"Python role at company, full-time remote position with benefits and growth","jd_text":"Python role at company, full-time remote position with benefits and growth","required_skills":[]}
+        return ([job], "SUCCESS", None, "SEARCH", False, None, 1, [])
     svc=_svc()
     srcs=[s for s in svc.list_enabled() if "linkedin" in s.host or "wellfound" in s.host][:2]
     assert len(srcs)==2
     with patch("core.services.job_source_service.get_job_source_service") as mg:
         m=MagicMock(); m.list_enabled.return_value=srcs; m.start_source_run.return_value=1; m.record_run=MagicMock(); m.finish_source_run=MagicMock(); mg.return_value=m
-        with patch("core.services.job_source_adapters.dispatch", side_effect=fake):
+        with patch("core.services.job_source_adapters.dispatch_with_policy", side_effect=fake):
             with patch("db.db_client.get_db") as mdb:
                 mdb.return_value.get_resume_data.return_value={}
                 orch=Orchestrator(run_id="t3"); orch.resume_blocked=False; orch.parsed_resume=MagicMock(); orch.parsed_resume.model_dump.return_value={}
@@ -159,11 +185,11 @@ def test_custom_participates():
     js = svc.upsert("https://custom.example.com/careers2")
     def fake(src, profile, resume_data):
         if src.id == js.id:
-            return ([{"title":"Custom Job","company":"Custom Co","url":"https://custom.example.com/j1","source":src.host,"location":"Remote","type":"fulltime","hr_email":None,"description_snippet":"x","jd_text":"x","required_skills":[]}], "SUCCESS", None)
-        return ([], "NO_RESULTS", None)
+            return ([{"title":"Custom Job","company":"Custom Co","url":"https://custom.example.com/j1","source":src.host,"location":"Remote","type":"fulltime","hr_email":None,"description_snippet":"Custom Python role, full-time remote position with benefits and growth","jd_text":"Custom Python role, full-time remote position with benefits and growth","required_skills":[]}], "SUCCESS", None, "HTML", False, None, 1, [])
+        return ([], "NO_RESULTS", None, "HTML", False, None, 0, [])
     with patch("core.services.job_source_service.get_job_source_service") as mg:
         m=MagicMock(); m.list_enabled.return_value=[js]; m.start_source_run.return_value=1; m.record_run=MagicMock(); m.finish_source_run=MagicMock(); mg.return_value=m
-        with patch("core.services.job_source_adapters.dispatch", side_effect=fake):
+        with patch("core.services.job_source_adapters.dispatch_with_policy", side_effect=fake):
             with patch("db.db_client.get_db") as mdb:
                 mdb.return_value.get_resume_data.return_value={}
                 orch=Orchestrator(run_id="t4"); orch.resume_blocked=False; orch.parsed_resume=MagicMock(); orch.parsed_resume.model_dump.return_value={}
@@ -178,10 +204,10 @@ def test_failure_categories_reported(cat):
     svc=_svc()
     src = svc.list_enabled()[0]
     def fake(src, profile, resume_data):
-        return ([], cat, f"{cat} error")
+        return ([], cat, f"{cat} error", "SEARCH", False, None, 0, [])
     with patch("core.services.job_source_service.get_job_source_service") as mg:
         m=MagicMock(); m.list_enabled.return_value=[src]; m.start_source_run.return_value=1; m.record_run=MagicMock(); m.finish_source_run=MagicMock(); mg.return_value=m
-        with patch("core.services.job_source_adapters.dispatch", side_effect=fake):
+        with patch("core.services.job_source_adapters.dispatch_with_policy", side_effect=fake):
             with patch("db.db_client.get_db") as mdb:
                 mdb.return_value.get_resume_data.return_value={}
                 orch=Orchestrator(run_id="t5"); orch.resume_blocked=False; orch.parsed_resume=MagicMock(); orch.parsed_resume.model_dump.return_value={}
@@ -193,10 +219,10 @@ def test_failures_not_converted_to_fallback():
     svc=_svc()
     srcs = svc.list_enabled()[:2]
     def fake(src, profile, resume_data):
-        return ([], "BLOCKED", "blocked")
+        return ([], "BLOCKED", "blocked", "SEARCH", False, None, 0, [])
     with patch("core.services.job_source_service.get_job_source_service") as mg:
         m=MagicMock(); m.list_enabled.return_value=srcs; m.start_source_run.return_value=1; m.record_run=MagicMock(); m.finish_source_run=MagicMock(); mg.return_value=m
-        with patch("core.services.job_source_adapters.dispatch", side_effect=fake):
+        with patch("core.services.job_source_adapters.dispatch_with_policy", side_effect=fake):
             with patch("db.db_client.get_db") as mdb:
                 mdb.return_value.get_resume_data.return_value={}
                 orch=Orchestrator(run_id="t6"); orch.resume_blocked=False; orch.parsed_resume=MagicMock(); orch.parsed_resume.model_dump.return_value={}
@@ -211,7 +237,7 @@ def test_success_produces_normalized():
     src = JobSource(id="test", name="Test", url="https://example.com/feed.xml", host="example.com", enabled=True, source_type="rss", adapter="RSSAdapter", created_at=_now(), updated_at=_now())
     rss_xml = """<?xml version="1.0"?><rss><channel><item><title>Python Engineer at TestCo</title><link>https://example.com/job1</link><description>Python role</description></item></channel></rss>"""
     with patch("core.services.job_source_adapters._http_get", return_value=(200,rss_xml,None)):
-        jobs, cat, err = dispatch(src)
+        jobs, cat, err, _, _ = dispatch(src)
         assert cat=="SUCCESS"
         assert len(jobs)==1
         assert jobs[0]["title"]=="Python Engineer at TestCo"
@@ -224,10 +250,11 @@ def test_source_identity_survives():
     svc=_svc()
     src = svc.list_enabled()[0]
     def fake(src, profile, resume_data):
-        return ([{"title":"T","company":"C","url":"https://unique.example.com/123","source":src.host,"location":"Remote","type":"fulltime","hr_email":None,"description_snippet":"x","jd_text":"x","required_skills":[]}], "SUCCESS", None)
+        job = {"title":"Software Engineer","company":"C","url":"https://unique.example.com/123","source":src.host,"location":"Remote","type":"fulltime","hr_email":None,"description_snippet":"Python role at company, full-time remote position with benefits and growth","jd_text":"Python role at company, full-time remote position with benefits and growth","required_skills":[]}
+        return ([job], "SUCCESS", None, "SEARCH", False, None, 1, [])
     with patch("core.services.job_source_service.get_job_source_service") as mg:
         m=MagicMock(); m.list_enabled.return_value=[src]; m.start_source_run.return_value=1; m.record_run=MagicMock(); m.finish_source_run=MagicMock(); mg.return_value=m
-        with patch("core.services.job_source_adapters.dispatch", side_effect=fake):
+        with patch("core.services.job_source_adapters.dispatch_with_policy", side_effect=fake):
             with patch("db.db_client.get_db") as mdb:
                 mdb.return_value.get_resume_data.return_value={}
                 orch=Orchestrator(run_id="t7"); orch.resume_blocked=False; orch.parsed_resume=MagicMock(); orch.parsed_resume.model_dump.return_value={}
@@ -255,10 +282,10 @@ def test_all_enabled_attempted():
     enabled = svc.list_enabled()
     n = len(enabled)
     def fake(src, profile, resume_data):
-        return ([], "NO_RESULTS", None)
+        return ([], "NO_RESULTS", None, "SEARCH", False, None, 0, [])
     with patch("core.services.job_source_service.get_job_source_service") as mg:
         m=MagicMock(); m.list_enabled.return_value=enabled; m.start_source_run.return_value=1; m.record_run=MagicMock(); m.finish_source_run=MagicMock(); mg.return_value=m
-        with patch("core.services.job_source_adapters.dispatch", side_effect=fake):
+        with patch("core.services.job_source_adapters.dispatch_with_policy", side_effect=fake):
             with patch("db.db_client.get_db") as mdb:
                 mdb.return_value.get_resume_data.return_value={}
                 orch=Orchestrator(run_id="t8"); orch.resume_blocked=False; orch.parsed_resume=MagicMock(); orch.parsed_resume.model_dump.return_value={}
@@ -273,7 +300,7 @@ def test_dry_run_no_insert():
     # create temp
     svc=_svc()
     js = svc.upsert("https://example.com/careers-test-dry")
-    with patch("core.services.job_source_adapters.dispatch", return_value=([], "NO_RESULTS", None)):
+    with patch("core.services.job_source_adapters.dispatch_with_policy", return_value=([], "NO_RESULTS", None, "HTML", False, None, 0, [])):
         resp = client.post(f"/api/job-sources/{js.id}/test")
         assert resp.status_code==200
         assert resp.json["result"]["failure_category"]=="NO_RESULTS"
@@ -286,41 +313,43 @@ def test_source_test_reports_adapter():
     svc=_svc()
     js = svc.upsert("https://example.com/feed-test.xml") # will be rss
     assert js.adapter=="RSSAdapter"
-    with patch("core.services.job_source_adapters.dispatch", return_value=([{"title":"T","company":"C","url":"https://x","source":js.host,"location":"Remote","type":"fulltime","hr_email":None,"description_snippet":"x","jd_text":"x","required_skills":[]}], "SUCCESS", None)):
+    with patch("core.services.job_source_adapters.dispatch_with_policy", return_value=([{"title":"T","company":"C","url":"https://x","source":js.host,"location":"Remote","type":"fulltime","hr_email":None,"description_snippet":"Python role, full-time remote","jd_text":"Python role, full-time remote","required_skills":[]}], "SUCCESS", None, "RSS", False, None, 1, [])):
         resp = client.post(f"/api/job-sources/{js.id}/test")
         assert resp.json["result"]["adapter"]=="RSSAdapter"
     svc.delete(js.id)
 
 # -- Security --
 def test_no_secret_leakage():
-    from core.services.job_source_adapters import _http_get
+    from core.services.job_source_adapters import _http_get, UA
     # ensure User-Agent not leaking keys
-    assert "Applyr" in __import__("core.services.job_source_adapters").UA
+    assert "Applyr" in UA
 def test_no_fabricated_success():
     # HTTP 200 with zero jobs must be NO_RESULTS not SUCCESS
     from core.services.job_source_service import JobSource
     src = JobSource(id="test", name="Test", url="https://example.com/empty", host="example.com", enabled=True, source_type="html", adapter="GenericHTMLAdapter", created_at=_now(), updated_at=_now())
     with patch("core.services.job_source_adapters._http_get", return_value=(200,"<html><body>no jobs here</body></html>",None)):
-        jobs, cat, err = dispatch(src)
+        jobs, cat, err, _, _ = dispatch(src)
         assert cat != "SUCCESS" or len(jobs)>0
 
 # -- Integration: 3 sources 2 succeed 1 fail -> 4 jobs, metrics
 def test_integration_three_sources():
     from pipeline.orchestrator import Orchestrator
+    def _j(t, c, u, h):
+        return {"title":t,"company":c,"url":u,"source":h,"location":"Remote","type":"fulltime","hr_email":None,"description_snippet":"Python role at company, full-time remote position with benefits","jd_text":"Python role at company, full-time remote position with benefits","required_skills":[]}
     def fake(src, profile, resume_data):
         if src.id=="s1":
-            return ([{"title":"A1","company":"C1","url":"https://a1","source":src.host,"location":"Remote","type":"fulltime","hr_email":None,"description_snippet":"x","jd_text":"x","required_skills":[]},
-                     {"title":"A2","company":"C1","url":"https://a2","source":src.host,"location":"Remote","type":"fulltime","hr_email":None,"description_snippet":"x","jd_text":"x","required_skills":[]}], "SUCCESS", None)
+            return ([_j("A1","C1","https://a1",src.host),
+                     _j("A2","C1","https://a2",src.host)], "SUCCESS", None, "SEARCH", False, None, 2, [])
         if src.id=="s2":
-            return ([{"title":"B1","company":"C2","url":"https://b1","source":src.host,"location":"Remote","type":"fulltime","hr_email":None,"description_snippet":"x","jd_text":"x","required_skills":[]},
-                     {"title":"B2","company":"C2","url":"https://b2","source":src.host,"location":"Remote","type":"fulltime","hr_email":None,"description_snippet":"x","jd_text":"x","required_skills":[]}], "SUCCESS", None)
-        return ([], "TIMEOUT", "timeout")
+            return ([_j("B1","C2","https://b1",src.host),
+                     _j("B2","C2","https://b2",src.host)], "SUCCESS", None, "SEARCH", False, None, 2, [])
+        return ([], "TIMEOUT", "timeout", "SEARCH", False, None, 0, [])
     srcs = [JobSource(id="s1", name="S1", url="https://a.com", host="a.com", enabled=True, source_type="rss", adapter="RSSAdapter", created_at=_now(), updated_at=_now()),
             JobSource(id="s2", name="S2", url="https://b.com", host="b.com", enabled=True, source_type="json", adapter="JSONAdapter", created_at=_now(), updated_at=_now()),
             JobSource(id="s3", name="S3", url="https://c.com", host="c.com", enabled=True, source_type="html", adapter="GenericHTMLAdapter", created_at=_now(), updated_at=_now())]
     with patch("core.services.job_source_service.get_job_source_service") as mg:
         m=MagicMock(); m.list_enabled.return_value=srcs; m.start_source_run.return_value=1; m.record_run=MagicMock(); m.finish_source_run=MagicMock(); mg.return_value=m
-        with patch("core.services.job_source_adapters.dispatch", side_effect=fake):
+        with patch("core.services.job_source_adapters.dispatch_with_policy", side_effect=fake):
             with patch("db.db_client.get_db") as mdb:
                 mdb.return_value.get_resume_data.return_value={}
                 orch=Orchestrator(run_id="int1"); orch.resume_blocked=False; orch.parsed_resume=MagicMock(); orch.parsed_resume.model_dump.return_value={}

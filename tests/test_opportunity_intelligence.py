@@ -476,12 +476,36 @@ def test_shortlisting_no_mutation():
     assert job == snapshot
 
 
-def test_shortlisting_competition_background_remain_unknown(mod_conn):
+def test_competition_background_determined_on_sufficient_evidence(mod_conn):
+    # Phase 33 contract (OPTION B): deterministic structured evidence sufficient
+    # under a signal's documented rules yields the determined level; UNKNOWN is
+    # reserved for genuinely insufficient inputs (see golden *_unknown.json +
+    # test_all_signals_unknown_on_empty_input below). A remote posting with
+    # explicit requirements clears every signal's UNKNOWN gate.
     from core.services.opportunity_intelligence_service import get_opportunity_intelligence_service
     jid = _make_job(mod_conn, "sig-unchanged")
     o = get_opportunity_intelligence_service().build_for_job({"id": jid, "title": "E", "company": "Acme", "location": "Remote", "jd_text": "Requirements:\n- Python\n- SQL", "url": "https://example.com/x"})
-    assert o.competition_intensity.level.value == "UNKNOWN"
-    assert o.background_fit_sensitivity.level.value == "UNKNOWN"
+    assert o.competition_intensity.level.value == "MODERATE"
+    assert o.competition_intensity.status.value == "DETERMINED"
+    assert len(o.competition_intensity.evidence) >= 2
+    assert o.background_fit_sensitivity.level.value == "LOW"
+    assert o.background_fit_sensitivity.status.value == "DETERMINED"
+
+
+def test_all_signals_unknown_on_empty_input():
+    # Boundary lock for the OPTION B contract: with no parseable evidence every
+    # signal must stay UNKNOWN/UNDETERMINED (never a default determined level).
+    from core.services.job_intelligence_service import get_job_intelligence_service
+    from core.services.opportunity_intelligence_service import (
+        evaluate_competition_intensity, evaluate_background_fit_sensitivity,
+        evaluate_shortlisting_strictness)
+    profile = get_job_intelligence_service().build_job_intelligence(
+        {"title": "", "company": "", "location": "", "jd_text": "", "url": ""})
+    for sig in (evaluate_competition_intensity(profile),
+                evaluate_background_fit_sensitivity(profile),
+                evaluate_shortlisting_strictness(profile)):
+        assert sig.level.value == "UNKNOWN"
+        assert sig.status.value == "UNDETERMINED"
 
 
 # False positives: must NOT become HIGH
@@ -546,8 +570,14 @@ def test_api_shortlisting_determined(mod_conn):
         assert r.status_code == 200
         j = r.get_json()["opportunity_intelligence"]
         assert j["shortlisting_strictness"]["level"] in ("LOW", "MODERATE", "HIGH")
-        assert j["competition_intensity"]["level"] == "UNKNOWN"
-        assert j["background_fit_sensitivity"]["level"] == "UNKNOWN"
+        # Phase 33 contract (OPTION B): 3+ years + transferable skills determine
+        # competition HIGH; generic tech background determines LOW. UNKNOWN is
+        # reserved for insufficient evidence, not for these inputs.
+        assert j["competition_intensity"]["level"] == "HIGH"
+        assert j["competition_intensity"]["status"] == "DETERMINED"
+        assert len(j["competition_intensity"]["evidence"]) >= 3
+        assert j["background_fit_sensitivity"]["level"] == "LOW"
+        assert j["background_fit_sensitivity"]["status"] == "DETERMINED"
 
 
 def _evaluate_bg(job_dict):
@@ -772,7 +802,11 @@ def test_api_background_determined(mod_conn):
         j = r.get_json()["opportunity_intelligence"]
         assert j["background_fit_sensitivity"]["level"] == "HIGH"
         assert j["background_fit_sensitivity"]["status"] == "DETERMINED"
-        assert j["competition_intensity"]["level"] == "UNKNOWN"
+        # Phase 33 contract (OPTION B): remote + explicit requirements determine
+        # competition MODERATE (mixed pool), not UNKNOWN.
+        assert j["competition_intensity"]["level"] == "MODERATE"
+        assert j["competition_intensity"]["status"] == "DETERMINED"
+        assert len(j["competition_intensity"]["evidence"]) >= 2
 
 
 def test_persistence_background_preserves_shortlisting(mod_conn):
@@ -789,7 +823,11 @@ def test_persistence_background_preserves_shortlisting(mod_conn):
     loaded = svc.get_for_job(jid)
     assert loaded.background_fit_sensitivity.level.value == saved.background_fit_sensitivity.level.value
     assert loaded.shortlisting_strictness.level.value == saved.shortlisting_strictness.level.value
-    assert loaded.competition_intensity.level.value == "UNKNOWN"
+    # Phase 33 contract (OPTION B): competition determines MODERATE here and
+    # must round-trip through persistence like the other signals.
+    assert saved.competition_intensity.level.value == "MODERATE"
+    assert loaded.competition_intensity.level.value == "MODERATE"
+    assert loaded.competition_intensity.status.value == "DETERMINED"
 
 
 def test_shortlisting_regression_after_phase18():

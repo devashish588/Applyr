@@ -76,9 +76,28 @@ class TestCompletionBanner:
         assert "Pipeline completed — {jobs?.length" not in self._content()
 
     def test_run_result_wording(self):
+        # Phase 26 contract (locked): run-result wording is scope-explicit.
+        # Current-run discovered/extracted, current-run new, already-known,
+        # and library total must be visually distinct strings — never a bare
+        # "N jobs found" that conflates run scope with library scope.
         c = self._content()
-        assert "jobs found" in c
-        assert "new jobs" in c
+        # current-run discovered/extracted wording
+        assert "jobs extracted" in c
+        # current-run new wording
+        assert "new ·" in c
+        # already-known wording
+        assert "already known" in c
+        # library total is clearly separate from run counts
+        assert "Job Library" in c
+        # tailoring/draft counts are marked as this-run
+        assert "Tailored:" in c
+        assert "Drafts prepared" in c
+        assert "this run" in c
+        # existing application backlog is clearly separate
+        assert "existing backlog" in c
+        # old scope-conflating literals must be gone
+        assert "jobs found" not in c
+        assert "new jobs" not in c
 
     def test_library_kpi_present(self):
         assert "Library:" in self._content()

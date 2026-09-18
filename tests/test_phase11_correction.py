@@ -139,7 +139,10 @@ class TestOfferOutcome:
         svc.set_outcome(app["id"],"REJECTED")
         assert svc.get_application(app["id"])["current_state"]=="CLOSED"
     def test_offer_not_auto_accepted(self, mod_conn):
-        jid=_create_job(mod_conn); from core.services.application_service import ApplicationService; svc=ApplicationService(); app=svc.create_application(job_id=jid); svc.apply_application(app["id"]); svc.patch_state(app["id"],"OFFER")
+        # Phase 33: reach OFFER via the legal chain (APPLIED->INTERVIEW->FINAL->OFFER;
+        # direct APPLIED->OFFER is intentionally rejected per ALLOWED_TRANSITIONS and
+        # test_no_applied_to_offer_via_event). Intent preserved: outcome stays NONE.
+        jid=_create_job(mod_conn); from core.services.application_service import ApplicationService; svc=ApplicationService(); app=svc.create_application(job_id=jid); svc.apply_application(app["id"]); svc.patch_state(app["id"],"INTERVIEW"); svc.patch_state(app["id"],"FINAL"); svc.patch_state(app["id"],"OFFER")
         conn=_get_conn()
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("SELECT outcome FROM application_outcomes WHERE application_id=%s", (app["id"],))
