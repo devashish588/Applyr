@@ -318,23 +318,75 @@ def ats_adapter(source) -> Tuple[list[dict], str, str | None, int]:
         return [], "PARSER_ERROR", str(e)[:500], 0
 
 def scrapling_http_adapter(source, profile: dict | None = None, resume_data: dict | None = None) -> Tuple[list[dict], str, str | None, int]:
-    """Phase 21 production path: plain-HTTP Scrapling acquisition (builtin.com only).
+    """Production Scrapling HTTP acquisition (builtin.com + ycombinator.com).
 
-    Reuses the hardened fetch+extract implementation from core.services.scrapling_poc
-    (single implementation — no duplicate extractor). Plain HTTP Fetcher only:
-    no browsers, no stealth, no proxies; robots/UA/timeout conventions shared
-    with the other direct adapters. Returns the standard 4-tuple; provider_raw
-    is the extracted page-candidate count on SUCCESS (a listing page has no
-    separate raw-feed count; documented in the Phase 21 report).
+    Reuses hardened fetch+extract implementations from scrapling_poc / yc_scrapling_poc
+    (single implementation per host — no duplicate extractor). Plain HTTP Fetcher only:
+    no browsers/stealth/proxies; robots/UA/timeout shared. For ycombinator.com the
+    bounded slice mechanism (Phase 27) aggregates baseline + up to 8 sidebar links
+    exposed by the baseline page. Returns standard 4-tuple; provider_raw is
+    extracted candidate count on SUCCESS.
     """
     _ = profile
     _ = resume_data
     host = (getattr(source, "host", "") or "").lower()
     url = getattr(source, "url", "") or ""
-    if host != "builtin.com":
-        return [], "UNSUPPORTED", "ScraplingHTTPAdapter supports builtin.com only (Phase 21)", 0
+    if host not in ("builtin.com", "ycombinator.com", "www.ycombinator.com"):
+        return [], "UNSUPPORTED", "ScraplingHTTPAdapter supports builtin.com and ycombinator.com only", 0
+    if host == "www.ycombinator.com":
+        host = "ycombinator.com"
     if not url:
         return [], "UNSUPPORTED", "missing source URL", 0
+    # --- ycombinator.com bounded slicing (Phase 27) ---
+    if host == "ycombinator.com":
+        try:
+            from core.services import yc_scrapling_poc as _ypoc
+        except Exception as e:
+            return [], "UNSUPPORTED", f"yc scrapling POC unavailable: {e}"[:500], 0
+        try:
+            fetched = _ypoc.fetch_page(url)
+        except Exception as e:
+            return [], "UNKNOWN", f"yc fetch failed: {e}"[:500], 0
+        if not fetched.get("ok"):
+            return [], fetched.get("category") or "UNKNOWN", (fetched.get("error") or "")[:500], 0
+        try:
+            jobs, _info = _ypoc.parse_yc_page(fetched.get("html") or "", url, host)
+        except Exception as e:
+            return [], "PARSER_ERROR", f"yc parse failed: {e}"[:500], 0
+        if not jobs:
+            return [], "NO_RESULTS", "strategies found 0 candidates", 0
+        # Bounded slice enumeration (max 8 additional, total max 9)
+        try:
+            slice_links = _ypoc.extract_yc_sidebar_links(fetched.get("html") or "", url)
+        except Exception:
+            slice_links = []
+        if slice_links and len(slice_links) > 8:
+            logger.warning("[scrapling] ycombinator sidebarLinks %d exceeds bound 8, truncating to 8", len(slice_links))
+            slice_links = slice_links[:8]
+        # Aggregate with URL dedup
+        seen = {j.get("url") for j in jobs if j.get("url")}
+        aggregated = list(jobs)
+        for _title, href in slice_links[:8]:
+            try:
+                # Policy gate already inside fetch_page, but double-check
+                ok, _ = _ypoc.check_policy(href)
+                if not ok:
+                    continue
+                f2 = _ypoc.fetch_page(href)
+                if not f2.get("ok"):
+                    continue
+                more, _ = _ypoc.parse_yc_page(f2.get("html") or "", href, host)
+                for mj in more:
+                    u = mj.get("url")
+                    if u and u not in seen:
+                        seen.add(u)
+                        aggregated.append(mj)
+            except Exception:
+                continue
+        if not aggregated:
+            return [], "NO_RESULTS", "strategies found 0 candidates", 0
+        return aggregated, "SUCCESS", None, len(aggregated)
+    # --- builtin.com (Phase 21) ---
     try:
         from core.services import scrapling_poc as _poc
     except Exception as e:

@@ -4,6 +4,7 @@ import { Compass, Star, MapPin, ExternalLink } from "lucide-react"
 import { motion, AnimatePresence } from "framer-motion"
 import { Topbar } from "@/components/layout/topbar"
 import { useJobs, useJobDetail } from "@/hooks/use-jobs"
+import { useDashboard } from "@/hooks/use-dashboard"
 import { runPipeline, pasteJD } from "@/api/pipeline"
 import { cn, sanitizeCompany, scoreColor, scoreBgColor, scoreLabel, statusLabel, statusColor, truncate } from "@/lib/utils"
 import { useQuery } from "@tanstack/react-query"
@@ -22,6 +23,8 @@ function derivePriority(score: number | null | undefined): string {
 
 export default function DiscoverJobsPage() {
   const { data: jobs, isLoading } = useJobs()
+  const { analytics } = useDashboard()
+  const totalLibrary = (analytics as any)?.total_jobs || jobs?.length || 0
   const [filter, setFilter] = useState<"best" | "all">("best")
   const [selectedJobId, setSelectedJobId] = useState<number | null>(null)
   const { data: jobDetail } = useJobDetail(selectedJobId)
@@ -41,6 +44,7 @@ export default function DiscoverJobsPage() {
             <div>
               <h2 className="text-[15px] font-medium tracking-tight">Opportunity Feed</h2>
               <p className="text-[12px] text-text-muted">Best matches based on your profile</p>
+              <p className="text-[11px] text-text-faint">Showing {displayJobs.length} of {totalLibrary} in library · {filtered.length} matching filter</p>
             </div>
             <div className="flex items-center gap-2">
               <span className="text-[11px] text-text-faint">{filtered.length} opportunities</span>
@@ -111,6 +115,26 @@ export default function DiscoverJobsPage() {
   )
 }
 
+function getApplicationBadge(app: any): { label: string; cls: string } {
+  if (!app || !app.state) return { label: "Not Applied", cls: "bg-white/[0.04] text-text-faint border border-border" }
+  const s = String(app.state)
+  const map: Record<string, { label: string; cls: string }> = {
+    PREPARING: { label: "Preparing", cls: "bg-amber/[0.08] text-amber border border-amber/20" },
+    READY_TO_APPLY: { label: "Ready to Apply", cls: "bg-accent/[0.08] text-accent-sub border border-accent/20" },
+    APPLIED: { label: "✓ Applied", cls: "bg-green/[0.08] text-green border border-green/20" },
+    SCREENING: { label: "Screening", cls: "bg-blue/[0.08] text-blue border border-blue/20" },
+    INTERVIEW: { label: "Interview", cls: "bg-purple/[0.08] text-purple border border-purple/20" },
+    FINAL: { label: "Final", cls: "bg-purple/[0.08] text-purple border border-purple/20" },
+    OFFER: { label: "Offer", cls: "bg-green/[0.12] text-green border border-green/30" },
+    CLOSED: { label: "Closed", cls: "bg-white/[0.04] text-text-faint border border-border" },
+    DISCOVERED: { label: "Discovered", cls: "bg-white/[0.04] text-text-faint border border-border" },
+  }
+  if (map[s]) return map[s]
+  // fallback for CLOSED with outcome
+  if (s === "CLOSED") return { label: "Closed", cls: "bg-white/[0.04] text-text-faint border border-border" }
+  return { label: s, cls: "bg-white/[0.04] text-text-muted border border-border" }
+}
+
 function JobCard({ job, index, isSelected, onSelect }: { job: Job; index: number; isSelected: boolean; onSelect: () => void }) {
   const score = job.fit_score || 0
   const isBest = score >= 70
@@ -139,8 +163,11 @@ function JobCard({ job, index, isSelected, onSelect }: { job: Job; index: number
 
       {/* Body */}
       <div className="min-w-0 flex-1">
-        <div className="text-[11px] font-medium uppercase tracking-wider text-text-muted">
-          {sanitizeCompany(job.company)}
+        <div className="flex items-center gap-2">
+          <span className="text-[11px] font-medium uppercase tracking-wider text-text-muted">
+            {sanitizeCompany(job.company)}
+          </span>
+          {(() => { const b = getApplicationBadge((job as any).application_status); return <span className={`rounded-md px-1.5 py-0.5 text-[9px] font-medium ${b.cls}`}>{b.label}{ (job as any).application_status?.applied_at ? ` · ${new Date((job as any).application_status.applied_at).toLocaleDateString()}` : ""}</span> })()}
         </div>
         <div className="mt-0.5 text-[14px] font-medium text-text-primary">{job.title || "Role"}</div>
         <div className="mt-1.5 flex items-center gap-2 text-[11px] text-text-faint">

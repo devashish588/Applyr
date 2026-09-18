@@ -24,6 +24,7 @@ from dotenv import load_dotenv
 from flask import Flask, Response, jsonify, request, stream_with_context, render_template, send_from_directory
 from flask_cors import CORS
 from werkzeug.utils import secure_filename
+from psycopg2.extras import RealDictCursor
 
 ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT))
@@ -72,6 +73,86 @@ def _sanitize_company(company) -> str:
     if not company or str(company).strip().lower() in ("none", "null", "n/a", "", "unknown", "unknown company", "company not found", "company not extracted"):
         return "Company unknown"
     return str(company).strip()
+
+
+# ── Phase 26: Job → Application status enrichment (single batched query, no N+1) ──
+# Semantics (locked):
+#   Total Jobs in Library = COUNT(*) FROM jobs WHERE is_duplicate_of IS NULL (canonical)
+#   Visible Jobs = len(GET /api/jobs?limit=100) — most recent 100
+#   Discovered This Run = run_log.jobs_found
+#   New This Run = run_log.jobs_inserted
+#   Already Known = Discovered - New
+#   Ready to Send = COUNT(*) FROM applications WHERE current_state='READY_TO_APPLY' (backlog, not run)
+# Application status per job is resolved via effective job_id (is_duplicate_of → canonical),
+# preferring active (non-CLOSED) latest attempt, else latest overall. Honest null when none.
+
+def _enrich_jobs_with_application_status(jobs: list[dict]) -> list[dict]:
+    """Attach `application_status` to each job dict in-place, batched (1 query)."""
+    if not jobs:
+        return jobs
+    # Map effective canonical id for each job
+    eff_ids: list[int] = []
+    job_to_eff: dict[int, int] = {}
+    for j in jobs:
+        try:
+            jid = int(j.get("id"))
+        except Exception:
+            continue
+        dup = j.get("is_duplicate_of")
+        try:
+            eff = int(dup) if dup not in (None, "", "0") else jid
+        except Exception:
+            eff = jid
+        job_to_eff[id(j)] = eff
+        eff_ids.append(eff)
+    if not eff_ids:
+        for j in jobs:
+            j["application_status"] = None
+        return jobs
+    uniq_eff = list({int(x) for x in eff_ids if x})
+    # Single batched lookup
+    try:
+        conn = get_db()._conn()
+        try:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute(
+                    "SELECT id, job_id, current_state, attempt_number, created_at, last_state_change_at, submitted_at "
+                    "FROM applications WHERE job_id = ANY(%s) ORDER BY job_id, attempt_number DESC, id DESC",
+                    (uniq_eff,),
+                )
+                rows = cur.fetchall()
+        finally:
+            try:
+                get_db()._put_conn(conn)
+            except Exception:
+                pass
+        # Pick per job_id: first non-CLOSED if any, else latest
+        best_by_job: dict[int, dict] = {}
+        grouped: dict[int, list[dict]] = {}
+        for r in rows:
+            grouped.setdefault(int(r["job_id"]), []).append(dict(r))
+        for jid, lst in grouped.items():
+            # lst already ordered desc by attempt_number
+            active = next((x for x in lst if x.get("current_state") != "CLOSED"), None)
+            best_by_job[jid] = active if active else lst[0]
+        for j in jobs:
+            eff = job_to_eff.get(id(j))
+            app = best_by_job.get(eff) if eff is not None else None
+            if not app:
+                j["application_status"] = None
+            else:
+                j["application_status"] = {
+                    "state": app.get("current_state"),
+                    "application_id": app.get("id"),
+                    "applied_at": app.get("submitted_at"),
+                    "updated_at": app.get("last_state_change_at") or app.get("created_at"),
+                }
+        return jobs
+    except Exception as e:
+        logger.debug(f"[app] enrich application_status failed (fail-open): {e}")
+        for j in jobs:
+            j.setdefault("application_status", None)
+        return jobs
 
 def _infer_roles_from_skills(skills: list[str]) -> list[str]:
     """Infer likely job roles from a skill set."""
@@ -1535,7 +1616,24 @@ def api_jobs():
         except Exception:
             for j in jobs:
                 j["company"] = _sanitize_company(j.get("company"))
-        return jsonify({"success": True, "jobs": jobs, "total": len(jobs)})
+        # Phase 26: attach application_status in one batched query (no N+1)
+        try:
+            _enrich_jobs_with_application_status(jobs)
+        except Exception:
+            pass
+        # Phase 26: total is canonical library size for KPI clarity, not just visible slice
+        total_library = len(jobs)
+        try:
+            conn2 = get_db()._conn()
+            try:
+                with conn2.cursor() as cur:
+                    cur.execute("SELECT COUNT(*) FROM jobs WHERE is_duplicate_of IS NULL")
+                    total_library = cur.fetchone()[0] or len(jobs)
+            finally:
+                get_db()._put_conn(conn2)
+        except Exception:
+            pass
+        return jsonify({"success": True, "jobs": jobs, "total": len(jobs), "total_library": total_library, "visible": len(jobs)})
     except Exception as e:
         logger.error("List jobs failed: %s", e, exc_info=True)
         return jsonify({"error": "Internal server error"}), 500
@@ -1599,10 +1697,16 @@ def api_job_detail(job_id):
         except Exception as e:
             logger.warning("Background match failed for job %s: %s", job_id, e)
 
+    # Phase 26: attach application_status (single job, same batched logic)
+    try:
+        _enrich_jobs_with_application_status([job])
+    except Exception:
+        job.setdefault("application_status", None)
     return jsonify({
         "success": True,
         "job": job,
         "match": match_details,
+        "application_status": job.get("application_status"),
     })
 
 
@@ -2170,7 +2274,7 @@ def api_application_studio(job_id):
             from core.services.studio_service import _safe_conn
             conn = _safe_conn()
             try:
-                with conn.cursor(cursor_factory=extras.RealDictCursor) as cur:
+                with conn.cursor(cursor_factory=RealDictCursor) as cur:
                     cur.execute("SELECT * FROM studio_runs WHERE job_id=%s ORDER BY created_at DESC LIMIT 1", (job_id,))
                     row = cur.fetchone()
                     if row:
@@ -2480,12 +2584,30 @@ def api_analytics():
         # dashboard always reflects what's actually in the DB. Every value is a
         # plain int (never None) — see FIX 2.
         with conn.cursor() as cur:
-            cur.execute("SELECT count(*) FROM jobs")
-            total = cur.fetchone()[0] or 0
+            # Phase 26: canonical library count (is_duplicate_of IS NULL) vs visible slice distinction
+            try:
+                cur.execute("SELECT count(*) FROM jobs WHERE is_duplicate_of IS NULL")
+                total = cur.fetchone()[0] or 0
+            except Exception:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                cur.execute("SELECT count(*) FROM jobs")
+                total = cur.fetchone()[0] or 0
             cur.execute("SELECT count(*) FROM jobs WHERE COALESCE(fit_score, 0) >= 70")
             strong_matches = cur.fetchone()[0] or 0
-            cur.execute("SELECT count(*) FROM jobs WHERE status IN ('sent','draft','ready')")
-            drafted = cur.fetchone()[0] or 0
+            # Phase 26: Ready to Send is existing application backlog, not jobs table draft
+            try:
+                cur.execute("SELECT count(*) FROM applications WHERE current_state = 'READY_TO_APPLY'")
+                drafted = cur.fetchone()[0] or 0
+            except Exception:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                cur.execute("SELECT count(*) FROM jobs WHERE status IN ('sent','draft','ready')")
+                drafted = cur.fetchone()[0] or 0
             cur.execute("SELECT count(*) FROM jobs WHERE status = 'sent'")
             submitted = cur.fetchone()[0] or 0
             cur.execute("SELECT count(*) FROM recruiters")

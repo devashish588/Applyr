@@ -39,6 +39,7 @@ _BUILTIN_FEED_URLS = {
     "remoteok.com": ("https://remoteok.com/api", "json"),
     "remotive.com": ("https://remotive.com/api/remote-jobs", "json"),
     "builtin.com": ("https://builtin.com/jobs", "scrapling"),  # Phase 21: graduated listing page
+    "ycombinator.com": ("https://www.ycombinator.com/jobs/role/software-engineer", "scrapling"),  # Phase 27: bounded slices
 }
 
 # Map host substring -> (source_type, adapter)
@@ -76,7 +77,7 @@ _BUILTIN_POLICY = {
     "glassdoor.com": ("JOB_BOARD","SEARCH", False, True),
     "dice.com": ("JOB_BOARD","SEARCH", False, True),
     "naukri.com": ("JOB_BOARD","SEARCH", False, True),
-    "ycombinator.com": ("JOB_BOARD","SEARCH", False, True),
+    "ycombinator.com": ("JOB_BOARD","SCRAPLING_HTTP", True, True),  # Phase 27: bounded slices
     "builtin.com": ("JOB_BOARD","SCRAPLING_HTTP", True, True),  # Phase 21: graduated to Scrapling HTTP
     "arc.dev": ("JOB_BOARD","SEARCH", False, True),
     "weworkremotely.com": ("AGGREGATOR","RSS", True, True),  # Phase 18: official public RSS feed

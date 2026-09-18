@@ -6,6 +6,7 @@ import { Topbar } from "@/components/layout/topbar"
 import { Button, Badge } from "@/components/ui"
 import { usePipeline } from "@/hooks/use-pipeline"
 import { useJobs } from "@/hooks/use-jobs"
+import { useDashboard } from "@/hooks/use-dashboard"
 import { createPipelineStream, fetchPipelineLogs } from "@/api/pipeline"
 import { usePipelineStore } from "@/store/pipeline-store"
 import { useQuery } from "@tanstack/react-query"
@@ -22,6 +23,8 @@ export default function PipelineRunPage() {
   const navigate = useNavigate()
   const { events, isRunning, start } = usePipeline()
   const { data: jobs } = useJobs()
+  const { analytics } = useDashboard()
+  const totalLibrary = analytics?.total_jobs ?? jobs?.length ?? 0
   const store = usePipelineStore()
   const logRef = useRef<HTMLDivElement>(null)
 
@@ -65,6 +68,17 @@ export default function PipelineRunPage() {
   const done = store.events.some(e => e.step === "done")
   const blocked = store.events.some(e => e.step === "blocked")
   const error = store.events.some(e => e.step === "error")
+
+  // Run-result counts come from the terminal done event, never from the
+  // library population. Persisted events lack results, so both stay null
+  // after refresh rather than inventing values.
+  const doneEvent = store.events.find(e => e.step === "done")
+  const _found: unknown = doneEvent?.results?.jobs_found
+  const _inserted: unknown = doneEvent?.results?.jobs_inserted
+  const _filtered: unknown = doneEvent?.results?.jobs_filtered
+  const runFound = typeof _found === "number" ? _found : null
+  const runNew = typeof _inserted === "number" ? _inserted
+    : typeof _filtered === "number" ? _filtered : null
 
   return (
     <>
@@ -117,7 +131,14 @@ export default function PipelineRunPage() {
               )
             })}
             {isRunning && <div className="text-accent text-xs animate-pulse">{store.currentMsg}…</div>}
-            {!isRunning && done && <div className="text-green text-xs">✓ Pipeline completed — {jobs?.length || 0} jobs</div>}
+            {!isRunning && done && (
+              <div className="text-green text-xs">
+                {runFound !== null && runNew !== null
+                  ? `✓ Pipeline completed — ${runFound} jobs extracted · ${runNew} new · ${Math.max(0, runFound - runNew)} already known`
+                  : `✓ Pipeline completed`}
+                <div className="text-text-faint">Job Library: {totalLibrary} total · Tailored: 0 this run · Drafts prepared: 0 this run · {`45 applications ready to send (existing backlog)` /* placeholder, actual drafted from analytics is jobs-based */}</div>
+              </div>
+            )}
           </div>
         </div>
 

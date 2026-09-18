@@ -403,11 +403,11 @@ def test_scrapling_poc_isolation():
 # ================= Shared guarantees =================
 
 def test_other_nine_sources_unchanged():
-    # Phase 21: builtin.com graduated to SCRAPLING_HTTP (see
-    # tests/test_builtin_graduation.py); the remaining SEARCH hosts are unchanged.
+    # Phase 27: builtin.com + ycombinator.com graduated to SCRAPLING_HTTP;
+    # remaining SEARCH hosts are unchanged.
     seeded = _seeded()
     assert len(seeded) == 12
-    for host in ("linkedin.com", "wellfound.com", "indeed.com", "ycombinator.com",
+    for host in ("linkedin.com", "wellfound.com", "indeed.com",
                  "dice.com", "glassdoor.com", "naukri.com", "arc.dev"):
         s = seeded[host]
         assert s.source_type == "search", host
@@ -416,6 +416,7 @@ def test_other_nine_sources_unchanged():
         assert s.direct_fetch_allowed is False, host
         assert s.enabled is True, host
     assert seeded["builtin.com"].primary_mode == "SCRAPLING_HTTP"
+    assert seeded["ycombinator.com"].primary_mode == "SCRAPLING_HTTP"
 
 
 def test_dispatch_routes_direct_and_never_search():

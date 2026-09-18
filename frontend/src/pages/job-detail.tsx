@@ -57,6 +57,13 @@ export default function JobDetailPage() {
 
   const match = hookMatch || (job.match_details_json ? (() => { try { return JSON.parse(job.match_details_json) } catch { return null } })() : null)
   const priority = (job as any).priority_tier || (job as any).priority || hookMatch?.priority_tier
+  const appStatus: any = (job as any).application_status || null
+  const appStateLabel = (() => {
+    if (!appStatus) return "Not Applied"
+    const s = String(appStatus.state)
+    const map: Record<string,string> = { PREPARING:"Preparing", READY_TO_APPLY:"Ready to Apply", APPLIED:"✓ Applied", SCREENING:"Screening", INTERVIEW:"Interview", FINAL:"Final", OFFER:"Offer", CLOSED:"Closed", DISCOVERED:"Discovered" }
+    return map[s] || s
+  })()
 
   return (
     <>
@@ -132,6 +139,19 @@ export default function JobDetailPage() {
             </div>
           </div>
         )}
+
+        {/* Application Status (Phase 26) */}
+        <div className="rounded-xl border border-border bg-surface p-5">
+          <div className="text-[11px] font-medium uppercase tracking-wider text-text-muted">Application</div>
+          <div className="mt-2 flex items-center gap-2">
+            <span className={`rounded-md px-2 py-1 text-xs font-medium border ${!appStatus ? "bg-white/[0.04] text-text-faint border-border" : appStatus.state==="APPLIED" ? "bg-green/[0.08] text-green border-green/20" : appStatus.state==="READY_TO_APPLY" ? "bg-accent/[0.08] text-accent border-accent/20" : "bg-white/[0.04] text-text-secondary border-border"}`}>{appStateLabel}</span>
+            {appStatus?.applied_at && <span className="text-xs text-text-faint">Applied on {new Date(appStatus.applied_at).toLocaleDateString()}</span>}
+            {appStatus?.updated_at && appStatus.state!=="APPLIED" && <span className="text-xs text-text-faint">Updated {new Date(appStatus.updated_at).toLocaleDateString()}</span>}
+          </div>
+          {!appStatus && <p className="mt-2 text-xs text-text-faint">No application yet — use Studio to prepare.</p>}
+          {appStatus?.state==="APPLIED" && <p className="mt-2 text-xs text-text-muted">You have already applied to this job. Opening the same canonical job again will keep this state.</p>}
+          {appStatus?.state==="READY_TO_APPLY" && <p className="mt-2 text-xs text-text-muted">Ready to send — check Applications for the draft.</p>}
+        </div>
 
         {/* 2-Column Intelligence Grid */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">

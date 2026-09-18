@@ -228,11 +228,11 @@ def test_no_db_writes():
     assert res[1] == "SUCCESS" and res[3] == "SCRAPLING_HTTP"
 
 
-# 20. Other 11 source policies unchanged
+# 20. Other sources unchanged (Phase 27: ycombinator also graduated)
 def test_other_eleven_sources_unchanged():
     seeded = _seeded()
     assert len(seeded) == 12
-    search_hosts = ("linkedin.com", "wellfound.com", "indeed.com", "ycombinator.com",
+    search_hosts = ("linkedin.com", "wellfound.com", "indeed.com",
                     "dice.com", "glassdoor.com", "naukri.com", "arc.dev")
     for host in search_hosts:
         s = seeded[host]
@@ -241,5 +241,7 @@ def test_other_eleven_sources_unchanged():
     assert seeded["weworkremotely.com"].primary_mode == "RSS"
     assert seeded["remoteok.com"].primary_mode == "JSON"
     assert seeded["remotive.com"].primary_mode == "JSON"
-    for host in search_hosts + ("weworkremotely.com", "remoteok.com", "remotive.com"):
+    assert seeded["builtin.com"].primary_mode == "SCRAPLING_HTTP"
+    assert seeded["ycombinator.com"].primary_mode == "SCRAPLING_HTTP"
+    for host in search_hosts + ("weworkremotely.com", "remoteok.com", "remotive.com", "builtin.com", "ycombinator.com"):
         assert seeded[host].enabled is True, host
