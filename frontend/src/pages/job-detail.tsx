@@ -1,6 +1,6 @@
 import { useParams, useNavigate, Link } from "react-router-dom"
 import { useQuery } from "@tanstack/react-query"
-import { useJobDetail } from "@/hooks/use-jobs"
+import { useJobDetail, useHideJob } from "@/hooks/use-jobs"
 import { fetchOpportunityIntelligence } from "@/api/opportunity"
 import { useApplications } from "@/hooks/use-applications"
 import { Topbar } from "@/components/layout/topbar"
@@ -34,6 +34,8 @@ export default function JobDetailPage() {
   const { data: apps } = useApplications()
   const application = apps?.find((a: any) => a.job_id === id) || null
   const next = job ? getNextActionForJob(job, application) : null
+  const hideMut = useHideJob()
+  const isHidden = Boolean((job as any)?.hidden_at)
 
   if (isLoading) return (
     <>
@@ -119,6 +121,15 @@ export default function JobDetailPage() {
                   <Sparkles className="h-3.5 w-3.5" /> Prepare Application in Studio
                 </Button>
               </Link>
+              {isHidden ? (
+                <Button variant="outline" size="sm" className="h-8 text-xs gap-1.5" disabled={hideMut.isPending} onClick={() => { if (id && !hideMut.isPending) hideMut.mutate({ jobId: id, hide: false }) }}>
+                  {hideMut.isPending ? "Restoring…" : "Restore to discovery"}
+                </Button>
+              ) : (
+                <Button variant="ghost" size="sm" className="h-8 text-xs gap-1.5 text-text-faint hover:text-text-secondary" disabled={hideMut.isPending} onClick={() => { if (id && !hideMut.isPending) hideMut.mutate({ jobId: id, hide: true }) }} title="Hide job from active discovery (reversible)">
+                  {hideMut.isPending ? "Hiding…" : "Hide job"}
+                </Button>
+              )}
               {application && (
                 <Link to={`/applications/${application.id}`}>
                   <Button variant="secondary" size="sm" className="h-8 text-xs">

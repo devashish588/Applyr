@@ -11,6 +11,15 @@ export async function fetchParsedResume(): Promise<ParsedResume> {
   return data
 }
 
+export type ResumeSaveResult =
+  | { success: true; version: number; updated_at: string | null; parsed_json: Record<string, unknown> }
+  | { success: false; error: string; conflict?: boolean }
+
+export async function updateResumeStructured(version: number, parsed_json: Record<string, unknown>): Promise<ResumeSaveResult> {
+  const { data } = await client.put("/api/resume/parsed", { version, parsed_json })
+  return data
+}
+
 export async function fetchResumeSkills(): Promise<string[]> {
   const { data } = await client.get("/api/resume/skills")
   return data.skills || []

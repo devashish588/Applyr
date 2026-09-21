@@ -324,6 +324,126 @@ class MasterResumeService:
             except Exception:
                 pass
 
+    # ── Phase 41: structured manual editing (parser untouched) ──
+    # Editable sections mirror the stored parsed_json shape exactly; unknown
+    # top-level keys and unknown item subfields pass through verbatim.
+    _EDIT_STR_FIELDS = ("name", "email", "phone", "linkedin", "github", "portfolio")
+    _EDIT_LIST_STR_FIELDS = ("skills", "roles", "certifications")
+    _EDIT_SECTIONS = ("experience", "projects", "education")
+    _MAX_PARSED_BYTES = 512 * 1024
+
+    @staticmethod
+    def _validate_parsed_update(parsed: Any) -> tuple[bool, str, Dict[str, Any]]:
+        """Validate an edited parsed_json. Returns (ok, error, cleaned)."""
+        if not isinstance(parsed, dict):
+            return False, "parsed_json must be an object", {}
+        if not parsed:
+            return False, "parsed_json must not be empty", {}
+        try:
+            size = len(json.dumps(parsed))
+        except Exception:
+            return False, "parsed_json must be JSON-serializable", {}
+        if size > MasterResumeService._MAX_PARSED_BYTES:
+            return False, f"parsed_json exceeds {MasterResumeService._MAX_PARSED_BYTES} bytes", {}
+        cleaned: Dict[str, Any] = dict(parsed)
+        for key in MasterResumeService._EDIT_STR_FIELDS:
+            if key in cleaned and cleaned[key] is not None and not isinstance(cleaned[key], str):
+                return False, f"{key} must be a string", {}
+        for key in MasterResumeService._EDIT_LIST_STR_FIELDS:
+            if key in cleaned:
+                val = cleaned[key]
+                if not isinstance(val, list):
+                    return False, f"{key} must be an array of strings", {}
+                cleaned[key] = [str(x).strip() for x in val if str(x).strip()]
+        for key in MasterResumeService._EDIT_SECTIONS:
+            if key in cleaned:
+                val = cleaned[key]
+                if not isinstance(val, list):
+                    return False, f"{key} must be an array of objects", {}
+                items = []
+                for it in val:
+                    if not isinstance(it, dict):
+                        return False, f"{key} items must be objects", {}
+                    items.append(dict(it))
+                cleaned[key] = items
+        return True, "", cleaned
+
+    def update_structured(self, parsed: Dict[str, Any], version: int) -> Dict[str, Any]:
+        """Apply a manual structured edit to the ACTIVE resume (Phase 41).
+
+        Optimistic concurrency: the write commits only when the stored
+        version still equals `version` (atomic check-and-set); otherwise a
+        ValueError("version_conflict") is raised and nothing is written.
+        Merges validated editable sections over the stored parsed_json
+        (unknown keys pass through); re-derives skills/roles/health
+        deterministically (no LLM, no parser); re-syncs the legacy mirror
+        and invalidates caches like upload does. History is safe: per
+        application tailored files/rows are never touched — only the live
+        active row changes.
+        """
+        if not isinstance(version, int) or isinstance(version, bool):
+            raise ValueError("version must be an integer")
+        ok, err, cleaned = self._validate_parsed_update(parsed)
+        if not ok:
+            raise ValueError(err)
+        conn = _conn()
+        try:
+            if not _has_resumes_table(conn):
+                raise RuntimeError("resumes table missing (run migration 011_master_resume.sql)")
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute("SELECT * FROM resumes WHERE active=TRUE ORDER BY uploaded_at DESC LIMIT 1")
+                row = cur.fetchone()
+                if not row:
+                    raise LookupError("no active resume")
+                current = dict(row)
+                stored = _parse_json_field(current.get("parsed_json")) or {}
+                if not isinstance(stored, dict):
+                    stored = {}
+                merged = dict(stored)
+                # Overlay ONLY validated editable sections; stored unknown keys
+                # (evidence, quality_*, scored_roles, ...) are preserved from
+                # storage, and unknown payload keys are ignored (full-object
+                # round-trip clients resend them, storage remains canonical).
+                for key in (self._EDIT_STR_FIELDS + tuple(self._EDIT_LIST_STR_FIELDS) + self._EDIT_SECTIONS):
+                    if key in cleaned:
+                        merged[key] = cleaned[key]
+                skills = list(merged.get("skills") or [])
+                roles = list(merged.get("roles") or [])
+                health = {"resume_parsed": True} if merged else {"resume_parsed": False}
+                now = _now()
+                cur.execute(
+                    """UPDATE resumes SET parsed_json=%s, skills_json=%s, roles_json=%s,
+                            health_json=%s, version=version+1, updated_at=%s
+                       WHERE id=%s AND version=%s""",
+                    (json.dumps(merged), json.dumps(skills), json.dumps(roles),
+                     json.dumps(health), now, current["id"], int(version)),
+                )
+                if cur.rowcount == 0:
+                    conn.rollback()
+                    raise ValueError("version_conflict")
+                cur.execute("SELECT * FROM resumes WHERE id=%s", (current["id"],))
+                updated = dict(cur.fetchone())
+            conn.commit()
+            for k in ("parsed_json", "skills_json", "roles_json", "health_json"):
+                updated[k] = _parse_json_field(updated.get(k))
+            try:
+                _sync_legacy_resume_data(
+                    filename=updated.get("filename") or "resume",
+                    file_size=updated.get("file_size") or 0,
+                    uploaded_at=updated.get("uploaded_at"),
+                    parsed_at=updated.get("parsed_at"),
+                    parsed_json=merged,
+                    skills_json=skills, roles_json=roles, health_json=health,
+                )
+            except Exception as e:
+                logger.warning("[master_resume] legacy sync after edit failed: %s", type(e).__name__)
+            return updated
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
     def remove_active(self) -> Optional[Dict[str, Any]]:
         conn = _conn()
         try:

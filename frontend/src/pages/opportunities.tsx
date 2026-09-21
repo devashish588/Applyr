@@ -1,11 +1,12 @@
-import { useState, useEffect } from "react"
-import { Link } from "react-router-dom"
+import { useEffect, useState } from "react"
+import { Link, useSearchParams } from "react-router-dom"
 import { Briefcase, GripVertical, MoreHorizontal, ChevronDown, Clock, FileText, User } from "lucide-react"
 import { Spinner } from "@/components/ui"
 import { AnimatePresence } from "framer-motion"
 import { Topbar } from "@/components/layout/topbar"
 import { useJobs, useUpdateJobCompany, usePrioritizedJobs } from "@/hooks/use-jobs"
 import { Button, Badge, Tooltip, Modal, Input, EmptyState } from "@/components/ui"
+import { Pagination } from "@/components/ui/pagination"
 import { cn, sanitizeCompany, scoreColor, statusLabel } from "@/lib/utils"
 import { fetchApplications, fetchApplicationTimeline } from "@/api/applications"
 import { fetchInterviews, fetchFollowUps } from "@/api/interviews"
@@ -22,11 +23,49 @@ type ColumnKey = (typeof COLUMNS)[number]["key"]
 
 export default function OpportunitiesPage() {
   const [sortBy, setSortBy] = useState<"priority" | "score" | "freshness">("priority")
+  const [searchParams, setSearchParams] = useSearchParams()
+  const companyParam = searchParams.get("company") || ""
+  const pageParam = Math.max(1, parseInt(searchParams.get("page") || "1", 10) || 1)
   const { data: jobs, isLoading } = useJobs()
-  const { data: prioritized } = usePrioritizedJobs(sortBy === "priority")
+  const { data: prioritized } = usePrioritizedJobs(sortBy === "priority", { company: companyParam, page: pageParam })
   const updateCompany = useUpdateJobCompany()
+  // Server-side company filter + pagination (Phase 44): the feed ranks the
+  // full eligible universe, then serves the requested page.
+  const [companyInput, setCompanyInput] = useState(companyParam)
+  useEffect(() => { setCompanyInput(companyParam) }, [companyParam])
+  useEffect(() => {
+    if (companyInput === companyParam) return
+    const t = setTimeout(() => {
+      setSearchParams((prev) => {
+        const next = new URLSearchParams(prev)
+        if (companyInput.trim()) next.set("company", companyInput.trim())
+        else next.delete("company")
+        next.delete("page")
+        return next
+      })
+    }, 400)
+    return () => clearTimeout(t)
+  }, [companyInput, companyParam, setSearchParams])
+  const setPage = (p: number) => {
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev)
+      if (!p || p <= 1) next.delete("page")
+      else next.set("page", String(p))
+      return next
+    })
+  }
+  const feedJobs = prioritized?.jobs || []
+  const feedTotal = prioritized?.filtered_total ?? feedJobs.length
+  const feedPages = prioritized?.total_pages ?? (feedTotal > 0 ? 1 : 0)
+  const feedPageSize = prioritized?.page_size || 30
+  // Clamp stale pages (filter shrank the universe) to the last valid page.
+  const effPages = feedPages > 0 ? feedPages : 1
+  useEffect(() => {
+    if (sortBy === "priority" && !isLoading && pageParam > effPages) setPage(effPages)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isLoading, pageParam, effPages, sortBy])
   const filteredJobs = (jobs || []).filter((j: any) => j.source !== "test" && !j.is_duplicate && !j.is_duplicate_of)
-  const displayJobs = sortBy === "priority" && prioritized ? prioritized.map((p: any) => ({ ...p.job, priority: p.priority, baseline_analysis: p.baseline_analysis })) : filteredJobs
+  const displayJobs = sortBy === "priority" && prioritized ? feedJobs.map((p: any) => ({ ...p.job, priority: p.priority, baseline_analysis: p.baseline_analysis })) : filteredJobs
 
   // Local status override map (client-side kanban movement)
   const [statusOverrides, setStatusOverrides] = useState<Record<number, ColumnKey>>({})
@@ -70,10 +109,19 @@ export default function OpportunitiesPage() {
   return (
     <>
       <Topbar title="Applications" icon={<Briefcase className="h-4 w-4" />} />
-      <div className="flex gap-2 px-4 pt-2.5">
+      <div className="flex flex-wrap items-center gap-2 px-4 pt-2.5">
         <Button size="sm" variant={sortBy === "priority" ? "primary" : "ghost"} onClick={() => setSortBy("priority")}>Priority</Button>
         <Button size="sm" variant={sortBy === "score" ? "primary" : "ghost"} onClick={() => setSortBy("score")}>Match Score</Button>
         <Button size="sm" variant={sortBy === "freshness" ? "primary" : "ghost"} onClick={() => setSortBy("freshness")}>Freshness</Button>
+        {sortBy === "priority" && (
+          <input
+            value={companyInput}
+            onChange={(e) => setCompanyInput(e.target.value)}
+            placeholder="Filter by company…"
+            aria-label="Filter feed by company"
+            className="h-8 w-48 rounded-lg border border-border bg-white/[0.02] px-3 text-xs text-text-primary outline-none focus:border-accent/60 placeholder:text-text-faint"
+          />
+        )}
       </div>
       <div className="flex-1 overflow-y-auto p-4">
         {isLoading ? (
@@ -87,16 +135,23 @@ export default function OpportunitiesPage() {
             description="Run a discovery to populate your application board."
           />
         ) : (
-          <Board
-            columns={columns}
-            buckets={buckets}
-            draggingId={draggingId}
-            setDraggingId={setDraggingId}
-            overColumn={overColumn}
-            setOverColumn={setOverColumn}
-            onDrop={handleDrop}
-            onEditCompany={updateCompany.mutate}
-          />
+          <>
+            <Board
+              columns={columns}
+              buckets={buckets}
+              draggingId={draggingId}
+              setDraggingId={setDraggingId}
+              overColumn={overColumn}
+              setOverColumn={setOverColumn}
+              onDrop={handleDrop}
+              onEditCompany={updateCompany.mutate}
+            />
+            {sortBy === "priority" && feedTotal > 0 && (
+              <div className="px-4">
+                <Pagination page={pageParam} pageSize={feedPageSize} total={feedTotal} onPageChange={setPage} />
+              </div>
+            )}
+          </>
         )}
       </div>
     </>
