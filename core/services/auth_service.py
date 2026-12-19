@@ -1,0 +1,153 @@
+"""
+Auth Service — Applyr 2.0 multi-user accounts
+================================================
+
+Google OAuth login (no passwords, no reset-flow infra) + per-user BYOK LLM
+API key storage, encrypted at rest.
+
+Built on `google-auth-oauthlib` / `google-auth`, already a dependency for
+Gmail integration — no new heavy dependency added for login.
+
+Session: Flask's signed session cookie (app.config["SECRET_KEY"]) holds only
+`user_id`. No tokens, no PII, in the cookie itself.
+"""
+
+import base64
+import hashlib
+import logging
+import os
+from contextlib import contextmanager
+from functools import wraps
+from typing import Optional
+
+import psycopg2
+from flask import jsonify, redirect, request, session, url_for
+from google_auth_oauthlib.flow import Flow
+from google.oauth2 import id_token as google_id_token
+from google.auth.transport import requests as google_requests
+from cryptography.fernet import Fernet, InvalidToken
+
+logger = logging.getLogger(__name__)
+
+GOOGLE_SCOPES = [
+    "openid",
+    "https://www.googleapis.com/auth/userinfo.email",
+    "https://www.googleapis.com/auth/userinfo.profile",
+]
+
+
+def _client_config() -> dict:
+    client_id = os.getenv("GOOGLE_CLIENT_ID")
+    client_secret = os.getenv("GOOGLE_CLIENT_SECRET")
+    if not client_id or not client_secret:
+        raise EnvironmentError(
+            "GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET not set in .env — "
+            "create an OAuth 2.0 Client ID (Web application) in Google Cloud Console."
+        )
+    return {
+        "web": {
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+            "token_uri": "https://oauth2.googleapis.com/token",
+        }
+    }
+
+
+def _redirect_uri() -> str:
+    # Overridable for deployments behind a proxy/different public host.
+    configured = os.getenv("GOOGLE_OAUTH_REDIRECT_URI")
+    if configured:
+        return configured
+    return url_for("auth_callback", _external=True)
+
+
+def build_auth_flow(state: Optional[str] = None) -> Flow:
+    return Flow.from_client_config(
+        _client_config(),
+        scopes=GOOGLE_SCOPES,
+        state=state,
+        redirect_uri=_redirect_uri(),
+    )
+
+
+def verify_id_token(token: str) -> dict:
+    """Verify a Google ID token and return its claims (sub, email, name)."""
+    client_id = os.getenv("GOOGLE_CLIENT_ID")
+    claims = google_id_token.verify_oauth2_token(token, google_requests.Request(), client_id)
+    return claims
+
+
+# ── Session helpers ───────────────────────────────────────────────────────────
+def current_user_id() -> Optional[int]:
+    return session.get("user_id")
+
+
+def login_required(view_func):
+    @wraps(view_func)
+    def wrapped(*args, **kwargs):
+        if current_user_id() is None:
+            return jsonify({"error": "Authentication required"}), 401
+        return view_func(*args, **kwargs)
+    return wrapped
+
+
+# ── Connection helper (short-lived connection, matches master_resume_service._conn) ──
+@contextmanager
+def db_conn():
+    from core.services.application_service import _resolve_database_url
+    url = _resolve_database_url()
+    if not url:
+        raise RuntimeError("DATABASE_URL not set")
+    conn = psycopg2.connect(url)
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
+# ── User upsert ────────────────────────────────────────────────────────────────
+def upsert_user(conn, google_sub: str, email: str, name: Optional[str]) -> int:
+    """Insert or update a user row by google_sub; returns the user's id."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO users (google_sub, email, name, last_login_at)
+            VALUES (%s, %s, %s, NOW())
+            ON CONFLICT (google_sub) DO UPDATE
+                SET email = EXCLUDED.email,
+                    name = EXCLUDED.name,
+                    last_login_at = NOW()
+            RETURNING id
+            """,
+            (google_sub, email, name),
+        )
+        row = cur.fetchone()
+        return row[0] if not isinstance(row, dict) else row["id"]
+
+
+# ── BYOK API key encryption (Fernet, key derived from SECRET_KEY) ──────────────
+def _fernet() -> Fernet:
+    secret = os.getenv("SECRET_KEY", "dev-secret-change-me")
+    # Fernet needs a 32-byte urlsafe-base64 key; derive one deterministically
+    # from SECRET_KEY so no separate key-management is required.
+    digest = hashlib.sha256(secret.encode("utf-8")).digest()
+    return Fernet(base64.urlsafe_b64encode(digest))
+
+
+def encrypt_api_key(plaintext: str) -> str:
+    return _fernet().encrypt(plaintext.encode("utf-8")).decode("utf-8")
+
+
+def decrypt_api_key(ciphertext: str) -> Optional[str]:
+    try:
+        return _fernet().decrypt(ciphertext.encode("utf-8")).decode("utf-8")
+    except (InvalidToken, ValueError):
+        logger.error("[auth] Failed to decrypt stored API key — SECRET_KEY may have changed")
+        return None
+
+
+def mask_api_key(plaintext: str) -> str:
+    if not plaintext or len(plaintext) < 8:
+        return "****"
+    return f"{plaintext[:4]}...{plaintext[-4:]}"

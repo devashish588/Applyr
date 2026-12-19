@@ -17,6 +17,7 @@ import StudioPage from "@/pages/studio"
 import JobDetailPage from "@/pages/job-detail"
 import ApplicationDetailPage from "@/pages/application-detail"
 
+
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
@@ -47,6 +48,7 @@ export default function App() {
             <Route path="/network" element={<NetworkingPage />} />
             <Route path="/inbox" element={<InboxPage />} />
             <Route path="/analytics" element={<AnalyticsPage />} />
+
             <Route path="/settings" element={<SettingsPage />} />
           </Route>
         </Routes>

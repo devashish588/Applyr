@@ -103,7 +103,7 @@ def _now() -> str:
 
 
 class ApplicationService:
-    def create_application(self, job_id: int, application_method: str = "MANUAL", candidate_id: str = "primary_candidate") -> Dict[str, Any]:
+    def create_application(self, job_id: int, application_method: str = "MANUAL", candidate_id: str = "primary_candidate", user_id: Optional[int] = None) -> Dict[str, Any]:
         conn = _conn()
         try:
             with conn:
@@ -113,41 +113,52 @@ class ApplicationService:
                     job = cur.fetchone()
                     if not job:
                         raise ValueError("Job not found")
-                    # Check for open application
-                    cur.execute("SELECT id, current_state FROM applications WHERE job_id = %s AND current_state != 'CLOSED' FOR UPDATE", (job_id,))
+                    # Check for open application -- scoped to this user: the
+                    # shared discovery pool means many users may each have
+                    # their own independent application to the same job.
+                    cur.execute(
+                        "SELECT id, current_state FROM applications WHERE job_id = %s AND user_id IS NOT DISTINCT FROM %s AND current_state != 'CLOSED' FOR UPDATE",
+                        (job_id, user_id),
+                    )
                     open_row = cur.fetchone()
                     if open_row:
                         raise ValueError("Open application already exists for this job (409)")
 
-                    # Determine attempt number
-                    cur.execute("SELECT COALESCE(MAX(attempt_number),0) FROM applications WHERE job_id = %s", (job_id,))
+                    # Determine attempt number -- per user, not global across the shared pool
+                    cur.execute(
+                        "SELECT COALESCE(MAX(attempt_number),0) FROM applications WHERE job_id = %s AND user_id IS NOT DISTINCT FROM %s",
+                        (job_id, user_id),
+                    )
                     max_attempt = cur.fetchone()["coalesce"] or 0
                     attempt = int(max_attempt) + 1
-                    # Find previous closed application for previous_application_id
-                    cur.execute("SELECT id FROM applications WHERE job_id = %s ORDER BY attempt_number DESC LIMIT 1", (job_id,))
+                    # Find this user's own previous attempt at this job, if any
+                    cur.execute(
+                        "SELECT id FROM applications WHERE job_id = %s AND user_id IS NOT DISTINCT FROM %s ORDER BY attempt_number DESC LIMIT 1",
+                        (job_id, user_id),
+                    )
                     prev = cur.fetchone()
                     prev_id = prev["id"] if prev else None
-                    # Provenance: active master resume at creation (nullable, history preserved)
+                    # Provenance: this user's active master resume at creation (nullable, history preserved)
                     resume_id = None
                     try:
                         from core.services.master_resume_service import get_master_resume_service
-                        active = get_master_resume_service().get_active()
+                        active = get_master_resume_service().get_active(user_id=user_id)
                         if active and active.get("id") and not active.get("legacy"):
                             resume_id = int(active["id"])
                     except Exception:
                         resume_id = None
                     try:
                         cur.execute(
-                            """INSERT INTO applications (job_id, attempt_number, previous_application_id, candidate_id, job_title_snapshot, company_snapshot, current_state, last_state_change_at, created_at, resume_id)
-                               VALUES (%s,%s,%s,%s,%s,%s,'PREPARING',%s,%s,%s) RETURNING id""",
-                            (job_id, attempt, prev_id, candidate_id, job["title"], job["company"], _now(), _now(), resume_id),
+                            """INSERT INTO applications (job_id, attempt_number, previous_application_id, candidate_id, job_title_snapshot, company_snapshot, current_state, last_state_change_at, created_at, resume_id, user_id)
+                               VALUES (%s,%s,%s,%s,%s,%s,'PREPARING',%s,%s,%s,%s) RETURNING id""",
+                            (job_id, attempt, prev_id, candidate_id, job["title"], job["company"], _now(), _now(), resume_id, user_id),
                         )
                     except Exception as e:
                         if "resume_id" in str(e).lower() or "column" in str(e).lower():
                             cur.execute(
-                                """INSERT INTO applications (job_id, attempt_number, previous_application_id, candidate_id, job_title_snapshot, company_snapshot, current_state, last_state_change_at, created_at)
-                                   VALUES (%s,%s,%s,%s,%s,%s,'PREPARING',%s,%s) RETURNING id""",
-                                (job_id, attempt, prev_id, candidate_id, job["title"], job["company"], _now(), _now()),
+                                """INSERT INTO applications (job_id, attempt_number, previous_application_id, candidate_id, job_title_snapshot, company_snapshot, current_state, last_state_change_at, created_at, user_id)
+                                   VALUES (%s,%s,%s,%s,%s,%s,'PREPARING',%s,%s,%s) RETURNING id""",
+                                (job_id, attempt, prev_id, candidate_id, job["title"], job["company"], _now(), _now(), user_id),
                             )
                         else:
                             raise
@@ -166,47 +177,57 @@ class ApplicationService:
         finally:
             conn.close()
 
-    def get_application(self, app_id: int) -> Optional[Dict[str, Any]]:
+    def get_application(self, app_id: int, user_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
         conn = _conn()
         try:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                cur.execute("SELECT * FROM applications WHERE id = %s", (app_id,))
+                cur.execute("SELECT * FROM applications WHERE id = %s AND user_id IS NOT DISTINCT FROM %s", (app_id, user_id))
                 return cur.fetchone()
         finally:
             conn.close()
 
-    def list_applications(self, limit: int = 50) -> List[Dict[str, Any]]:
+    def list_applications(self, limit: int = 50, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
         conn = _conn()
         try:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                cur.execute("SELECT * FROM applications ORDER BY created_at DESC LIMIT %s", (limit,))
+                cur.execute(
+                    "SELECT * FROM applications WHERE user_id IS NOT DISTINCT FROM %s ORDER BY created_at DESC LIMIT %s",
+                    (user_id, limit),
+                )
                 return cur.fetchall()
         finally:
             conn.close()
 
-    def get_timeline(self, app_id: int) -> List[Dict[str, Any]]:
+    def get_timeline(self, app_id: int, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
         conn = _conn()
         try:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                # Ownership check first: never leak another user's event timeline.
+                cur.execute("SELECT 1 FROM applications WHERE id = %s AND user_id IS NOT DISTINCT FROM %s", (app_id, user_id))
+                if not cur.fetchone():
+                    return []
                 cur.execute("SELECT * FROM application_events WHERE application_id = %s ORDER BY timestamp ASC", (app_id,))
                 return cur.fetchall()
         finally:
             conn.close()
 
-    def patch_state(self, app_id: int, new_state: str) -> Dict[str, Any]:
+    def patch_state(self, app_id: int, new_state: str, user_id: Optional[int] = None) -> Dict[str, Any]:
         if new_state not in ALLOWED_STATES:
             raise ValueError(f"Invalid state: {new_state}")
         conn = _conn()
         try:
             with conn:
                 with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                    cur.execute("SELECT current_state FROM applications WHERE id = %s FOR UPDATE", (app_id,))
+                    cur.execute(
+                        "SELECT current_state FROM applications WHERE id = %s AND user_id IS NOT DISTINCT FROM %s FOR UPDATE",
+                        (app_id, user_id),
+                    )
                     row = cur.fetchone()
                     if not row:
                         raise ValueError("Application not found")
                     cur_state = row["current_state"]
                     if new_state == cur_state:
-                        return self.get_application(app_id)  # type: ignore
+                        return self.get_application(app_id, user_id=user_id)  # type: ignore
                     allowed = ALLOWED_TRANSITIONS.get(cur_state, set())
                     if new_state not in allowed:
                         raise ValueError(f"Invalid transition {cur_state} -> {new_state}. Allowed: {allowed}")
@@ -223,16 +244,19 @@ class ApplicationService:
                     if event_type not in ALLOWED_EVENT_TYPES:
                         raise ValueError(f"No valid event for transition {cur_state} -> {new_state}")
                     cur.execute("INSERT INTO application_events (application_id, event_type, timestamp, actor) VALUES (%s,%s,%s,'user')", (app_id, event_type, _now()))
-            return self.get_application(app_id)  # type: ignore
+            return self.get_application(app_id, user_id=user_id)  # type: ignore
         finally:
             conn.close()
 
-    def apply_application(self, app_id: int, application_method: str = "MANUAL", match_snapshot: Optional[str] = None, priority_snapshot: Optional[str] = None, submitted_at: Optional[str] = None) -> Dict[str, Any]:
+    def apply_application(self, app_id: int, application_method: str = "MANUAL", match_snapshot: Optional[str] = None, priority_snapshot: Optional[str] = None, submitted_at: Optional[str] = None, user_id: Optional[int] = None) -> Dict[str, Any]:
         conn = _conn()
         try:
             with conn:
                 with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                    cur.execute("SELECT current_state, submitted_at FROM applications WHERE id = %s FOR UPDATE", (app_id,))
+                    cur.execute(
+                        "SELECT current_state, submitted_at FROM applications WHERE id = %s AND user_id IS NOT DISTINCT FROM %s FOR UPDATE",
+                        (app_id, user_id),
+                    )
                     row = cur.fetchone()
                     if not row:
                         raise ValueError("Application not found")
@@ -251,11 +275,11 @@ class ApplicationService:
                         cur.execute("UPDATE applications SET match_snapshot = %s, priority_snapshot = %s WHERE id = %s", (match_snapshot, priority_snapshot, app_id))
                     cur.execute("UPDATE applications SET current_state='APPLIED', last_state_change_at=%s, submitted_at=%s WHERE id=%s", (_now(), now, app_id))
                     cur.execute("INSERT INTO application_events (application_id, event_type, timestamp, actor) VALUES (%s,'application_submitted',%s,'user')", (app_id, _now()))
-            return self.get_application(app_id)  # type: ignore
+            return self.get_application(app_id, user_id=user_id)  # type: ignore
         finally:
             conn.close()
 
-    def record_external(self, job_id: int, submitted_at: Optional[str] = None) -> Dict[str, Any]:
+    def record_external(self, job_id: int, submitted_at: Optional[str] = None, user_id: Optional[int] = None) -> Dict[str, Any]:
         # Creates application directly as APPLIED with MANUAL method
         conn = _conn()
         try:
@@ -265,46 +289,55 @@ class ApplicationService:
                     job = cur.fetchone()
                     if not job:
                         raise ValueError("Job not found")
-                    cur.execute("SELECT id FROM applications WHERE job_id = %s AND current_state != 'CLOSED' FOR UPDATE", (job_id,))
+                    cur.execute(
+                        "SELECT id FROM applications WHERE job_id = %s AND user_id IS NOT DISTINCT FROM %s AND current_state != 'CLOSED' FOR UPDATE",
+                        (job_id, user_id),
+                    )
                     if cur.fetchone():
                         raise ValueError("Open application already exists")
-                    cur.execute("SELECT COALESCE(MAX(attempt_number),0) FROM applications WHERE job_id = %s", (job_id,))
+                    cur.execute(
+                        "SELECT COALESCE(MAX(attempt_number),0) FROM applications WHERE job_id = %s AND user_id IS NOT DISTINCT FROM %s",
+                        (job_id, user_id),
+                    )
                     attempt = int(cur.fetchone()["coalesce"] or 0) + 1
-                    cur.execute("SELECT id FROM applications WHERE job_id = %s ORDER BY attempt_number DESC LIMIT 1", (job_id,))
+                    cur.execute(
+                        "SELECT id FROM applications WHERE job_id = %s AND user_id IS NOT DISTINCT FROM %s ORDER BY attempt_number DESC LIMIT 1",
+                        (job_id, user_id),
+                    )
                     prev = cur.fetchone()
                     prev_id = prev["id"] if prev else None
                     now = submitted_at or _now()
                     resume_id = None
                     try:
                         from core.services.master_resume_service import get_master_resume_service
-                        active = get_master_resume_service().get_active()
+                        active = get_master_resume_service().get_active(user_id=user_id)
                         if active and active.get("id") and not active.get("legacy"):
                             resume_id = int(active["id"])
                     except Exception:
                         resume_id = None
                     try:
                         cur.execute(
-                            """INSERT INTO applications (job_id, attempt_number, previous_application_id, candidate_id, job_title_snapshot, company_snapshot, current_state, last_state_change_at, created_at, submitted_at, resume_id)
-                               VALUES (%s,%s,%s,'primary_candidate',%s,%s,'APPLIED',%s,%s,%s,%s) RETURNING id""",
-                            (job_id, attempt, prev_id, job["title"], job["company"], _now(), _now(), now, resume_id),
+                            """INSERT INTO applications (job_id, attempt_number, previous_application_id, candidate_id, job_title_snapshot, company_snapshot, current_state, last_state_change_at, created_at, submitted_at, resume_id, user_id)
+                               VALUES (%s,%s,%s,'primary_candidate',%s,%s,'APPLIED',%s,%s,%s,%s,%s) RETURNING id""",
+                            (job_id, attempt, prev_id, job["title"], job["company"], _now(), _now(), now, resume_id, user_id),
                         )
                     except Exception as e:
                         if "resume_id" in str(e).lower() or "column" in str(e).lower():
                             cur.execute(
-                                """INSERT INTO applications (job_id, attempt_number, previous_application_id, candidate_id, job_title_snapshot, company_snapshot, current_state, last_state_change_at, created_at, submitted_at)
-                                   VALUES (%s,%s,%s,'primary_candidate',%s,%s,'APPLIED',%s,%s,%s) RETURNING id""",
-                                (job_id, attempt, prev_id, job["title"], job["company"], _now(), _now(), now),
+                                """INSERT INTO applications (job_id, attempt_number, previous_application_id, candidate_id, job_title_snapshot, company_snapshot, current_state, last_state_change_at, created_at, submitted_at, user_id)
+                                   VALUES (%s,%s,%s,'primary_candidate',%s,%s,'APPLIED',%s,%s,%s,%s) RETURNING id""",
+                                (job_id, attempt, prev_id, job["title"], job["company"], _now(), _now(), now, user_id),
                             )
                         else:
                             raise
                     app_id = cur.fetchone()["id"]
                     cur.execute("INSERT INTO application_events (application_id, event_type, timestamp, actor) VALUES (%s,'application_recorded_externally',%s,'user')", (app_id, _now()))
                     cur.execute("INSERT INTO application_outcomes (application_id, outcome) VALUES (%s,'NONE') ON CONFLICT DO NOTHING", (app_id,))
-            return self.get_application(app_id)  # type: ignore
+            return self.get_application(app_id, user_id=user_id)  # type: ignore
         finally:
             conn.close()
 
-    def set_outcome(self, app_id: int, outcome: str, reason: Optional[str] = None) -> Dict[str, Any]:
+    def set_outcome(self, app_id: int, outcome: str, reason: Optional[str] = None, user_id: Optional[int] = None) -> Dict[str, Any]:
         if outcome not in ALLOWED_OUTCOMES:
             raise ValueError(f"Invalid outcome: {outcome}")
         if outcome in ("OFFER", "NONE"):
@@ -313,7 +346,10 @@ class ApplicationService:
         try:
             with conn:
                 with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                    cur.execute("SELECT current_state FROM applications WHERE id = %s FOR UPDATE", (app_id,))
+                    cur.execute(
+                        "SELECT current_state FROM applications WHERE id = %s AND user_id IS NOT DISTINCT FROM %s FOR UPDATE",
+                        (app_id, user_id),
+                    )
                     row = cur.fetchone()
                     if not row:
                         raise ValueError("Application not found")
@@ -327,11 +363,11 @@ class ApplicationService:
                     cur.execute("INSERT INTO application_outcomes (application_id, outcome, decided_at, reason) VALUES (%s,%s,%s,%s) ON CONFLICT (application_id) DO UPDATE SET outcome = EXCLUDED.outcome, decided_at = EXCLUDED.decided_at, reason = EXCLUDED.reason", (app_id, outcome, _now(), reason))
                     cur.execute("UPDATE applications SET current_state='CLOSED', last_state_change_at=%s WHERE id=%s", (_now(), app_id))
                     cur.execute("INSERT INTO application_events (application_id, event_type, timestamp, actor, payload) VALUES (%s,'closed',%s,'user',%s)", (app_id, _now(), outcome))
-            return self.get_application(app_id)  # type: ignore
+            return self.get_application(app_id, user_id=user_id)  # type: ignore
         finally:
             conn.close()
 
-    def add_event(self, app_id: int, event_type: str, actor: str = "user", payload: Optional[str] = None) -> Dict[str, Any]:
+    def add_event(self, app_id: int, event_type: str, actor: str = "user", payload: Optional[str] = None, user_id: Optional[int] = None) -> Dict[str, Any]:
         if event_type not in GENERIC_ALLOWED_EVENTS:
             raise ValueError(f"Invalid event_type for generic endpoint: {event_type}. Allowed: {GENERIC_ALLOWED_EVENTS}")
         if actor not in ("user", "system"):
@@ -343,11 +379,15 @@ class ApplicationService:
         try:
             with conn:
                 with conn.cursor() as cur:
-                    cur.execute("SELECT id FROM applications WHERE id = %s FOR UPDATE", (app_id,))
+                    cur.execute(
+                        "SELECT id FROM applications WHERE id = %s AND user_id IS NOT DISTINCT FROM %s FOR UPDATE",
+                        (app_id, user_id),
+                    )
                     if not cur.fetchone():
                         raise ValueError("Application not found")
                     cur.execute("INSERT INTO application_events (application_id, event_type, timestamp, actor, payload) VALUES (%s,%s,%s,%s,%s)", (app_id, event_type, _now(), actor, payload))
-            return self.get_timeline(app_id)[-1] if self.get_timeline(app_id) else {}
+            timeline = self.get_timeline(app_id, user_id=user_id)
+            return timeline[-1] if timeline else {}
         finally:
             conn.close()
 

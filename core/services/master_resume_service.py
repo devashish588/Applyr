@@ -92,24 +92,37 @@ def _parse_json_field(v):
 
 
 class MasterResumeService:
-    """Single-active resume registry. History rows retained with active=FALSE."""
+    """Resume registry. One active resume per user_id (per-NULL-user for legacy
+    single-user data). History rows retained with active=FALSE.
 
-    def get_active(self) -> Optional[Dict[str, Any]]:
+    user_id=None preserves the original single-user/legacy behavior exactly
+    (operates on the NULL-user_id rows, including the resume_data mirror) —
+    existing local/unauthenticated deployments keep working unchanged.
+    Passing a real user_id scopes every query to that user's own rows and
+    never touches the legacy global mirror (see _sync_legacy_resume_data).
+    """
+
+    def get_active(self, user_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
         conn = _conn()
         try:
             if not _has_resumes_table(conn):
                 logger.warning("[master_resume] resumes table missing (run migration 011_master_resume.sql); falling back to legacy resume_data")
-                return self._legacy_fallback(conn)
+                return self._legacy_fallback(conn) if user_id is None else None
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                cur.execute("SELECT * FROM resumes WHERE active=TRUE ORDER BY uploaded_at DESC LIMIT 1")
+                cur.execute(
+                    "SELECT * FROM resumes WHERE active=TRUE AND user_id IS NOT DISTINCT FROM %s ORDER BY uploaded_at DESC LIMIT 1",
+                    (user_id,),
+                )
                 row = cur.fetchone()
                 if row:
                     d = dict(row)
                     for k in ("parsed_json", "skills_json", "roles_json", "health_json"):
                         d[k] = _parse_json_field(d.get(k))
                     return d
-                # No active: distinguish never-used (fallback legacy) vs removed (return None)
-                cur.execute("SELECT COUNT(*) AS c FROM resumes")
+                if user_id is not None:
+                    return None
+                # Legacy-only: no active row at all -> may be pre-migration data.
+                cur.execute("SELECT COUNT(*) AS c FROM resumes WHERE user_id IS NULL")
                 cnt = cur.fetchone()["c"] if cur.description else 0
                 if cnt == 0:
                     return self._legacy_fallback(conn)
@@ -149,14 +162,20 @@ class MasterResumeService:
         except Exception:
             return None
 
-    def list_all(self) -> List[Dict[str, Any]]:
+    def list_all(self, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
         conn = _conn()
         try:
             if not _has_resumes_table(conn):
+                if user_id is not None:
+                    return []
                 active = self._legacy_fallback(conn)
                 return [active] if active else []
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                cur.execute("SELECT id, filename, stored_path, file_size, mime_type, status, active, uploaded_at, parsed_at, parse_error FROM resumes ORDER BY active DESC, uploaded_at DESC")
+                cur.execute(
+                    "SELECT id, filename, stored_path, file_size, mime_type, status, active, uploaded_at, parsed_at, parse_error "
+                    "FROM resumes WHERE user_id IS NOT DISTINCT FROM %s ORDER BY active DESC, uploaded_at DESC",
+                    (user_id,),
+                )
                 return [dict(r) for r in cur.fetchall()]
         finally:
             try:
@@ -164,13 +183,13 @@ class MasterResumeService:
             except Exception:
                 pass
 
-    def get_by_id(self, rid: int) -> Optional[Dict[str, Any]]:
+    def get_by_id(self, rid: int, user_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
         conn = _conn()
         try:
             if not _has_resumes_table(conn):
                 return None
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                cur.execute("SELECT * FROM resumes WHERE id=%s", (rid,))
+                cur.execute("SELECT * FROM resumes WHERE id=%s AND user_id IS NOT DISTINCT FROM %s", (rid, user_id))
                 row = cur.fetchone()
                 if not row:
                     return None
@@ -184,7 +203,7 @@ class MasterResumeService:
             except Exception:
                 pass
 
-    def upload(self, file_storage) -> Dict[str, Any]:
+    def upload(self, file_storage, user_id: Optional[int] = None) -> Dict[str, Any]:
         if not file_storage or not getattr(file_storage, "filename", None):
             raise ValueError("No file provided")
         orig = file_storage.filename
@@ -226,9 +245,9 @@ class MasterResumeService:
                 raise RuntimeError("resumes table missing (run migration 011_master_resume.sql)")
             with conn.cursor() as cur:
                 cur.execute(
-                    """INSERT INTO resumes (filename, stored_path, file_size, mime_type, status, active, uploaded_at)
-                       VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
-                    (safe, str(stored_path), file_size, mime or "application/octet-stream", "PROCESSING", False, uploaded_at),
+                    """INSERT INTO resumes (filename, stored_path, file_size, mime_type, status, active, uploaded_at, user_id)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                    (safe, str(stored_path), file_size, mime or "application/octet-stream", "PROCESSING", False, uploaded_at, user_id),
                 )
                 rid = cur.fetchone()[0]
             conn.commit()
@@ -264,9 +283,13 @@ class MasterResumeService:
             parsed_at = _now()
             if parse_ok:
                 status = "READY"
-                # Activate atomically: deactivate previous, activate new
+                # Activate atomically: deactivate previous (this user's own
+                # rows only), activate new.
                 with conn.cursor() as cur:
-                    cur.execute("UPDATE resumes SET active=FALSE WHERE active=TRUE")
+                    cur.execute(
+                        "UPDATE resumes SET active=FALSE WHERE active=TRUE AND user_id IS NOT DISTINCT FROM %s",
+                        (user_id,),
+                    )
                     cur.execute(
                         """UPDATE resumes SET status=%s, parsed_at=%s, parse_error=%s,
                            parsed_json=%s, skills_json=%s, roles_json=%s, health_json=%s, active=TRUE
@@ -278,28 +301,31 @@ class MasterResumeService:
                          json.dumps(health_json) if health_json else None, rid),
                     )
                 conn.commit()
-                # Sync legacy resume_data for backward-compat consumers + invalidate caches.
-                # TEST-aware: write via _conn() so TEST DB stays isolated; also clear get_db caches.
-                try:
-                    _sync_legacy_resume_data(
-                        filename=safe, file_size=file_size, uploaded_at=uploaded_at,
-                        parsed_at=parsed_at, parsed_json=parsed_json or {},
-                        skills_json=skills_json or [], roles_json=roles_json or [],
-                        health_json=health_json or {},
-                    )
-                except Exception as e:
-                    logger.warning("[master_resume] legacy sync failed: %s", type(e).__name__)
-                # Mirror to legacy pointer for file-based consumers (orchestrator fallback).
-                # Versioned original preserved at stored_path; legacy pointer is a copy.
-                # Uses isolated dir when MASTER_RESUME_DIR is set (tests), else production resume/.
-                try:
-                    legacy_map = {"pdf": "master_resume.pdf", "docx": "master_resume.docx", "doc": "master_resume.docx", "txt": "master_resume.txt"}
-                    legacy_name = legacy_map.get(ext)
-                    if legacy_name:
-                        legacy_path = _resume_dir() / legacy_name
-                        shutil.copyfile(stored_path, legacy_path)
-                except Exception as e:
-                    logger.warning("[master_resume] legacy mirror failed: %s", type(e).__name__)
+                # Legacy resume_data mirror + legacy file pointer are a single
+                # GLOBAL row/file (pre-multi-user design). For a real
+                # authenticated user, writing to them would silently wipe
+                # every other user's cached resume (DELETE FROM resume_data
+                # has no WHERE clause) and overwrite the shared
+                # master_resume.* pointer file. Only do this for the
+                # legacy/local single-user path (user_id is None).
+                if user_id is None:
+                    try:
+                        _sync_legacy_resume_data(
+                            filename=safe, file_size=file_size, uploaded_at=uploaded_at,
+                            parsed_at=parsed_at, parsed_json=parsed_json or {},
+                            skills_json=skills_json or [], roles_json=roles_json or [],
+                            health_json=health_json or {},
+                        )
+                    except Exception as e:
+                        logger.warning("[master_resume] legacy sync failed: %s", type(e).__name__)
+                    try:
+                        legacy_map = {"pdf": "master_resume.pdf", "docx": "master_resume.docx", "doc": "master_resume.docx", "txt": "master_resume.txt"}
+                        legacy_name = legacy_map.get(ext)
+                        if legacy_name:
+                            legacy_path = _resume_dir() / legacy_name
+                            shutil.copyfile(stored_path, legacy_path)
+                    except Exception as e:
+                        logger.warning("[master_resume] legacy mirror failed: %s", type(e).__name__)
             else:
                 status = "FAILED"
                 if not parse_error:
@@ -325,6 +351,7 @@ class MasterResumeService:
                 pass
 
     # ── Phase 41: structured manual editing (parser untouched) ──
+
     # Editable sections mirror the stored parsed_json shape exactly; unknown
     # top-level keys and unknown item subfields pass through verbatim.
     _EDIT_STR_FIELDS = ("name", "email", "phone", "linkedin", "github", "portfolio")
@@ -368,7 +395,7 @@ class MasterResumeService:
                 cleaned[key] = items
         return True, "", cleaned
 
-    def update_structured(self, parsed: Dict[str, Any], version: int) -> Dict[str, Any]:
+    def update_structured(self, parsed: Dict[str, Any], version: int, user_id: Optional[int] = None) -> Dict[str, Any]:
         """Apply a manual structured edit to the ACTIVE resume (Phase 41).
 
         Optimistic concurrency: the write commits only when the stored
@@ -391,7 +418,10 @@ class MasterResumeService:
             if not _has_resumes_table(conn):
                 raise RuntimeError("resumes table missing (run migration 011_master_resume.sql)")
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                cur.execute("SELECT * FROM resumes WHERE active=TRUE ORDER BY uploaded_at DESC LIMIT 1")
+                cur.execute(
+                    "SELECT * FROM resumes WHERE active=TRUE AND user_id IS NOT DISTINCT FROM %s ORDER BY uploaded_at DESC LIMIT 1",
+                    (user_id,),
+                )
                 row = cur.fetchone()
                 if not row:
                     raise LookupError("no active resume")
@@ -426,17 +456,20 @@ class MasterResumeService:
             conn.commit()
             for k in ("parsed_json", "skills_json", "roles_json", "health_json"):
                 updated[k] = _parse_json_field(updated.get(k))
-            try:
-                _sync_legacy_resume_data(
-                    filename=updated.get("filename") or "resume",
-                    file_size=updated.get("file_size") or 0,
-                    uploaded_at=updated.get("uploaded_at"),
-                    parsed_at=updated.get("parsed_at"),
-                    parsed_json=merged,
-                    skills_json=skills, roles_json=roles, health_json=health,
-                )
-            except Exception as e:
-                logger.warning("[master_resume] legacy sync after edit failed: %s", type(e).__name__)
+            if user_id is None:
+                # See upload(): legacy mirror is a single global row, never
+                # touch it for a real multi-user request.
+                try:
+                    _sync_legacy_resume_data(
+                        filename=updated.get("filename") or "resume",
+                        file_size=updated.get("file_size") or 0,
+                        uploaded_at=updated.get("uploaded_at"),
+                        parsed_at=updated.get("parsed_at"),
+                        parsed_json=merged,
+                        skills_json=skills, roles_json=roles, health_json=health,
+                    )
+                except Exception as e:
+                    logger.warning("[master_resume] legacy sync after edit failed: %s", type(e).__name__)
             return updated
         finally:
             try:
@@ -444,32 +477,36 @@ class MasterResumeService:
             except Exception:
                 pass
 
-    def remove_active(self) -> Optional[Dict[str, Any]]:
+    def remove_active(self, user_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
         conn = _conn()
         try:
             if not _has_resumes_table(conn):
                 raise RuntimeError("resumes table missing (run migration 011_master_resume.sql)")
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                cur.execute("SELECT * FROM resumes WHERE active=TRUE LIMIT 1")
+                cur.execute(
+                    "SELECT * FROM resumes WHERE active=TRUE AND user_id IS NOT DISTINCT FROM %s LIMIT 1",
+                    (user_id,),
+                )
                 row = cur.fetchone()
                 if not row:
                     return None
                 row = dict(row)
                 cur.execute("UPDATE resumes SET active=FALSE, status='INACTIVE' WHERE id=%s", (row["id"],))
             conn.commit()
-            # Clear legacy cache and delete legacy resume_data so candidate becomes UNKNOWN.
-            try:
-                _clear_legacy_resume_data()
-                # Remove legacy pointer files (versioned originals retained, isolated dir aware).
-                for n in ("master_resume.pdf", "master_resume.docx", "master_resume.txt"):
-                    try:
-                        p = _resume_dir() / n
-                        if p.exists():
-                            p.unlink()
-                    except Exception:
-                        pass
-            except Exception as e:
-                logger.warning("[master_resume] remove invalidate failed: %s", type(e).__name__)
+            # Legacy global cache/pointer files only apply to the legacy
+            # single-user path; never wipe them on behalf of a real user.
+            if user_id is None:
+                try:
+                    _clear_legacy_resume_data()
+                    for n in ("master_resume.pdf", "master_resume.docx", "master_resume.txt"):
+                        try:
+                            p = _resume_dir() / n
+                            if p.exists():
+                                p.unlink()
+                        except Exception:
+                            pass
+                except Exception as e:
+                    logger.warning("[master_resume] remove invalidate failed: %s", type(e).__name__)
             for k in ("parsed_json", "skills_json", "roles_json", "health_json"):
                 row[k] = _parse_json_field(row.get(k))
             return row

@@ -1,0 +1,22 @@
+{
+  "job_id": 128,
+  "company": "Company not found",
+  "title": "Machine Learning Engineer",
+  "source": "other",
+  "url": "https://www.dice.com/jobs/q-Machine+learning-l-Tampa%2C+FL-jobs",
+  "location": "Remote",
+  "job_type": "fulltime",
+  "scraped_at": "2026-09-07T21:20:30.402835",
+  "freshness": "NEW",
+  "canonical_id": "c654c68107b9074b",
+  "is_duplicate": false,
+  "match_score": 63.0,
+  "application_priority": "REVIEW",
+  "shortlisting_strictness": "UNKNOWN",
+  "background_fit_sensitivity": "UNKNOWN",
+  "competition_intensity": "HIGH",
+  "decision": null,
+  "decision_reason": "no human decision recorded during automated pilot pass",
+  "discovery_quality": "UNCERTAIN",
+  "competition_signal_available": true
+}

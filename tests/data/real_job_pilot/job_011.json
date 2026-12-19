@@ -1,0 +1,22 @@
+{
+  "job_id": 172,
+  "company": "Get Hired",
+  "title": "Data Scientist Intern (Remote)",
+  "source": "dice.com",
+  "url": "https://ie.linkedin.com/jobs/view/data-scientist-intern-remote-at-get-hired-4341011401",
+  "location": "Remote (US, UK, Canada, Australia, New Zealand, Ireland)",
+  "job_type": "internship",
+  "scraped_at": "2026-09-09T09:55:05.793652",
+  "freshness": "NEW",
+  "canonical_id": "eca5f0f677429da0",
+  "is_duplicate": false,
+  "match_score": 74.0,
+  "application_priority": "REVIEW",
+  "shortlisting_strictness": "UNKNOWN",
+  "background_fit_sensitivity": "UNKNOWN",
+  "competition_intensity": "HIGH",
+  "decision": null,
+  "decision_reason": "no human decision recorded during automated pilot pass",
+  "discovery_quality": "UNCERTAIN",
+  "competition_signal_available": true
+}

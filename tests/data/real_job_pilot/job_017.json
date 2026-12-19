@@ -1,0 +1,22 @@
+{
+  "job_id": 102,
+  "company": "Unknown Company",
+  "title": "Manual Job",
+  "source": "manual_text",
+  "url": "manual-20260906104608699977",
+  "location": "N/A",
+  "job_type": "fulltime",
+  "scraped_at": "2026-09-06T10:46:15.776841",
+  "freshness": "FRESH",
+  "canonical_id": "d38fcb8ecc70123b",
+  "is_duplicate": false,
+  "match_score": 61.0,
+  "application_priority": "REVIEW",
+  "shortlisting_strictness": "MODERATE",
+  "background_fit_sensitivity": "UNKNOWN",
+  "competition_intensity": "MODERATE",
+  "decision": null,
+  "decision_reason": "no human decision recorded during automated pilot pass",
+  "discovery_quality": "UNCERTAIN",
+  "competition_signal_available": true
+}

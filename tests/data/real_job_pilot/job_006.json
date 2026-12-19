@@ -1,0 +1,22 @@
+{
+  "job_id": 90,
+  "company": "Toast",
+  "title": "Staff Machine Learning Engineer",
+  "source": "builtincolorado",
+  "url": "https://www.builtincolorado.com/jobs/ai-machine-learning/search/machine-learning/staff-machine-learning-engineer",
+  "location": "Remote",
+  "job_type": "fulltime",
+  "scraped_at": "2026-07-13T10:12:51.914550",
+  "freshness": "STALE",
+  "canonical_id": null,
+  "is_duplicate": false,
+  "match_score": 0.0,
+  "application_priority": "REVIEW",
+  "shortlisting_strictness": "UNKNOWN",
+  "background_fit_sensitivity": "UNKNOWN",
+  "competition_intensity": "MODERATE",
+  "decision": null,
+  "decision_reason": "no human decision recorded during automated pilot pass",
+  "discovery_quality": "UNCERTAIN",
+  "competition_signal_available": true
+}

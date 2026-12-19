@@ -1,0 +1,22 @@
+{
+  "job_id": 19,
+  "company": "Robert Half",
+  "title": "Data Scientist",
+  "source": "roberthalf",
+  "url": "https://www.roberthalf.com/us/en/jobs/all/data-scientist",
+  "location": "Remote",
+  "job_type": "fulltime",
+  "scraped_at": "2026-06-27T17:14:37.786268",
+  "freshness": "STALE",
+  "canonical_id": null,
+  "is_duplicate": false,
+  "match_score": 76.0,
+  "application_priority": "REVIEW",
+  "shortlisting_strictness": "UNKNOWN",
+  "background_fit_sensitivity": "UNKNOWN",
+  "competition_intensity": "MODERATE",
+  "decision": null,
+  "decision_reason": "no human decision recorded during automated pilot pass",
+  "discovery_quality": "UNCERTAIN",
+  "competition_signal_available": true
+}

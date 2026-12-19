@@ -1,0 +1,22 @@
+{
+  "job_id": 65,
+  "company": "Doctor Management Services",
+  "title": "AI Engineer Intern",
+  "source": "builtinsf",
+  "url": "https://www.builtinsf.com/jobs/remote/internships",
+  "location": "Remote San Francisco Bay Area, CA",
+  "job_type": "internship",
+  "scraped_at": "2026-07-02T22:23:04.313843",
+  "freshness": "STALE",
+  "canonical_id": null,
+  "is_duplicate": false,
+  "match_score": 64.0,
+  "application_priority": "REVIEW",
+  "shortlisting_strictness": "UNKNOWN",
+  "background_fit_sensitivity": "UNKNOWN",
+  "competition_intensity": "MODERATE",
+  "decision": null,
+  "decision_reason": "no human decision recorded during automated pilot pass",
+  "discovery_quality": "UNCERTAIN",
+  "competition_signal_available": true
+}

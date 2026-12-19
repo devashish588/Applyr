@@ -1,0 +1,22 @@
+{
+  "job_id": 82,
+  "company": "Customer Capital",
+  "title": "Deep Learning Engineer",
+  "source": "naukri",
+  "url": "https://www.naukri.com/deep-learning-engineer-jobs-in-papua-new-guinea-25",
+  "location": "New Delhi",
+  "job_type": "fulltime",
+  "scraped_at": "2026-07-13T10:12:35.254048",
+  "freshness": "STALE",
+  "canonical_id": null,
+  "is_duplicate": false,
+  "match_score": 61.0,
+  "application_priority": "REVIEW",
+  "shortlisting_strictness": "UNKNOWN",
+  "background_fit_sensitivity": "UNKNOWN",
+  "competition_intensity": "LOW",
+  "decision": null,
+  "decision_reason": "no human decision recorded during automated pilot pass",
+  "discovery_quality": "UNCERTAIN",
+  "competition_signal_available": true
+}

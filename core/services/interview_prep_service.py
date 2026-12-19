@@ -9,12 +9,15 @@ def _conn():
     return psycopg2.connect(_resolve_database_url())
 
 class InterviewPrepService:
-    def generate_for_application(self, application_id: int) -> Dict[str, Any]:
+    def generate_for_application(self, application_id: int, requesting_user_id: Optional[int] = None) -> Dict[str, Any]:
         # Load application + job + candidate + match
         conn = _conn()
         try:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                cur.execute("SELECT * FROM applications WHERE id=%s", (application_id,))
+                cur.execute(
+                    "SELECT * FROM applications WHERE id=%s AND user_id IS NOT DISTINCT FROM %s",
+                    (application_id, requesting_user_id),
+                )
                 app = cur.fetchone()
                 if not app:
                     raise ValueError("Application not found")
@@ -25,6 +28,11 @@ class InterviewPrepService:
         finally:
             conn.close()
 
+        # Resume provenance follows the application's own owner, not whoever
+        # happens to be calling this — prep must use the same candidate's
+        # resume the application itself belongs to.
+        owner_user_id = app.get("user_id")
+
         from core.services.candidate_intelligence_service import get_candidate_intelligence_service
         from core.services.job_intelligence_service import get_job_intelligence_service
         from core.services.match_engine_adapters import CandidateAdapter, JobAdapter
@@ -34,7 +42,7 @@ class InterviewPrepService:
 
         # Candidate
         try:
-            cand = get_candidate_intelligence_service().build_candidate_intelligence()
+            cand = get_candidate_intelligence_service().build_candidate_intelligence(user_id=owner_user_id)
             cand_dict = cand.model_dump() if hasattr(cand, "model_dump") else cand.dict()
         except:
             cand_dict = {}
@@ -53,7 +61,7 @@ class InterviewPrepService:
 
         # Match
         try:
-            cand_input = CandidateAdapter().adapt_safe()
+            cand_input = CandidateAdapter().adapt_safe(user_id=owner_user_id)
             # baseline
             baseline=None
             if job.get("match_details_json"):

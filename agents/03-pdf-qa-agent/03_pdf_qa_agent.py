@@ -1,13 +1,13 @@
 """
-PDF Q&A Agent — AutoApply AI
-Loads a PDF (JD, resume, or any doc), indexes it, and answers questions.
-In pipeline mode: extracts structured job info from an uploaded JD PDF.
+PDF Q&A Agent — Applyr 2.0
+Loads a PDF (JD, resume, or any doc) and answers questions about it, or
+extracts structured job info from an uploaded JD PDF for the pipeline.
 
-Fixes vs original:
-  - Replaced OpenAI with Groq via llama-index-llms-groq
-  - Replaced OpenAI embeddings with HuggingFace local embeddings (free, no key)
-  - Added pipeline mode: extract_jd_info() for orchestrator use
-  - Added --jd flag for one-shot JD extraction
+Text extraction: PyMuPDF (primary) / pdfplumber (fallback) — the same
+multi-engine pattern used by core/services/resume_parser_service.py.
+LLM: routed through core/ai/gateway.py (Groq -> OpenRouter -> Gemini cascade),
+the same gateway every other agent in this repo uses. No local embeddings,
+no vector index, no torch — JD PDFs are short enough to send whole.
 
 Usage:
     # Interactive Q&A on any PDF
@@ -18,78 +18,77 @@ Usage:
 
     # Pipeline mode: extract structured JD info (used by orchestrator)
     python 03_pdf_qa_agent.py --pdf ./uploads/jd_pdfs/stripe_sde.pdf --jd
-
-Install:
-    pip install llama-index llama-index-llms-groq llama-index-embeddings-huggingface
 """
 
 import argparse
 import json
 import os
+from pathlib import Path
+from typing import Tuple
 
 from dotenv import load_dotenv
-from llama_index.core import Settings, SimpleDirectoryReader, VectorStoreIndex
-from llama_index.core.memory import ChatMemoryBuffer
-from llama_index.embeddings.huggingface import HuggingFaceEmbedding
-from llama_index.llms.groq import Groq
 
 load_dotenv()
 
 
-# ── LLM + Embeddings setup ────────────────────────────────────────────────────
-def get_llm() -> Groq:
-    api_key = os.getenv("GROQ_API_KEY")
-    model   = os.getenv("GROQ_MODEL", "meta-llama/llama-4-scout-17b-16e-instruct")
-
-    if not api_key:
-        raise EnvironmentError(
-            "GROQ_API_KEY not found in .env\n"
-            "Get your free key at https://console.groq.com"
-        )
-
-    return Groq(
-        model=model,
-        api_key=api_key,
-        temperature=0,
-    )
-
-
-def configure_settings():
-    """
-    Wire Groq as the LLM and HuggingFace as the embedding model.
-    HuggingFace embeddings run locally — no API key, no cost.
-    """
-    Settings.llm = get_llm()
-    Settings.embed_model = HuggingFaceEmbedding(
-        model_name="BAAI/bge-small-en-v1.5"  # small, fast, free
-    )
-    Settings.chunk_size    = 512
-    Settings.chunk_overlap = 50
-
-
-# ── Index builder ─────────────────────────────────────────────────────────────
-def build_index(pdf_path: str) -> VectorStoreIndex:
-    if not os.path.exists(pdf_path):
+# ── Text extraction (PyMuPDF primary, pdfplumber fallback) ───────────────────
+def extract_pdf_text(pdf_path: str) -> str:
+    path = Path(pdf_path)
+    if not path.exists():
         raise FileNotFoundError(f"PDF not found: {pdf_path}")
 
-    configure_settings()
+    try:
+        import fitz
+        doc = fitz.open(str(path))
+        text = "\n".join(page.get_text() or "" for page in doc)
+        doc.close()
+        if text.strip():
+            return text
+    except ImportError:
+        pass
+    except Exception:
+        pass
 
-    print(f"[pdf_qa] Loading: {pdf_path}")
-    reader = SimpleDirectoryReader(input_files=[pdf_path])
-    docs   = reader.load_data()
-    index  = VectorStoreIndex.from_documents(docs)
-    print(f"[pdf_qa] Indexed {len(docs)} chunk(s)")
-    return index
+    try:
+        import pdfplumber
+        with pdfplumber.open(str(path)) as pdf:
+            text = "\n".join(page.extract_text() or "" for page in pdf.pages)
+        if text.strip():
+            return text
+    except ImportError:
+        pass
+    except Exception:
+        pass
+
+    raise ValueError(f"Could not extract text from {pdf_path} (empty or scanned/image PDF)")
+
+
+# ── LLM call via the shared AI gateway ────────────────────────────────────────
+def _ask_llm(document_text: str, question: str) -> str:
+    from core.ai.gateway import get_ai_gateway
+    from core.ai.schemas import AIRequest
+
+    gateway = get_ai_gateway()
+    req = AIRequest(
+        task="pdf_qa",
+        prompt=(
+            f"Document:\n{document_text[:12000]}\n\n"
+            f"Question: {question}\n\n"
+            "Answer using only the document above."
+        ),
+        temperature=0,
+    )
+    res = gateway.generate(req)
+    return (getattr(res, "text", None) or "").strip()
 
 
 # ── Pipeline mode: extract structured JD ─────────────────────────────────────
 def extract_jd_info(pdf_path: str) -> dict:
     """
     Used by the orchestrator when a user uploads a JD PDF manually.
-    Returns a structured dict matching the jobs table schema in applications.db.
+    Returns a structured dict matching the jobs table schema.
     """
-    index        = build_index(pdf_path)
-    query_engine = index.as_query_engine(similarity_top_k=5)
+    text = extract_pdf_text(pdf_path)
 
     extraction_prompt = """
 Extract the following information from this job description.
@@ -110,11 +109,9 @@ Return ONLY a valid JSON object with these exact keys — no extra text:
   "source": "uploaded_pdf"
 }
 """
+    raw = _ask_llm(text, extraction_prompt).strip()
 
-    response = query_engine.query(extraction_prompt)
-    raw      = response.response.strip()
-
-    # Strip markdown fences if LLM adds them
+    # Strip markdown fences if the LLM adds them
     if raw.startswith("```"):
         raw = raw.split("```")[1]
         if raw.startswith("json"):
@@ -126,7 +123,7 @@ Return ONLY a valid JSON object with these exact keys — no extra text:
         print(f"[pdf_qa] Extracted JD: {result.get('title')} at {result.get('company')}")
         return result
     except json.JSONDecodeError:
-        print(f"[pdf_qa] Warning: could not parse JSON, returning raw text")
+        print("[pdf_qa] Warning: could not parse JSON, returning raw text")
         return {
             "title": None,
             "company": None,
@@ -136,33 +133,18 @@ Return ONLY a valid JSON object with these exact keys — no extra text:
         }
 
 
-# ── Single question mode ──────────────────────────────────────────────────────
-def single_question(index: VectorStoreIndex, question: str) -> str:
-    query_engine = index.as_query_engine(similarity_top_k=5)
-    response     = query_engine.query(question)
-
+# ── Single question / interactive modes (CLI convenience only) ───────────────
+def single_question(document_text: str, question: str) -> str:
+    answer = _ask_llm(document_text, question)
     print("\n" + "=" * 60)
-    print("📋 ANSWER")
+    print("ANSWER")
     print("=" * 60)
-    print(response.response)
-
-    if hasattr(response, "source_nodes"):
-        print(f"\n📚 {len(response.source_nodes)} chunk(s) referenced")
-
-    return response.response
+    print(answer)
+    return answer
 
 
-# ── Interactive mode ──────────────────────────────────────────────────────────
-def interactive_qa(index: VectorStoreIndex):
-    memory = ChatMemoryBuffer.from_defaults(token_limit=4096)
-    chat_engine = index.as_chat_engine(
-        chat_mode="context",
-        memory=memory,
-        verbose=False,
-    )
-    # Settings.llm is already Groq — chat engine picks it up automatically
-
-    print("\n💬 PDF Q&A ready. Ask anything about this document.")
+def interactive_qa(document_text: str):
+    print("\nPDF Q&A ready. Ask anything about this document.")
     print("    Type 'quit' to exit.\n")
 
     while True:
@@ -172,40 +154,42 @@ def interactive_qa(index: VectorStoreIndex):
             break
         if not question:
             continue
+        answer = _ask_llm(document_text, question)
+        print(f"\nAgent: {answer}\n")
 
-        response = chat_engine.chat(question)
-        print(f"\nAgent: {response.response}\n")
+
+# Kept for backward compatibility with any caller expecting an "index"-shaped
+# object; pipeline code only ever calls extract_jd_info().
+def build_index(pdf_path: str) -> str:
+    text = extract_pdf_text(pdf_path)
+    print(f"[pdf_qa] Loaded: {pdf_path} ({len(text)} chars)")
+    return text
 
 
 # ── Main ──────────────────────────────────────────────────────────────────────
 def main():
-    parser = argparse.ArgumentParser(description="AutoApply — PDF Q&A Agent")
+    parser = argparse.ArgumentParser(description="Applyr — PDF Q&A Agent")
     parser.add_argument("--pdf",      required=True, help="Path to PDF file")
     parser.add_argument("--question", default=None,  help="Single question (skip for interactive)")
     parser.add_argument("--jd",       action="store_true",
                         help="Pipeline mode: extract structured job info from JD PDF")
     args = parser.parse_args()
 
-    # ── Pipeline / JD extraction mode ─────────────────────────────────────────
     if args.jd:
-        print(f"\n📄 Extracting job info from: {args.pdf}\n")
+        print(f"\nExtracting job info from: {args.pdf}\n")
         result = extract_jd_info(args.pdf)
         print("\n" + "=" * 60)
-        print("📋 EXTRACTED JOB INFO")
+        print("EXTRACTED JOB INFO")
         print("=" * 60)
         print(json.dumps(result, indent=2))
         return result
 
-    # ── Build index for Q&A modes ──────────────────────────────────────────────
-    index = build_index(args.pdf)
+    text = build_index(args.pdf)
 
-    # ── Single question mode ───────────────────────────────────────────────────
     if args.question:
-        single_question(index, args.question)
-
-    # ── Interactive mode ───────────────────────────────────────────────────────
+        single_question(text, args.question)
     else:
-        interactive_qa(index)
+        interactive_qa(text)
 
 
 if __name__ == "__main__":

@@ -28,9 +28,18 @@ FAIL = {
     "RATE_LIMITED", "UNSUPPORTED", "NETWORK", "PROVIDER_ERROR", "FILTERED", "UNKNOWN",
 }
 
+# Hosts that serve a documented, public, keyless JSON API but return 401 on
+# arbitrary undefined paths (including /robots.txt itself) — e.g. Ashby's
+# posting-api gateway. Python's RobotFileParser treats a 401/403 on robots.txt
+# as "disallow everything", which would wrongly block the real, intentionally
+# public data endpoint (verified by direct request: 200 JSON, no auth needed).
+KNOWN_PUBLIC_API_HOSTS = {"api.ashbyhq.com"}
+
 def _robots_allowed(url: str) -> bool:
+    p = urlparse(url)
+    if p.netloc.lower() in KNOWN_PUBLIC_API_HOSTS:
+        return True
     try:
-        p = urlparse(url)
         robots_url = f"{p.scheme}://{p.netloc}/robots.txt"
         rp = RobotFileParser()
         rp.set_url(robots_url)
@@ -257,17 +266,24 @@ def ats_adapter(source) -> Tuple[list[dict], str, str | None, int]:
     try:
         if "greenhouse.io" in low:
             # extract company slug
-            m = re.search(r"greenhouse\.io/(?:embed/job_board\?for=|boards/|v1/board/)([^/?&#]+)", low)
+            m = re.search(r"greenhouse\.io/(?:embed/job_board\?for=|v1/boards?/)([^/?&#]+)", low)
             company = m.group(1) if m else None
-            # try company from source name or host subdomain
             if not company:
-                # board.company.greenhouse.io -> company
-                hm = re.match(r"([^.]+)\.greenhouse\.io", urlparse(url).netloc.lower())
-                if hm:
-                    company = hm.group(1)
+                netloc = urlparse(url).netloc.lower()
+                if netloc in ("boards.greenhouse.io", "job-boards.greenhouse.io"):
+                    # https://(job-)boards.greenhouse.io/{company} — company is the path, not the host
+                    path_parts = [p for p in urlparse(url).path.split("/") if p]
+                    company = path_parts[0] if path_parts else None
+                else:
+                    # company.greenhouse.io -> company (rarer vanity-subdomain shape)
+                    hm = re.match(r"([^.]+)\.greenhouse\.io", netloc)
+                    if hm:
+                        company = hm.group(1)
             if not company:
                 return [], "UNSUPPORTED", "Could not extract Greenhouse company slug from URL", 0
-            api = f"https://boards-api.greenhouse.io/v1/board/{company}/jobs"
+            # Greenhouse migrated this endpoint from /v1/board/ (singular) to
+            # /v1/boards/ (plural) — the old path now 404s for every company.
+            api = f"https://boards-api.greenhouse.io/v1/boards/{company}/jobs"
             status, text, cat = _http_get(api)
             if cat:
                 return [], cat, f"Greenhouse API {status} {cat}" if status else cat, 0
@@ -312,6 +328,29 @@ def ats_adapter(source) -> Tuple[list[dict], str, str | None, int]:
             if not jobs:
                 return [], "NO_RESULTS", "Lever returned 0 jobs", 0
             return jobs, "SUCCESS", None, len((lst or [])[:25])
+        if "ashbyhq.com" in low:
+            # jobs.ashbyhq.com/company or jobs.ashbyhq.com/company/<job-id> -> path's first segment is the board name
+            path_parts = [p for p in urlparse(url).path.split("/") if p]
+            company = path_parts[0] if path_parts else None
+            if not company:
+                return [], "UNSUPPORTED", "Could not extract Ashby board name from URL", 0
+            api = f"https://api.ashbyhq.com/posting-api/job-board/{company}?includeCompensation=false"
+            status, text, cat = _http_get(api)
+            if cat:
+                return [], cat, f"Ashby API {status} {cat}" if status else cat, 0
+            data = json.loads(text)
+            jobs_raw = data.get("jobs", []) if isinstance(data, dict) else []
+            jobs = []
+            for j in jobs_raw[:25]:
+                title = j.get("title") or "Unknown Role"
+                loc = j.get("location") or (j.get("address") or {}).get("postalAddress", {}).get("addressLocality") or "Remote"
+                link = j.get("jobUrl") or j.get("applyUrl") or url
+                desc = j.get("descriptionHtml") or j.get("descriptionPlain") or ""
+                desc = re.sub(r"<[^>]+>", " ", desc)[:1200]
+                jobs.append(_to_job(title, source.name, link, source.host, snippet=desc, location=str(loc), jd_text=desc))
+            if not jobs:
+                return [], "NO_RESULTS", "Ashby returned 0 jobs", 0
+            return jobs, "SUCCESS", None, len(jobs_raw[:25])
         # generic ATS fallback: treat as JSON
         return json_adapter(source)
     except Exception as e:

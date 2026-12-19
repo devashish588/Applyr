@@ -1,0 +1,22 @@
+{
+  "job_id": 37,
+  "company": "Company not found",
+  "title": null,
+  "source": null,
+  "url": "Company not found-None-2026-07-01T06:49:29.929669",
+  "location": null,
+  "job_type": null,
+  "scraped_at": "2026-07-01T06:49:29.929669",
+  "freshness": "STALE",
+  "canonical_id": null,
+  "is_duplicate": false,
+  "match_score": 67.0,
+  "application_priority": "REVIEW",
+  "shortlisting_strictness": "UNKNOWN",
+  "background_fit_sensitivity": "UNKNOWN",
+  "competition_intensity": "UNKNOWN",
+  "decision": null,
+  "decision_reason": "no human decision recorded during automated pilot pass",
+  "discovery_quality": "UNCERTAIN",
+  "competition_signal_available": false
+}

@@ -1,0 +1,22 @@
+{
+  "job_id": 111,
+  "company": "Co2",
+  "title": "Test 2",
+  "source": "test",
+  "url": "https://example.com/crash-439adc-2",
+  "location": "Remote",
+  "job_type": null,
+  "scraped_at": "2026-09-07T19:54:35.655740",
+  "freshness": "NEW",
+  "canonical_id": "78362e447697e8da",
+  "is_duplicate": false,
+  "match_score": 72.0,
+  "application_priority": "REVIEW",
+  "shortlisting_strictness": "LOW",
+  "background_fit_sensitivity": "UNKNOWN",
+  "competition_intensity": "MODERATE",
+  "decision": null,
+  "decision_reason": "no human decision recorded during automated pilot pass",
+  "discovery_quality": "UNCERTAIN",
+  "competition_signal_available": true
+}

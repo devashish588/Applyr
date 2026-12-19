@@ -1,0 +1,22 @@
+{
+  "job_id": 67,
+  "company": "Hexaware Technologies, Inc",
+  "title": "AI Engineer",
+  "source": "dice",
+  "url": "https://www.dice.com/jobs/q-2026+ai-l-remote-jobs",
+  "location": "Plano, TX",
+  "job_type": "fulltime",
+  "scraped_at": "2026-07-02T22:23:13.626101",
+  "freshness": "STALE",
+  "canonical_id": null,
+  "is_duplicate": false,
+  "match_score": 81.0,
+  "application_priority": "WARM",
+  "shortlisting_strictness": "LOW",
+  "background_fit_sensitivity": "UNKNOWN",
+  "competition_intensity": "LOW",
+  "decision": null,
+  "decision_reason": "no human decision recorded during automated pilot pass",
+  "discovery_quality": "UNCERTAIN",
+  "competition_signal_available": true
+}

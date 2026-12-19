@@ -1,0 +1,22 @@
+{
+  "job_id": 61,
+  "company": "Hexion Inc.",
+  "title": "Machine Learning Data Scientist",
+  "source": "arc",
+  "url": "https://arc.dev/remote-jobs/deep-learning",
+  "location": "Remote",
+  "job_type": "full-time",
+  "scraped_at": "2026-07-01T07:01:45.496129",
+  "freshness": "STALE",
+  "canonical_id": null,
+  "is_duplicate": false,
+  "match_score": 73.0,
+  "application_priority": "REVIEW",
+  "shortlisting_strictness": "UNKNOWN",
+  "background_fit_sensitivity": "UNKNOWN",
+  "competition_intensity": "MODERATE",
+  "decision": null,
+  "decision_reason": "no human decision recorded during automated pilot pass",
+  "discovery_quality": "UNCERTAIN",
+  "competition_signal_available": true
+}

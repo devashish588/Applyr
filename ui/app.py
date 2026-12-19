@@ -27,7 +27,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from flask import Flask, Response, jsonify, request, stream_with_context, render_template, send_from_directory
+from flask import Flask, Response, jsonify, request, session, redirect, stream_with_context, render_template, send_from_directory
 from flask_cors import CORS
 from werkzeug.utils import secure_filename
 from psycopg2.extras import RealDictCursor
@@ -42,12 +42,158 @@ from core.services.match_service import MatchService, get_match_service
 from core.models import Profile, Resume, SeniorityLevel, MatchAnalysis
 from core.services.gmail_service import GmailService, get_gmail_service
 from core.services.startup_service import StartupDiscoveryService
+from core.services import auth_service
 
 app = Flask(__name__)
-CORS(app, resources={r"/api/*": {"origins": ["http://localhost:3000", "http://127.0.0.1:3000", "http://localhost:5173", "http://127.0.0.1:5173"]}})
+CORS(
+    app,
+    resources={r"/api/*": {"origins": ["http://localhost:3000", "http://127.0.0.1:3000", "http://localhost:5173", "http://127.0.0.1:5173"]}},
+    supports_credentials=True,
+)
 app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024
 app.config["UPLOAD_FOLDER"]      = os.getenv("UPLOAD_DIR", str(ROOT / "uploads"))
 app.config["SECRET_KEY"]         = os.getenv("SECRET_KEY", "dev-secret-change-me")
+# Cross-site cookie config for prod (separate frontend/backend hosts); dev proxy stays "Lax".
+app.config["SESSION_COOKIE_SAMESITE"] = os.getenv("SESSION_COOKIE_SAMESITE", "Lax")
+app.config["SESSION_COOKIE_SECURE"]   = os.getenv("SESSION_COOKIE_SECURE", "false").lower() == "true"
+
+# Routes that work without a logged-in session. Everything else under /api/*
+# requires auth (Phase 2: Google OAuth, no passwords). Non-API routes (static
+# frontend, health check) are also exempt.
+_AUTH_EXEMPT_PREFIXES = ("/api/auth/", "/api/healthz")
+
+# Login is mandatory only for the public multi-user deployment. The existing
+# single-user/local mode (this app's original design, still exercised by the
+# whole pre-Phase-2 test suite) keeps working with no login at all —
+# user_id stays None throughout, which every Phase-2b service method treats
+# as "legacy owner data". Set REQUIRE_AUTH=true only for a public deployment
+# where strangers can sign up.
+REQUIRE_AUTH = os.getenv("REQUIRE_AUTH", "false").lower() == "true"
+
+
+@app.before_request
+def _require_login():
+    if not REQUIRE_AUTH:
+        return None
+    path = request.path
+    if not path.startswith("/api/"):
+        return None
+    if any(path.startswith(p) for p in _AUTH_EXEMPT_PREFIXES):
+        return None
+    if auth_service.current_user_id() is None:
+        return jsonify({"error": "Authentication required"}), 401
+    return None
+
+
+@app.route("/api/healthz")
+def healthz():
+    return jsonify({"status": "ok"}), 200
+
+
+@app.route("/api/auth/login")
+def auth_login():
+    flow = auth_service.build_auth_flow()
+    authorization_url, state = flow.authorization_url(
+        access_type="offline", include_granted_scopes="true", prompt="select_account"
+    )
+    session["oauth_state"] = state
+    return redirect(authorization_url)
+
+
+@app.route("/api/auth/callback")
+def auth_callback():
+    state = session.get("oauth_state")
+    if not state or request.args.get("state") != state:
+        return jsonify({"error": "Invalid OAuth state"}), 400
+    try:
+        flow = auth_service.build_auth_flow(state=state)
+        flow.fetch_token(authorization_response=request.url)
+        claims = auth_service.verify_id_token(flow.credentials.id_token)
+    except Exception:
+        logger.exception("[auth] Google OAuth callback failed")
+        return jsonify({"error": "Login failed"}), 400
+
+    with auth_service.db_conn() as conn:
+        user_id = auth_service.upsert_user(
+            conn, google_sub=claims["sub"], email=claims.get("email", ""), name=claims.get("name")
+        )
+        conn.commit()
+
+    session.clear()
+    session["user_id"] = user_id
+    frontend_url = os.getenv("FRONTEND_URL", "http://localhost:5173")
+    return redirect(frontend_url)
+
+
+@app.route("/api/auth/logout", methods=["POST"])
+def auth_logout():
+    session.clear()
+    return jsonify({"status": "logged_out"})
+
+
+@app.route("/api/auth/me")
+def auth_me():
+    user_id = auth_service.current_user_id()
+    if user_id is None:
+        return jsonify({"authenticated": False}), 200
+    with auth_service.db_conn() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("SELECT id, email, name, llm_provider FROM users WHERE id=%s", (user_id,))
+            row = cur.fetchone()
+    if not row:
+        session.clear()
+        return jsonify({"authenticated": False}), 200
+    return jsonify({"authenticated": True, "user": dict(row)})
+
+
+@app.route("/api/user/api-key", methods=["GET"])
+@auth_service.login_required
+def get_user_api_key_status():
+    user_id = auth_service.current_user_id()
+    with auth_service.db_conn() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("SELECT encrypted_llm_api_key, llm_provider FROM users WHERE id=%s", (user_id,))
+            row = cur.fetchone()
+    if not row or not row["encrypted_llm_api_key"]:
+        return jsonify({"configured": False})
+    plaintext = auth_service.decrypt_api_key(row["encrypted_llm_api_key"])
+    return jsonify({
+        "configured": True,
+        "provider": row["llm_provider"],
+        "masked_key": auth_service.mask_api_key(plaintext) if plaintext else "****",
+    })
+
+
+@app.route("/api/user/api-key", methods=["POST"])
+@auth_service.login_required
+def set_user_api_key():
+    data = request.get_json(silent=True) or {}
+    api_key = (data.get("api_key") or "").strip()
+    provider = (data.get("provider") or "groq").strip()
+    if not api_key:
+        return jsonify({"error": "api_key is required"}), 400
+
+    user_id = auth_service.current_user_id()
+    encrypted = auth_service.encrypt_api_key(api_key)
+    with auth_service.db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE users SET encrypted_llm_api_key=%s, llm_provider=%s WHERE id=%s",
+                (encrypted, provider, user_id),
+            )
+        conn.commit()
+    return jsonify({"status": "saved", "provider": provider, "masked_key": auth_service.mask_api_key(api_key)})
+
+
+@app.route("/api/user/api-key", methods=["DELETE"])
+@auth_service.login_required
+def revoke_user_api_key():
+    user_id = auth_service.current_user_id()
+    with auth_service.db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("UPDATE users SET encrypted_llm_api_key=NULL, llm_provider=NULL WHERE id=%s", (user_id,))
+        conn.commit()
+    return jsonify({"status": "revoked"})
 
 logging.basicConfig(
     level=getattr(logging, os.getenv("LOG_LEVEL", "INFO")),
@@ -642,7 +788,7 @@ def api_upload_resume():
     try:
         from core.services.master_resume_service import get_master_resume_service
         svc = get_master_resume_service()
-        rec = svc.upload(file)
+        rec = svc.upload(file, user_id=auth_service.current_user_id())
     except ValueError as ve:
         return jsonify({"error": str(ve)}), 400
     except RuntimeError as re_:
@@ -754,7 +900,7 @@ def api_resume_parsed():
         version = None
         try:
             from core.services.master_resume_service import get_master_resume_service
-            _active = get_master_resume_service().get_active()
+            _active = get_master_resume_service().get_active(user_id=auth_service.current_user_id())
             if _active:
                 version = _active.get("version")
         except Exception:
@@ -917,7 +1063,7 @@ def _sanitize_resume_response(rec: dict | None) -> dict | None:
 def api_master_resume_get():
     try:
         from core.services.master_resume_service import get_master_resume_service
-        rec = get_master_resume_service().get_active()
+        rec = get_master_resume_service().get_active(user_id=auth_service.current_user_id())
         if not rec:
             return jsonify({"success": True, "resume": None, "status": "NONE"})
         return jsonify({"success": True, "resume": _sanitize_resume_response(rec), "status": rec.get("status")})
@@ -933,7 +1079,7 @@ def api_master_resume_get():
 def api_master_resume_list():
     try:
         from core.services.master_resume_service import get_master_resume_service
-        rows = get_master_resume_service().list_all()
+        rows = get_master_resume_service().list_all(user_id=auth_service.current_user_id())
         return jsonify({"success": True, "resumes": [_sanitize_resume_response(r) for r in rows]})
     except Exception as e:
         logger.error("[app] Master resume list failed: %s", type(e).__name__)
@@ -947,7 +1093,7 @@ def api_master_resume_upload():
         return jsonify({"error": "No file provided"}), 400
     try:
         from core.services.master_resume_service import get_master_resume_service
-        rec = get_master_resume_service().upload(file)
+        rec = get_master_resume_service().upload(file, user_id=auth_service.current_user_id())
     except ValueError as ve:
         return jsonify({"error": str(ve)}), 400
     except RuntimeError as e:
@@ -1003,7 +1149,7 @@ def api_resume_parsed_update():
         if not isinstance(parsed, dict) or not parsed:
             return jsonify({"success": False, "error": "parsed_json object is required"}), 400
         try:
-            updated = get_master_resume_service().update_structured(parsed, version)
+            updated = get_master_resume_service().update_structured(parsed, version, user_id=auth_service.current_user_id())
         except LookupError:
             return jsonify({"success": False, "error": "No active resume"}), 404
         except ValueError as ve:
@@ -1023,7 +1169,7 @@ def api_resume_parsed_update():
 def api_master_resume_delete():
     try:
         from core.services.master_resume_service import get_master_resume_service
-        rec = get_master_resume_service().remove_active()
+        rec = get_master_resume_service().remove_active(user_id=auth_service.current_user_id())
         global _inferred_roles, _search_strategy
         _inferred_roles = []
         _search_strategy = {}
@@ -1043,7 +1189,7 @@ def api_master_resume_file(resume_id: int):
     try:
         from core.services.master_resume_service import get_master_resume_service, _resume_dir
         from core.services.master_resume_service import ROOT as _RESUME_ROOT
-        rec = get_master_resume_service().get_by_id(resume_id)
+        rec = get_master_resume_service().get_by_id(resume_id, user_id=auth_service.current_user_id())
         if not rec or not rec.get("stored_path"):
             return jsonify({"error": "Resume not found"}), 404
         p = Path(rec["stored_path"])
@@ -2457,7 +2603,7 @@ def api_applications():
     try:
         from core.services.application_service import get_application_service
         svc = get_application_service()
-        apps = svc.list_applications(limit=50)
+        apps = svc.list_applications(limit=50, user_id=auth_service.current_user_id())
         return jsonify({"success": True, "applications": apps})
     except Exception as e:
         logger.error("List applications failed: %s", e, exc_info=True)
@@ -2477,7 +2623,7 @@ def api_applications_create():
     try:
         from core.services.application_service import get_application_service
         svc = get_application_service()
-        app_row = svc.create_application(job_id=int(job_id), application_method=data.get("application_method", "MANUAL"))
+        app_row = svc.create_application(job_id=int(job_id), application_method=data.get("application_method", "MANUAL"), user_id=auth_service.current_user_id())
         return jsonify({"success": True, "application": app_row}), 201
     except ValueError as e:
         msg = str(e)
@@ -2493,10 +2639,10 @@ def api_application_get(app_id):
     try:
         from core.services.application_service import get_application_service
         svc = get_application_service()
-        app_row = svc.get_application(app_id)
+        app_row = svc.get_application(app_id, user_id=auth_service.current_user_id())
         if not app_row:
             return jsonify({"error": "Application not found"}), 404
-        timeline = svc.get_timeline(app_id)
+        timeline = svc.get_timeline(app_id, user_id=auth_service.current_user_id())
         return jsonify({"success": True, "application": app_row, "timeline": timeline})
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
@@ -2514,7 +2660,7 @@ def api_application_patch(app_id):
     try:
         from core.services.application_service import get_application_service
         svc = get_application_service()
-        app_row = svc.patch_state(app_id, state)
+        app_row = svc.patch_state(app_id, state, user_id=auth_service.current_user_id())
         return jsonify({"success": True, "application": app_row})
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
@@ -2530,7 +2676,7 @@ def api_application_apply(app_id):
         from core.services.application_service import get_application_service
         svc = get_application_service()
         # Capture snapshots if available (match/priority) — optional
-        app_row = svc.apply_application(app_id, application_method=data.get("application_method", "MANUAL"))
+        app_row = svc.apply_application(app_id, application_method=data.get("application_method", "MANUAL"), user_id=auth_service.current_user_id())
         return jsonify({"success": True, "application": app_row})
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
@@ -2548,7 +2694,7 @@ def api_application_outcome(app_id):
     try:
         from core.services.application_service import get_application_service
         svc = get_application_service()
-        app_row = svc.set_outcome(app_id, outcome, reason=data.get("reason"))
+        app_row = svc.set_outcome(app_id, outcome, reason=data.get("reason"), user_id=auth_service.current_user_id())
         return jsonify({"success": True, "application": app_row})
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
@@ -2566,7 +2712,7 @@ def api_application_events(app_id):
     try:
         from core.services.application_service import get_application_service
         svc = get_application_service()
-        ev = svc.add_event(app_id, event_type, actor=data.get("actor", "user"), payload=json.dumps(data.get("payload", {})) if data.get("payload") else None)
+        ev = svc.add_event(app_id, event_type, actor=data.get("actor", "user"), payload=json.dumps(data.get("payload", {})) if data.get("payload") else None, user_id=auth_service.current_user_id())
         return jsonify({"success": True, "event": ev}), 201
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
@@ -2580,7 +2726,7 @@ def api_application_timeline(app_id):
     try:
         from core.services.application_service import get_application_service
         svc = get_application_service()
-        timeline = svc.get_timeline(app_id)
+        timeline = svc.get_timeline(app_id, user_id=auth_service.current_user_id())
         return jsonify({"success": True, "timeline": timeline})
     except Exception as e:
         logger.error("Get timeline failed: %s", e, exc_info=True)
@@ -2611,7 +2757,7 @@ def api_application_studio(job_id):
     try:
         from core.services.studio_service import get_studio_service
         svc = get_studio_service()
-        ctx = svc.build(job_id)
+        ctx = svc.build(job_id, user_id=auth_service.current_user_id())
         # Persist (bounded snapshots)
         try:
             sid = svc.persist(ctx)
@@ -2693,7 +2839,7 @@ def api_application_interview_prep(app_id):
     try:
         from core.services.interview_prep_service import get_interview_prep_service
         svc = get_interview_prep_service()
-        kit = svc.generate_for_application(app_id)
+        kit = svc.generate_for_application(app_id, requesting_user_id=auth_service.current_user_id())
         return jsonify({"success": True, "prep": kit})
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
@@ -3016,7 +3162,7 @@ def api_analytics_overview():
     try:
         from core.services.outcome_analytics_service import get_outcome_analytics_service
         svc = get_outcome_analytics_service()
-        return jsonify({"success": True, "funnel": svc.funnel(), "time": svc.time_metrics()})
+        return jsonify({"success": True, "funnel": svc.funnel(user_id=auth_service.current_user_id()), "time": svc.time_metrics(user_id=auth_service.current_user_id())})
     except Exception as e:
         logger.error("Analytics overview failed: %s", e, exc_info=True)
         return jsonify({"error": "Internal server error"}), 500
@@ -3025,7 +3171,7 @@ def api_analytics_overview():
 def api_analytics_funnel():
     try:
         from core.services.outcome_analytics_service import get_outcome_analytics_service
-        return jsonify({"success": True, "funnel": get_outcome_analytics_service().funnel()})
+        return jsonify({"success": True, "funnel": get_outcome_analytics_service().funnel(user_id=auth_service.current_user_id())})
     except Exception as e:
         logger.error("Funnel failed: %s", e, exc_info=True)
         return jsonify({"error": "Internal server error"}), 500
@@ -3034,7 +3180,7 @@ def api_analytics_funnel():
 def api_analytics_sources():
     try:
         from core.services.outcome_analytics_service import get_outcome_analytics_service
-        return jsonify({"success": True, "sources": get_outcome_analytics_service().source_performance()})
+        return jsonify({"success": True, "sources": get_outcome_analytics_service().source_performance(user_id=auth_service.current_user_id())})
     except Exception as e:
         logger.error("Sources failed: %s", e, exc_info=True)
         return jsonify({"error": "Internal server error"}), 500
@@ -3043,7 +3189,7 @@ def api_analytics_sources():
 def api_analytics_priority():
     try:
         from core.services.outcome_analytics_service import get_outcome_analytics_service
-        return jsonify({"success": True, "priority": get_outcome_analytics_service().priority_insights()})
+        return jsonify({"success": True, "priority": get_outcome_analytics_service().priority_insights(user_id=auth_service.current_user_id())})
     except Exception as e:
         logger.error("Priority analytics failed: %s", e, exc_info=True)
         return jsonify({"error": "Internal server error"}), 500
@@ -3052,7 +3198,7 @@ def api_analytics_priority():
 def api_analytics_insights():
     try:
         from core.services.outcome_analytics_service import get_outcome_analytics_service
-        return jsonify({"success": True, "insights": get_outcome_analytics_service().insights()})
+        return jsonify({"success": True, "insights": get_outcome_analytics_service().insights(user_id=auth_service.current_user_id())})
     except Exception as e:
         logger.error("Insights failed: %s", e, exc_info=True)
         return jsonify({"error": "Internal server error"}), 500
@@ -3224,7 +3370,7 @@ def api_candidate_intelligence():
     try:
         from core.services.candidate_intelligence_service import get_candidate_intelligence_service
         svc = get_candidate_intelligence_service()
-        canonical_profile = svc.build_candidate_intelligence()
+        canonical_profile = svc.build_candidate_intelligence(user_id=auth_service.current_user_id())
         return jsonify({"success": True, "intelligence": canonical_profile.dict()})
     except Exception as e:
         logger.error(f"[app] Candidate Intelligence error: {e}", exc_info=True)
