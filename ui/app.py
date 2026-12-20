@@ -45,9 +45,13 @@ from core.services.startup_service import StartupDiscoveryService
 from core.services import auth_service
 
 app = Flask(__name__)
+_CORS_ORIGINS = ["http://localhost:3000", "http://127.0.0.1:3000", "http://localhost:5173", "http://127.0.0.1:5173"]
+_frontend_url = os.getenv("FRONTEND_URL", "").strip()
+if _frontend_url:
+    _CORS_ORIGINS.append(_frontend_url)
 CORS(
     app,
-    resources={r"/api/*": {"origins": ["http://localhost:3000", "http://127.0.0.1:3000", "http://localhost:5173", "http://127.0.0.1:5173"]}},
+    resources={r"/api/*": {"origins": _CORS_ORIGINS}},
     supports_credentials=True,
 )
 app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024
@@ -194,6 +198,23 @@ def revoke_user_api_key():
             cur.execute("UPDATE users SET encrypted_llm_api_key=NULL, llm_provider=NULL WHERE id=%s", (user_id,))
         conn.commit()
     return jsonify({"status": "revoked"})
+
+
+@app.route("/api/user/export", methods=["GET"])
+@auth_service.login_required
+def export_user_data():
+    user_id = auth_service.current_user_id()
+    data = auth_service.export_user_data(user_id)
+    return jsonify({"success": True, "data": data})
+
+
+@app.route("/api/user/account", methods=["DELETE"])
+@auth_service.login_required
+def delete_user_account():
+    user_id = auth_service.current_user_id()
+    auth_service.delete_user(user_id)
+    session.clear()
+    return jsonify({"status": "deleted"})
 
 logging.basicConfig(
     level=getattr(logging, os.getenv("LOG_LEVEL", "INFO")),

@@ -1,0 +1,42 @@
+# Multi-stage build: compile deps in a full image, run on a slim one.
+FROM python:3.13-slim AS builder
+
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
+
+FROM python:3.13-slim AS runtime
+
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libpq5 \
+    curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --create-home --uid 1000 appuser
+
+COPY --from=builder /install /usr/local
+
+COPY . .
+RUN mkdir -p uploads logs resume_cache && chown -R appuser:appuser /app
+
+USER appuser
+
+ENV PYTHONUNBUFFERED=1 \
+    FLASK_PORT=5000
+
+EXPOSE 5000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+    CMD curl -f http://localhost:5000/api/healthz || exit 1
+
+# gunicorn, single worker — fits a 512MB-class instance. The in-process
+# APScheduler stays disabled here (SCHEDULER_ENABLED defaults to false);
+# scheduled discovery runs as its own process (see scripts/run_scheduled_discovery.py),
+# not inside the web dyno, which can sleep on a free-tier host.
+CMD ["gunicorn", "--bind", "0.0.0.0:5000", "--workers", "1", "--threads", "4", "--timeout", "120", "ui.app:app"]

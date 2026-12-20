@@ -1,0 +1,141 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  # Fast gate: dependency install, byte-compile check, Docker image builds.
+  # No secrets, no live DB — runs on every push/PR.
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements.txt
+      - run: python -m compileall -q core pipeline ui agents db
+      - name: Build backend image
+        run: docker build -f Dockerfile.backend -t applyr-backend:ci .
+      - name: Build frontend image
+        run: docker build -f frontend/Dockerfile -t applyr-frontend:ci ./frontend
+
+  # Migrations must apply cleanly, in order, to a fresh database — catches
+  # SQL errors and non-idempotent migrations before they ever touch Neon.
+  migrations:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: applyr
+          POSTGRES_PASSWORD: applyr
+          POSTGRES_DB: applyr_ci
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply migrations in order
+        run: |
+          for f in $(ls db/migrations/*.sql | sort); do
+            echo "Applying $f"
+            PGPASSWORD=applyr psql -h localhost -U applyr -d applyr_ci -v ON_ERROR_STOP=1 -f "$f"
+          done
+      - name: Re-apply (idempotency check)
+        run: |
+          for f in $(ls db/migrations/*.sql | sort); do
+            PGPASSWORD=applyr psql -h localhost -U applyr -d applyr_ci -v ON_ERROR_STOP=1 -f "$f"
+          done
+
+  # Database-logic integration tests, against the same disposable Postgres
+  # service (not Neon — no secrets needed). Deliberately excludes the
+  # job-source adapter tests, which make live HTTP calls to third-party
+  # sites (Greenhouse/Lever/Ashby/etc.) and would make every PR flaky on
+  # external availability; those run separately (see adapter-smoke.yml).
+  test:
+    runs-on: ubuntu-latest
+    needs: migrations
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: applyr
+          POSTGRES_PASSWORD: applyr
+          POSTGRES_DB: applyr_ci
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgresql://applyr:applyr@localhost:5432/applyr_ci
+      DATABASE_URL: postgresql://applyr:applyr@localhost:5432/applyr_ci
+      SECRET_KEY: ci-test-secret-key-not-for-production
+      REQUIRE_AUTH: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements.txt
+      - name: Apply migrations
+        run: |
+          for f in $(ls db/migrations/*.sql | sort); do
+            PGPASSWORD=applyr psql -h localhost -U applyr -d applyr_ci -v ON_ERROR_STOP=1 -f "$f"
+          done
+      - name: Run tests
+        run: >
+          pytest -q
+          --ignore=tests/test_multi_source.py
+          --ignore=tests/test_direct_feeds.py
+          --ignore=tests/test_hardening.py
+          --ignore=tests/test_builtin_graduation.py
+          --ignore=tests/test_job_listing_gate.py
+          --ignore=tests/test_source_observability.py
+          --ignore=tests/test_source_test_endpoint.py
+          --ignore=tests/test_yc_graduation.py
+          --ignore=tests/test_extraction_parser.py
+          tests/
+
+  # Staging deploy on every push to main, once the build+test gate is green.
+  # Inert until RENDER_DEPLOY_HOOK_STAGING is added as a repo secret (Render
+  # dashboard → service → Settings → Deploy Hook).
+  deploy-staging:
+    runs-on: ubuntu-latest
+    needs: [build, test]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    environment: staging
+    steps:
+      - name: Trigger Render staging deploy
+        run: |
+          if [ -z "${{ secrets.RENDER_DEPLOY_HOOK_STAGING }}" ]; then
+            echo "RENDER_DEPLOY_HOOK_STAGING not set — add it as a repo secret to enable staging deploys."
+            exit 0
+          fi
+          curl -fsS -X POST "${{ secrets.RENDER_DEPLOY_HOOK_STAGING }}"
+
+  # Production deploy — gated behind the "production" GitHub Environment,
+  # which should have required reviewers configured (Settings → Environments)
+  # so this step pauses for manual approval even though the workflow runs
+  # automatically after staging succeeds.
+  deploy-production:
+    runs-on: ubuntu-latest
+    needs: deploy-staging
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    environment: production
+    steps:
+      - name: Trigger Render production deploy
+        run: |
+          if [ -z "${{ secrets.RENDER_DEPLOY_HOOK_PRODUCTION }}" ]; then
+            echo "RENDER_DEPLOY_HOOK_PRODUCTION not set — add it as a repo secret to enable production deploys."
+            exit 0
+          fi
+          curl -fsS -X POST "${{ secrets.RENDER_DEPLOY_HOOK_PRODUCTION }}"

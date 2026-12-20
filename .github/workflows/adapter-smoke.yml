@@ -1,0 +1,58 @@
+name: Adapter smoke tests
+
+# Job-source adapters make live HTTP calls to third-party sites (Greenhouse,
+# Lever, Ashby, builtin.com, ycombinator.com, etc.). These are deliberately
+# NOT part of the main CI gate (ci.yml) — a PR shouldn't fail to merge
+# because an external site is briefly down or rate-limiting. Runs daily and
+# can be triggered manually to catch upstream breakage (API shape changes,
+# endpoint migrations) early, same category of bug as the stale Greenhouse
+# /v1/board/ path this phase found and fixed.
+
+on:
+  schedule:
+    - cron: "0 6 * * *"  # 06:00 UTC daily
+  workflow_dispatch: {}
+
+jobs:
+  adapter-smoke:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: applyr
+          POSTGRES_PASSWORD: applyr
+          POSTGRES_DB: applyr_ci
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgresql://applyr:applyr@localhost:5432/applyr_ci
+      DATABASE_URL: postgresql://applyr:applyr@localhost:5432/applyr_ci
+      SECRET_KEY: ci-test-secret-key-not-for-production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements.txt
+      - name: Apply migrations
+        run: |
+          for f in $(ls db/migrations/*.sql | sort); do
+            PGPASSWORD=applyr psql -h localhost -U applyr -d applyr_ci -v ON_ERROR_STOP=1 -f "$f"
+          done
+      - name: Run adapter tests
+        run: >
+          pytest -q
+          tests/test_multi_source.py
+          tests/test_direct_feeds.py
+          tests/test_hardening.py
+          tests/test_builtin_graduation.py
+          tests/test_job_listing_gate.py
+          tests/test_source_observability.py
+          tests/test_source_test_endpoint.py
+          tests/test_yc_graduation.py
+          tests/test_extraction_parser.py

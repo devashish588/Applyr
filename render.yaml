@@ -1,0 +1,66 @@
+# Render Blueprint — free-tier deployment. Apply with "New +" → "Blueprint"
+# in the Render dashboard, pointing at this repo.
+#
+# Why Render: it has a genuine $0 tier for all three pieces this app needs —
+# a web service (Docker, sleeps after 15 min idle, wakes on request), a
+# static site (always-on, free, no Docker needed), and a Cron Job (free,
+# spins up only to run a command on schedule, then exits). That last one
+# replaces the "ping a wake/trigger endpoint from GitHub Actions" idea from
+# the original plan: a Cron Job runs scripts/run_scheduled_discovery.py
+# directly against the shared Neon Postgres, so scheduled discovery never
+# depends on the web dyno being awake, and needs no HTTP wake-trigger at all.
+#
+# Database: Neon Postgres (already in use) — not Render Postgres, whose free
+# tier is deleted after 90 days. Set DATABASE_URL below to the Neon
+# connection string in the Render dashboard (secret — not committed here).
+
+services:
+  - type: web
+    name: applyr-backend
+    runtime: docker
+    dockerfilePath: ./Dockerfile.backend
+    plan: free
+    healthCheckPath: /api/healthz
+    envVars:
+      - key: DATABASE_URL
+        sync: false # set in Render dashboard — Neon connection string
+      - key: SECRET_KEY
+        generateValue: true
+      - key: REQUIRE_AUTH
+        value: "true"
+      - key: SCHEDULER_ENABLED
+        value: "false" # scheduled discovery runs via the Cron Job below, not in-process
+      - key: FRONTEND_URL
+        sync: false # set to the deployed static site's URL
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: SESSION_COOKIE_SECURE
+        value: "true"
+      - key: SESSION_COOKIE_SAMESITE
+        value: "None" # frontend (static site) and backend (web service) are different origins on Render
+
+  - type: web
+    name: applyr-frontend
+    runtime: static
+    buildCommand: npm ci && npm run build
+    staticPublishPath: ./dist
+    rootDir: frontend
+    plan: free
+    envVars:
+      - key: VITE_API_URL
+        sync: false # set to the backend web service's URL (frontend/src/api/client.ts reads this)
+
+  - type: cron
+    name: applyr-discovery
+    runtime: docker
+    dockerfilePath: ./Dockerfile.backend
+    dockerCommand: python scripts/run_scheduled_discovery.py
+    plan: free
+    schedule: "0 3,6,9,12 * * *" # 09:00, 12:00, 15:00, 18:00 IST (UTC+5:30)
+    envVars:
+      - key: DATABASE_URL
+        sync: false # same Neon connection string as applyr-backend
+      - key: SECRET_KEY
+        sync: false # same value as applyr-backend (BYOK key decryption depends on it)
