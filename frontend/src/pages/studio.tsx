@@ -11,7 +11,10 @@ import { MatchScore } from "@/components/ui/match-score"
 import { EvidenceList } from "@/components/ui/evidence-list"
 import { StepIndicator, getStudioSteps } from "@/components/ui/step-indicator"
 import { cn, sanitizeCompany } from "@/lib/utils"
-import { generateStudio, fetchStudio } from "@/api/studio"
+import {
+  generateStudio, fetchStudio, fetchStudioChat, sendStudioChatMessage,
+  fetchStudioVersions, restoreStudioVersion,
+} from "@/api/studio"
 import { createApplication } from "@/api/applications"
 
 export default function StudioPage() {
@@ -22,6 +25,11 @@ export default function StudioPage() {
   const [error, setError] = useState<string | null>(null)
   const [approvals, setApprovals] = useState({ resume: false, cover: false })
   const [isCreating, setIsCreating] = useState(false)
+  const [chatMessages, setChatMessages] = useState<any[]>([])
+  const [chatInput, setChatInput] = useState("")
+  const [chatSending, setChatSending] = useState(false)
+  const [versions, setVersions] = useState<any[]>([])
+  const [showVersions, setShowVersions] = useState(false)
 
   const load = async (generate = false) => {
     if (!jobId) return
@@ -40,6 +48,57 @@ export default function StudioPage() {
   }
 
   useEffect(() => { load(false) }, [jobId])
+
+  const loadChat = async () => {
+    if (!jobId) return
+    try {
+      const [messages, vers] = await Promise.all([
+        fetchStudioChat(Number(jobId)),
+        fetchStudioVersions(Number(jobId)),
+      ])
+      setChatMessages(messages || [])
+      setVersions(vers || [])
+    } catch { }
+  }
+
+  useEffect(() => { loadChat() }, [jobId])
+
+  const handleSendChat = async () => {
+    const message = chatInput.trim()
+    if (!message || chatSending || !jobId) return
+    setChatInput("")
+    setChatSending(true)
+    setChatMessages(prev => [...prev, { role: "user", content: message, id: `tmp-${Date.now()}` }])
+    try {
+      const result = await sendStudioChatMessage(Number(jobId), message)
+      setChatMessages(prev => [...prev, { role: "assistant", content: result.cover_letter_text, id: `tmp-a-${Date.now()}` }])
+      setStudio((prev: any) => prev ? {
+        ...prev,
+        cover_letter: { status: result.status, text: result.cover_letter_text },
+        studio_run_id: result.studio_run_id,
+      } : prev)
+      fetchStudioVersions(Number(jobId)).then(setVersions).catch(() => { })
+    } catch (e: any) {
+      setChatMessages(prev => [...prev, { role: "assistant", content: `⚠️ ${e?.response?.data?.error || "Failed to refine — try again."}`, id: `tmp-err-${Date.now()}` }])
+    } finally {
+      setChatSending(false)
+    }
+  }
+
+  const handleRestoreVersion = async (studioRunId: number) => {
+    if (!jobId) return
+    try {
+      const result = await restoreStudioVersion(Number(jobId), studioRunId)
+      setStudio((prev: any) => prev ? {
+        ...prev,
+        cover_letter: { status: "READY", text: result.cover_letter_text },
+        studio_run_id: result.studio_run_id,
+      } : prev)
+      loadChat()
+    } catch (e: any) {
+      alert(e?.response?.data?.error || "Restore failed")
+    }
+  }
 
   const handleCreateApp = async () => {
     if (!jobId || isCreating) return
@@ -288,6 +347,79 @@ export default function StudioPage() {
                 </div>
               </CardContent>
             </Card>
+
+            {/* Chat-based refinement */}
+            {studio.cover_letter?.text && (
+              <Card className="rounded-xl border-border">
+                <CardHeader className="py-4 flex flex-row items-center justify-between">
+                  <CardTitle className="text-xs font-medium uppercase tracking-wider text-text-muted flex items-center gap-2">
+                    <Sparkles className="h-3.5 w-3.5 text-accent" /> Refine with Chat
+                  </CardTitle>
+                  {versions.length > 1 && (
+                    <button
+                      onClick={() => setShowVersions(v => !v)}
+                      className="text-[11px] text-text-faint hover:text-text-secondary flex items-center gap-1"
+                    >
+                      {versions.length} versions <ChevronRight className={cn("h-3 w-3 transition-transform", showVersions && "rotate-90")} />
+                    </button>
+                  )}
+                </CardHeader>
+                <CardContent className="space-y-3 text-xs">
+                  {showVersions && (
+                    <div className="space-y-1.5 rounded-lg border border-border/60 bg-bg-secondary p-2 max-h-40 overflow-auto">
+                      {versions.map((v, i) => (
+                        <div key={v.id} className="flex items-center justify-between gap-2 text-[11px]">
+                          <span className="text-text-faint truncate">
+                            {i === 0 ? "Current" : new Date(v.created_at).toLocaleString()} — {v.preview?.slice(0, 50)}…
+                          </span>
+                          {i !== 0 && (
+                            <button
+                              onClick={() => handleRestoreVersion(v.id)}
+                              className="shrink-0 text-accent hover:underline"
+                            >
+                              Restore
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {chatMessages.length > 0 && (
+                    <div className="space-y-2 max-h-56 overflow-auto rounded-lg border border-border/60 bg-bg-secondary p-3">
+                      {chatMessages.map(m => (
+                        <div
+                          key={m.id}
+                          className={cn(
+                            "rounded-lg p-2 text-[11px] leading-relaxed whitespace-pre-wrap max-w-[90%]",
+                            m.role === "user" ? "ml-auto bg-accent/15 text-text-primary" : "bg-bg-primary border border-border/60 text-text-secondary"
+                          )}
+                        >
+                          {m.content}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="flex items-center gap-2">
+                    <input
+                      value={chatInput}
+                      onChange={e => setChatInput(e.target.value)}
+                      onKeyDown={e => { if (e.key === "Enter" && !chatSending) handleSendChat() }}
+                      placeholder="e.g. Make the opening punchier, mention my leadership experience"
+                      disabled={chatSending}
+                      className="flex-1 rounded-lg border border-border bg-bg-secondary px-3 py-2 text-[11px] text-text-primary placeholder:text-text-faint focus:outline-none focus:ring-1 focus:ring-accent/40"
+                    />
+                    <Button size="sm" onClick={handleSendChat} disabled={chatSending || !chatInput.trim()}>
+                      {chatSending ? <Spinner size={14} /> : <Send className="h-3.5 w-3.5" />}
+                    </Button>
+                  </div>
+                  <p className="text-[10px] text-text-faint">
+                    Edits only use facts already in your resume or letter — new claims are flagged, not invented.
+                  </p>
+                </CardContent>
+              </Card>
+            )}
           </div>
 
           {/* Right Column: ATS Coverage, Recruiter, Action (1 col wide on desktop) */}

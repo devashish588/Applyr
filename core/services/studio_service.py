@@ -554,7 +554,7 @@ class StudioService:
             try:
                 with conn.cursor() as cur:
                     cur.execute(
-                        "INSERT INTO studio_runs (job_id, candidate_id, created_at, status, match_snapshot, priority_snapshot, tailored_resume_path, ats_snapshot, cover_letter_path, recruiter_snapshot, warnings_json, resume_id, user_id) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+                        "INSERT INTO studio_runs (job_id, candidate_id, created_at, status, match_snapshot, priority_snapshot, tailored_resume_path, ats_snapshot, cover_letter_path, recruiter_snapshot, warnings_json, resume_id, user_id, cover_letter_text) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
                         (
                             ctx["job_id"],
                             "primary_candidate",
@@ -569,6 +569,7 @@ class StudioService:
                             json.dumps(ctx.get("warnings"))[:2000],
                             resume_id,
                             user_id,
+                            (ctx.get("cover_letter") or {}).get("text"),
                         ),
                     )
                     sid = cur.fetchone()[0]
@@ -599,6 +600,190 @@ class StudioService:
             conn.commit()
             return sid
         except Exception as e:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    # ── Chat-based cover-letter refinement ──────────────────────────────
+
+    def _resume_text_for_user(self, user_id: Optional[int] = None) -> str:
+        try:
+            from core.services.master_resume_service import get_master_resume_service
+            active = get_master_resume_service().get_active(user_id=user_id)
+            if active:
+                parsed = active.get("parsed_json") or {}
+                if parsed:
+                    return json.dumps(parsed)[:3000]
+        except Exception:
+            pass
+        return ""
+
+    def _save_chat_message(self, conn, job_id, user_id, role, content, studio_run_id=None):
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO studio_chat_messages (job_id, user_id, studio_run_id, role, content, created_at) "
+                "VALUES (%s,%s,%s,%s,%s,%s) RETURNING id",
+                (job_id, user_id, studio_run_id, role, content, _now()),
+            )
+            return cur.fetchone()[0]
+
+    def get_chat_history(self, job_id: int, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
+        conn = _safe_conn()
+        try:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute(
+                    "SELECT id, role, content, studio_run_id, created_at FROM studio_chat_messages "
+                    "WHERE job_id=%s AND user_id IS NOT DISTINCT FROM %s ORDER BY created_at ASC",
+                    (job_id, user_id),
+                )
+                return [dict(r) for r in cur.fetchall()]
+        finally:
+            conn.close()
+
+    def list_versions(self, job_id: int, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
+        conn = _safe_conn()
+        try:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute(
+                    "SELECT id, created_at, status, cover_letter_text FROM studio_runs "
+                    "WHERE job_id=%s AND user_id IS NOT DISTINCT FROM %s AND cover_letter_text IS NOT NULL "
+                    "ORDER BY created_at DESC",
+                    (job_id, user_id),
+                )
+                rows = [dict(r) for r in cur.fetchall()]
+            for r in rows:
+                r["preview"] = (r.get("cover_letter_text") or "")[:200]
+                del r["cover_letter_text"]
+            return rows
+        finally:
+            conn.close()
+
+    def _clone_run_with_new_cover_letter(self, conn, base_run: Dict[str, Any], cover_letter_text: str,
+                                          status: str, user_id: Optional[int]) -> int:
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO studio_runs (job_id, candidate_id, created_at, status, match_snapshot, "
+                "priority_snapshot, tailored_resume_path, ats_snapshot, cover_letter_path, recruiter_snapshot, "
+                "warnings_json, resume_id, user_id, cover_letter_text) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+                (
+                    base_run["job_id"],
+                    base_run.get("candidate_id") or "primary_candidate",
+                    _now(),
+                    status,
+                    base_run.get("match_snapshot"),
+                    base_run.get("priority_snapshot"),
+                    None,
+                    base_run.get("ats_snapshot"),
+                    None,
+                    base_run.get("recruiter_snapshot"),
+                    base_run.get("warnings_json"),
+                    base_run.get("resume_id"),
+                    user_id,
+                    cover_letter_text,
+                ),
+            )
+            return cur.fetchone()[0]
+
+    def refine(self, job_id: int, user_message: str, user_id: Optional[int] = None) -> Dict[str, Any]:
+        """Chat-based refinement of the latest studio run's cover letter.
+
+        Regenerates the cover letter from the user's instruction, re-checks the
+        no-hallucination guardrail, and persists the result as a new, separate
+        studio_runs row — append-only, so earlier versions are never overwritten.
+        """
+        if not user_message or not user_message.strip():
+            raise ValueError("Message cannot be empty.")
+        conn = _safe_conn()
+        try:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute(
+                    "SELECT * FROM studio_runs WHERE job_id=%s AND user_id IS NOT DISTINCT FROM %s "
+                    "ORDER BY created_at DESC LIMIT 1",
+                    (job_id, user_id),
+                )
+                latest = cur.fetchone()
+            if not latest or not latest.get("cover_letter_text"):
+                raise ValueError("No cover letter to refine yet — run Studio for this job first.")
+            latest = dict(latest)
+            current_text = latest["cover_letter_text"]
+
+            self._save_chat_message(conn, job_id, user_id, "user", user_message)
+            conn.commit()
+
+            resume_text = self._resume_text_for_user(user_id)
+
+            from core.ai.gateway import get_ai_gateway
+            from core.ai.schemas import AIRequest
+            prompt = (
+                "You are revising a cover letter you already wrote for this candidate's job application.\n\n"
+                f"Current cover letter:\n{current_text}\n\n"
+                f"The candidate's requested change:\n{user_message}\n\n"
+                "Rewrite the FULL cover letter with that change applied. Use ONLY facts already present "
+                "in the current letter or the candidate's resume below — never invent a new employer, "
+                "number, skill or achievement. Return only the revised letter text, nothing else.\n\n"
+                f"Candidate resume (for fact-checking only):\n{resume_text}"
+            )
+            gw = get_ai_gateway()
+            response = gw.generate(AIRequest(task="cover_letter_refine", prompt=prompt, max_tokens=1200))
+            new_text = (response.text or "").strip()
+            if not new_text:
+                raise ValueError("The AI provider returned an empty revision — nothing was changed.")
+
+            flagged = self._detect_unsupported_claims(new_text, [], resume_text)
+            # studio_runs.status is constrained to COMPLETED/PARTIAL/FAILED (the run outcome);
+            # REQUIRES_REVIEW/READY is the cover-letter-specific status surfaced to the API/UI.
+            run_status = "PARTIAL" if flagged else "COMPLETED"
+            cover_status = "REQUIRES_REVIEW" if flagged else "READY"
+
+            new_run_id = self._clone_run_with_new_cover_letter(conn, latest, new_text, run_status, user_id)
+            self._save_chat_message(conn, job_id, user_id, "assistant", new_text, studio_run_id=new_run_id)
+            conn.commit()
+
+            return {
+                "studio_run_id": new_run_id,
+                "cover_letter_text": new_text,
+                "status": cover_status,
+                "unsupported_claims_detected": flagged,
+            }
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def restore_version(self, job_id: int, studio_run_id: int, user_id: Optional[int] = None) -> Dict[str, Any]:
+        """Undo: re-activate an older version's cover letter as a brand-new latest run."""
+        conn = _safe_conn()
+        try:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute(
+                    "SELECT * FROM studio_runs WHERE id=%s AND job_id=%s AND user_id IS NOT DISTINCT FROM %s",
+                    (studio_run_id, job_id, user_id),
+                )
+                target = cur.fetchone()
+                cur.execute(
+                    "SELECT * FROM studio_runs WHERE job_id=%s AND user_id IS NOT DISTINCT FROM %s "
+                    "ORDER BY created_at DESC LIMIT 1",
+                    (job_id, user_id),
+                )
+                latest = cur.fetchone()
+            if not target or not target.get("cover_letter_text"):
+                raise ValueError("That version has no cover letter to restore.")
+            target = dict(target)
+            new_run_id = self._clone_run_with_new_cover_letter(
+                conn, dict(latest) if latest else target, target["cover_letter_text"],
+                target.get("status") or "COMPLETED", user_id,
+            )
+            self._save_chat_message(
+                conn, job_id, user_id, "assistant",
+                f"[Restored cover letter from an earlier version]\n\n{target['cover_letter_text']}",
+                studio_run_id=new_run_id,
+            )
+            conn.commit()
+            return {"studio_run_id": new_run_id, "cover_letter_text": target["cover_letter_text"]}
+        except Exception:
             conn.rollback()
             raise
         finally:

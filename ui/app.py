@@ -2764,7 +2764,11 @@ def api_application_studio(job_id):
             conn = _safe_conn()
             try:
                 with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                    cur.execute("SELECT * FROM studio_runs WHERE job_id=%s ORDER BY created_at DESC LIMIT 1", (job_id,))
+                    cur.execute(
+                        "SELECT * FROM studio_runs WHERE job_id=%s AND user_id IS NOT DISTINCT FROM %s "
+                        "ORDER BY created_at DESC LIMIT 1",
+                        (job_id, auth_service.current_user_id()),
+                    )
                     row = cur.fetchone()
                     if row:
                         return jsonify({"success": True, "studio": dict(row)})
@@ -2790,6 +2794,60 @@ def api_application_studio(job_id):
         return jsonify({"error": str(e)}), 400
     except Exception as e:
         logger.error("Studio failed for %s: %s", job_id, e, exc_info=True)
+        return jsonify({"error": "Internal server error"}), 500
+
+
+@app.route("/api/applications/studio/<int:job_id>/chat", methods=["GET", "POST"])
+def api_studio_chat(job_id):
+    """Chat-based refinement of a studio run's cover letter."""
+    from core.services.studio_service import get_studio_service
+    svc = get_studio_service()
+    user_id = auth_service.current_user_id()
+    if request.method == "GET":
+        try:
+            return jsonify({"success": True, "messages": svc.get_chat_history(job_id, user_id=user_id)})
+        except Exception as e:
+            logger.error("Studio chat history failed for %s: %s", job_id, e, exc_info=True)
+            return jsonify({"error": "Internal server error"}), 500
+    data = request.get_json(silent=True) or {}
+    message = (data.get("message") or "").strip()
+    if not message:
+        return jsonify({"error": "message is required"}), 400
+    try:
+        result = svc.refine(job_id, message, user_id=user_id)
+        return jsonify({"success": True, **result})
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    except Exception as e:
+        logger.error("Studio refine failed for %s: %s", job_id, e, exc_info=True)
+        return jsonify({"error": "Internal server error"}), 500
+
+
+@app.route("/api/applications/studio/<int:job_id>/versions", methods=["GET"])
+def api_studio_versions(job_id):
+    """Version history of a job's cover letter (append-only studio_runs)."""
+    try:
+        from core.services.studio_service import get_studio_service
+        svc = get_studio_service()
+        versions = svc.list_versions(job_id, user_id=auth_service.current_user_id())
+        return jsonify({"success": True, "versions": versions})
+    except Exception as e:
+        logger.error("Studio versions failed for %s: %s", job_id, e, exc_info=True)
+        return jsonify({"error": "Internal server error"}), 500
+
+
+@app.route("/api/applications/studio/<int:job_id>/versions/<int:studio_run_id>/restore", methods=["POST"])
+def api_studio_restore_version(job_id, studio_run_id):
+    """Undo: restore an earlier cover-letter version as the new latest version."""
+    try:
+        from core.services.studio_service import get_studio_service
+        svc = get_studio_service()
+        result = svc.restore_version(job_id, studio_run_id, user_id=auth_service.current_user_id())
+        return jsonify({"success": True, **result})
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    except Exception as e:
+        logger.error("Studio restore failed for %s/%s: %s", job_id, studio_run_id, e, exc_info=True)
         return jsonify({"error": "Internal server error"}), 500
 
 
