@@ -101,6 +101,7 @@ def auth_login():
         access_type="offline", include_granted_scopes="true", prompt="select_account"
     )
     session["oauth_state"] = state
+    session["oauth_code_verifier"] = getattr(flow.oauth2session, "_code_verifier", None)
     return redirect(authorization_url)
 
 
@@ -109,9 +110,13 @@ def auth_callback():
     state = session.get("oauth_state")
     if not state or request.args.get("state") != state:
         return jsonify({"error": "Invalid OAuth state"}), 400
+    code = request.args.get("code")
+    if not code:
+        return jsonify({"error": "No authorization code received"}), 400
     try:
         flow = auth_service.build_auth_flow(state=state)
-        flow.fetch_token(authorization_response=request.url)
+        flow.oauth2session._code_verifier = session.get("oauth_code_verifier")
+        flow.fetch_token(code=code)
         claims = auth_service.verify_id_token(flow.credentials.id_token)
     except Exception:
         logger.exception("[auth] Google OAuth callback failed")

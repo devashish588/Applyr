@@ -69,6 +69,8 @@ def build_auth_flow(state: Optional[str] = None) -> Flow:
         scopes=GOOGLE_SCOPES,
         state=state,
         redirect_uri=_redirect_uri(),
+        pkce="S256",
+        autogenerate_code_verifier=False,
     )
 
 
