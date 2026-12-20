@@ -33,7 +33,7 @@ class GeminiProvider(BaseAIProvider):
     def __init__(self):
         super().__init__(name="gemini")
         self.api_key = os.getenv("GEMINI_API_KEY", "")
-        self.model = os.getenv("GEMINI_MODEL", "gemini-1.5-flash")
+        self.model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
         self.base_url = os.getenv("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta").rstrip("/")
 
     def health_check(self) -> bool:

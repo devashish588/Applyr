@@ -726,7 +726,7 @@ def api_status():
         try:
             from email_module.sender import EmailSender
             sender = EmailSender()
-            ps = sender.provider_status()
+            ps = sender.provider_status(auth_service.current_user_id())
             email_configured = ps.get("can_send", False)
             email_provider = ps.get("active_provider")
             email_account = ps.get("gmail", {}).get("account") or os.getenv("FROM_EMAIL")
@@ -3025,13 +3025,14 @@ def api_emails_send():
     if not items:
         return jsonify({"success": False, "error": "No emails approved to send"}), 400
 
+    user_id = auth_service.current_user_id()
     try:
         from email_module.sender import EmailSender
         sender = EmailSender()
     except Exception as e:
         return jsonify({"success": False, "error": f"Email sender unavailable: {e}"}), 500
 
-    if not sender.configured:
+    if not (sender.configured or sender.gmail_ready(user_id)):
         return jsonify({"success": False,
                         "error": "Email not configured — connect Gmail in Settings first."}), 400
 
@@ -3058,7 +3059,7 @@ def api_emails_send():
         attachments = [p for p in (job.get("tailored_resume_path"), job.get("cover_letter_path"))
                        if p and os.path.exists(p)]
         try:
-            ok = sender.send(to=recipient, subject=subject, body=body, attachments=attachments)
+            ok = sender.send(to=recipient, subject=subject, body=body, attachments=attachments, user_id=user_id)
         except Exception as e:
             ok = False
             logger.error(f"[app] send failed for job {jid}: {e}")
@@ -3578,7 +3579,7 @@ def api_email_status():
     try:
         from email_module.sender import EmailSender
         sender = EmailSender()
-        ps = sender.provider_status()
+        ps = sender.provider_status(auth_service.current_user_id())
         resend_configured = ps.get("resend", {}).get("configured", False)
         gs = ps.get("gmail", {})
         gmail_configured = gs.get("authenticated", False)
@@ -3619,17 +3620,18 @@ def api_email_test():
     try:
         body = request.get_json(silent=True) or {}
         to = body.get("to") or os.getenv("FROM_EMAIL")
+        user_id = auth_service.current_user_id()
 
-        # Try Gmail first
+        # Try this user's Gmail first
         gmail = get_gmail_service()
-        if gmail.is_ready():
-            result = gmail.send_test(to=to)
+        if gmail.is_ready(user_id):
+            result = gmail.send_test(user_id=user_id, to=to)
             return jsonify(result)
 
         # Fallback to Resend
         from email_module.sender import EmailSender
         sender = EmailSender()
-        result = sender.send_test(to=to)
+        result = sender.send_test(to=to, user_id=user_id)
         return jsonify(result)
     except Exception as e:
         return jsonify({"success": False, "error": str(e)}), 500
@@ -3643,7 +3645,7 @@ def api_email_diagnostics():
     try:
         from email_module.sender import EmailSender
         sender = EmailSender()
-        return jsonify({"success": True, **sender.provider_status()})
+        return jsonify({"success": True, **sender.provider_status(auth_service.current_user_id())})
     except Exception as e:
         return jsonify({"success": False, "error": str(e)}), 500
 
@@ -3656,7 +3658,7 @@ def api_email_diagnostics_test():
         data = request.get_json(silent=True) or {}
         to   = data.get("to")
         sender = EmailSender()
-        result = sender.send_test(to=to)
+        result = sender.send_test(to=to, user_id=auth_service.current_user_id())
         return jsonify({"success": result["success"], **result})
     except Exception as e:
         logger.error(f"[app] Email test failed: {e}", exc_info=True)
@@ -3676,7 +3678,7 @@ def api_gmail_auth_url():
         }), 400
 
     redirect_uri = request.host_url.rstrip("/") + "/api/gmail/callback"
-    auth_url, error = gmail.get_auth_url(redirect_uri)
+    auth_url, error = gmail.get_auth_url(redirect_uri, user_id=auth_service.current_user_id())
     if error:
         return jsonify({"success": False, "error": error}), 500
 
@@ -3722,7 +3724,7 @@ def api_gmail_status():
     """Return Gmail connection status — never exposes tokens."""
     gmail = get_gmail_service()
     try:
-        status = gmail.get_status()
+        status = gmail.get_status(auth_service.current_user_id())
         return jsonify({"success": True, **status})
     except Exception as e:
         return jsonify({"success": False, "status": "error", "error": str(e)})
@@ -3732,7 +3734,7 @@ def api_gmail_status():
 def api_gmail_disconnect():
     """Revoke Gmail token and disconnect."""
     gmail = get_gmail_service()
-    gmail.revoke_token()
+    gmail.revoke_token(auth_service.current_user_id())
     return jsonify({"success": True, "status": "disconnected"})
 
 
@@ -3767,7 +3769,7 @@ def api_setup_status():
     try:
         from email_module.sender import EmailSender
         sender = EmailSender()
-        ps = sender.provider_status()
+        ps = sender.provider_status(auth_service.current_user_id())
         email_ok = ps.get("can_send", False)
         from_email = ps.get("gmail", {}).get("account") or os.getenv("FROM_EMAIL", "")
     except Exception:

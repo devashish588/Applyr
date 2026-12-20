@@ -1,15 +1,20 @@
 """
-Gmail OAuth Service — Secure Gmail API integration
-===================================================
+Gmail OAuth Service — Secure, per-user Gmail API integration
+=============================================================
 
 OAuth flow:
-  1. GET /api/gmail/auth-url       → returns Google auth URL
+  1. GET /api/gmail/auth-url       → returns Google auth URL (state carries the user)
   2. User authorizes in browser    → Google redirects to callback
-  3. GET /api/gmail/callback?code= → exchanges code for token, stores securely
-  4. GET /api/gmail/status         → returns connection state (never exposes tokens)
+  3. GET /api/gmail/callback?code= → exchanges code for token, stores it
+                                      encrypted on that user's row
+  4. GET /api/gmail/status         → returns that user's connection state
+                                      (never exposes tokens)
 
-Token refresh happens automatically on send if token is expired.
-Tokens are stored in GMAIL_TOKEN_PATH (./email/token.json) — never exposed in logs/API.
+Token refresh happens automatically on send if the token is expired. Tokens
+are stored per user in `users.encrypted_gmail_token` (Fernet-encrypted,
+same scheme as the BYOK LLM key — see auth_service.encrypt_api_key), never on
+disk and never exposed in logs/API. The OAuth *client* config
+(GMAIL_CREDENTIALS_PATH) is shared app registration, not a secret per user.
 """
 
 import base64
@@ -30,8 +35,11 @@ logger = logging.getLogger(__name__)
 SCOPES = ["https://www.googleapis.com/auth/gmail.send"]
 ROOT = Path(__file__).resolve().parents[2]
 
-# State store for OAuth flow (in-memory, single-user dev server)
-_oauth_sessions: Dict[str, Tuple[str, float]] = {}
+# State store for the OAuth handshake (in-memory — short-lived, single process).
+# Keyed by Google's `state` param; carries which user initiated the connect,
+# since Google's redirect back to our callback doesn't reliably preserve the
+# Flask session for every deployment proxy configuration.
+_oauth_sessions: Dict[str, Tuple[str, Optional[int], float]] = {}
 _OAUTH_SESSION_TTL_SECONDS = 600
 
 
@@ -42,38 +50,103 @@ def _resolve_project_path(path: str) -> str:
 
 def _prune_oauth_sessions() -> None:
     now = time.time()
-    for state, (_, created_at) in list(_oauth_sessions.items()):
+    for state, (_, _, created_at) in list(_oauth_sessions.items()):
         if now - created_at > _OAUTH_SESSION_TTL_SECONDS:
             _oauth_sessions.pop(state, None)
 
 
 class GmailService:
-    """Handles Gmail OAuth, token management, and email sending."""
+    """Handles Gmail OAuth, per-user token management, and email sending."""
 
     def __init__(self):
         self.credentials_path = _resolve_project_path(
             os.getenv("GMAIL_CREDENTIALS_PATH", "./email_module/credentials.json")
         )
-        self.token_path = _resolve_project_path(
-            os.getenv("GMAIL_TOKEN_PATH", "./email_module/token.json")
-        )
-        self._service = None
-        self._creds = None
-
-    # ------------------------------------------------------------------ #
-    # Status / Validation
-    # ------------------------------------------------------------------ #
 
     @property
     def has_credentials_file(self) -> bool:
         return os.path.exists(self.credentials_path)
 
-    @property
-    def has_token(self) -> bool:
-        return os.path.exists(self.token_path)
+    # ------------------------------------------------------------------ #
+    # DB-backed per-user token storage (encrypted)
+    # ------------------------------------------------------------------ #
 
-    def get_status(self) -> dict:
-        """Return connection status — never exposes tokens."""
+    def _db_conn(self):
+        from core.services.application_service import _resolve_database_url
+        import psycopg2
+        return psycopg2.connect(_resolve_database_url())
+
+    def _load_user_row(self, user_id: Optional[int]) -> Optional[dict]:
+        from psycopg2.extras import RealDictCursor
+        conn = self._db_conn()
+        try:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute(
+                    "SELECT encrypted_gmail_token, gmail_email, gmail_connected_at "
+                    "FROM users WHERE id = %s",
+                    (user_id,),
+                )
+                row = cur.fetchone()
+                return dict(row) if row else None
+        finally:
+            conn.close()
+
+    def _persist_token(self, user_id: Optional[int], creds, account_email: Optional[str] = None) -> None:
+        from core.services.auth_service import encrypt_api_key
+        conn = self._db_conn()
+        try:
+            encrypted = encrypt_api_key(creds.to_json())
+            with conn.cursor() as cur:
+                if account_email:
+                    cur.execute(
+                        "UPDATE users SET encrypted_gmail_token = %s, gmail_email = %s, "
+                        "gmail_connected_at = %s WHERE id = %s",
+                        (encrypted, account_email, datetime.now(timezone.utc).isoformat(), user_id),
+                    )
+                else:
+                    cur.execute(
+                        "UPDATE users SET encrypted_gmail_token = %s WHERE id = %s",
+                        (encrypted, user_id),
+                    )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _clear_token(self, user_id: Optional[int]) -> None:
+        conn = self._db_conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE users SET encrypted_gmail_token = NULL, gmail_email = NULL, "
+                    "gmail_connected_at = NULL WHERE id = %s",
+                    (user_id,),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _load_token(self, user_id: Optional[int]):
+        """Load this user's Gmail credentials, if connected."""
+        try:
+            from core.services.auth_service import decrypt_api_key
+            from google.oauth2.credentials import Credentials
+            row = self._load_user_row(user_id)
+            if not row or not row.get("encrypted_gmail_token"):
+                return None
+            raw = decrypt_api_key(row["encrypted_gmail_token"])
+            if not raw:
+                return None
+            return Credentials.from_authorized_user_info(json.loads(raw), SCOPES)
+        except Exception as e:
+            logger.error("[gmail] Failed to load token for user %s: %s", user_id, e)
+            return None
+
+    # ------------------------------------------------------------------ #
+    # Status / Validation
+    # ------------------------------------------------------------------ #
+
+    def get_status(self, user_id: Optional[int] = None) -> dict:
+        """Return this user's connection status — never exposes tokens."""
         status = "not_configured"
         account = None
         token_valid = False
@@ -82,67 +155,53 @@ class GmailService:
 
         if not self.has_credentials_file:
             status = "missing_credentials"
-        elif not self.has_token:
-            status = "not_authenticated"
         else:
-            creds = self._load_token()
-            if creds is None:
-                status = "invalid_token"
+            row = self._load_user_row(user_id)
+            if not row or not row.get("encrypted_gmail_token"):
+                status = "not_authenticated"
             else:
-                token_valid = creds.valid
-                if hasattr(creds, "expiry") and creds.expiry:
-                    expires_at = creds.expiry.isoformat() if creds.expiry else None
-                    if creds.expiry.tzinfo is None:
-                        expiry_utc = creds.expiry.replace(tzinfo=timezone.utc)
-                    else:
-                        expiry_utc = creds.expiry
-                    token_expired = expiry_utc < datetime.now(timezone.utc)
-
-                # Try to extract account email from token
-                if hasattr(creds, "id_token") and creds.id_token:
-                    try:
-                        payload = json.loads(
-                            base64.urlsafe_b64decode(
-                                creds.id_token.split(".")[1] + "=="
-                            )
-                        )
-                        account = payload.get("email")
-                    except Exception:
-                        pass
-
-                if token_valid and not token_expired:
-                    status = "connected"
-                elif token_expired:
-                    # Try auto-refresh
-                    if self._refresh_token():
-                        status = "connected"
-                        token_expired = False
-                    else:
-                        status = "expired_token"
+                account = row.get("gmail_email")
+                creds = self._load_token(user_id)
+                if creds is None:
+                    status = "invalid_token"
                 else:
-                    status = "unauthorized"
+                    token_valid = creds.valid
+                    if getattr(creds, "expiry", None):
+                        expires_at = creds.expiry.isoformat()
+                        expiry_utc = creds.expiry if creds.expiry.tzinfo else creds.expiry.replace(tzinfo=timezone.utc)
+                        token_expired = expiry_utc < datetime.now(timezone.utc)
+
+                    if token_valid and not token_expired:
+                        status = "connected"
+                    elif token_expired:
+                        if self._refresh_token(user_id):
+                            status = "connected"
+                            token_expired = False
+                        else:
+                            status = "expired_token"
+                    else:
+                        status = "unauthorized"
 
         return {
             "status": status,
-            "configured": self.has_credentials_file and self.has_token,
-            "account": account or os.getenv("FROM_EMAIL"),
+            "configured": status == "connected",
+            "account": account,
             "has_credentials": self.has_credentials_file,
-            "has_token": self.has_token,
+            "has_token": bool(account) or status in ("connected", "expired_token", "unauthorized", "invalid_token"),
             "token_valid": token_valid,
             "token_expired": token_expired,
             "expires_at": expires_at,
         }
 
-    def is_ready(self) -> bool:
-        """Check if Gmail is fully ready to send."""
-        s = self.get_status()
-        return s["status"] == "connected"
+    def is_ready(self, user_id: Optional[int] = None) -> bool:
+        """Check if this user's Gmail is fully ready to send."""
+        return self.get_status(user_id).get("status") == "connected"
 
     # ------------------------------------------------------------------ #
     # OAuth Flow
     # ------------------------------------------------------------------ #
 
-    def get_auth_url(self, redirect_uri: str) -> Tuple[Optional[str], Optional[str]]:
+    def get_auth_url(self, redirect_uri: str, user_id: Optional[int] = None) -> Tuple[Optional[str], Optional[str]]:
         """Generate Google OAuth URL with explicit PKCE. Returns (url, error)."""
         try:
             from google_auth_oauthlib.flow import Flow
@@ -162,23 +221,26 @@ class GmailService:
             if not code_verifier:
                 return None, "Failed to generate OAuth PKCE verifier"
             _prune_oauth_sessions()
-            _oauth_sessions[state] = (code_verifier, time.time())
-            logger.info("[gmail] OAuth URL generated (PKCE enabled)")
+            _oauth_sessions[state] = (code_verifier, user_id, time.time())
+            logger.info("[gmail] OAuth URL generated for user_id=%s (PKCE enabled)", user_id)
             return auth_url, None
         except Exception as e:
             logger.error("[gmail] Failed to generate auth URL: %s", e)
             return None, str(e)
 
     def handle_callback(self, code: str, state: str, redirect_uri: str) -> Tuple[bool, str]:
-        """Handle OAuth callback — exchange code for token, store securely. Returns (success, message)."""
+        """Handle OAuth callback — exchange code for token, store it encrypted
+        on the user who started this flow (identified via the state map, not
+        the current session — the browser round-trip to Google may not carry
+        the session cookie back reliably in every deployment)."""
         try:
             _prune_oauth_sessions()
-            session = _oauth_sessions.pop(state, None)
-            if not session:
+            session_entry = _oauth_sessions.pop(state, None)
+            if not session_entry:
                 logger.warning("[gmail] State mismatch or expired session in OAuth callback")
                 return False, "OAuth session expired. Please try connecting Gmail again."
-            
-            code_verifier, _ = session
+
+            code_verifier, user_id, _ = session_entry
 
             from google_auth_oauthlib.flow import Flow
             flow = Flow.from_client_secrets_file(
@@ -188,32 +250,25 @@ class GmailService:
                 pkce="S256",
                 autogenerate_code_verifier=False,
             )
-            
+
             flow.oauth2session._code_verifier = code_verifier
             flow.fetch_token(code=code)
-                
+
             creds = flow.credentials
 
-            # Store token securely
-            os.makedirs(os.path.dirname(self.token_path) or ".", exist_ok=True)
-            with open(self.token_path, "w") as f:
-                f.write(creds.to_json())
-
-            self._creds = creds
-
             account = "Unknown"
-            if hasattr(creds, "id_token") and creds.id_token:
+            if getattr(creds, "id_token", None):
                 try:
                     payload = json.loads(
-                        base64.urlsafe_b64decode(
-                            creds.id_token.split(".")[1] + "=="
-                        )
+                        base64.urlsafe_b64decode(creds.id_token.split(".")[1] + "==")
                     )
                     account = payload.get("email", "Unknown")
                 except Exception:
                     pass
 
-            logger.info("[gmail] OAuth callback successful — account: %s", account)
+            self._persist_token(user_id, creds, account_email=account)
+
+            logger.info("[gmail] OAuth callback successful for user_id=%s — account: %s", user_id, account)
             return True, f"Gmail connected as {account}"
         except Exception as e:
             logger.error("[gmail] OAuth callback failed: %s", e)
@@ -223,87 +278,63 @@ class GmailService:
     # Token Management
     # ------------------------------------------------------------------ #
 
-    def _load_token(self):
-        """Load credentials from token file."""
-        try:
-            from google.oauth2.credentials import Credentials
-            if not os.path.exists(self.token_path):
-                return None
-            creds = Credentials.from_authorized_user_file(self.token_path, SCOPES)
-            self._creds = creds
-            return creds
-        except Exception as e:
-            logger.error("[gmail] Failed to load token: %s", e)
-            return None
-
-    def _refresh_token(self) -> bool:
-        """Auto-refresh expired token. Returns True if successful."""
+    def _refresh_token(self, user_id: Optional[int]) -> bool:
+        """Auto-refresh an expired token and persist the refreshed one. Returns True if valid."""
         try:
             from google.auth.transport.requests import Request
-            creds = self._load_token()
+            creds = self._load_token(user_id)
             if not creds:
                 return False
-            if creds and creds.expired and creds.refresh_token:
+            if creds.expired and creds.refresh_token:
                 creds.refresh(Request())
-                with open(self.token_path, "w") as f:
-                    f.write(creds.to_json())
-                self._creds = creds
-                logger.info("[gmail] Token refreshed successfully")
+                self._persist_token(user_id, creds)
+                logger.info("[gmail] Token refreshed for user_id=%s", user_id)
                 return True
-            if creds and creds.valid:
-                return True
-            return False
+            return bool(creds.valid)
         except Exception as e:
-            logger.error("[gmail] Token refresh failed: %s", e)
+            logger.error("[gmail] Token refresh failed for user_id=%s: %s", user_id, e)
             return False
 
-    def revoke_token(self) -> bool:
-        """Revoke Gmail access. Returns True if successful."""
+    def revoke_token(self, user_id: Optional[int] = None) -> bool:
+        """Revoke this user's Gmail access and clear their stored token."""
         try:
             from google.auth.transport.requests import Request
-            creds = self._load_token()
+            creds = self._load_token(user_id)
             if creds:
                 creds.revoke(Request())
-            if os.path.exists(self.token_path):
-                os.remove(self.token_path)
-            self._creds = None
-            self._service = None
-            logger.info("[gmail] Token revoked")
+            self._clear_token(user_id)
+            logger.info("[gmail] Token revoked for user_id=%s", user_id)
             return True
         except Exception as e:
-            logger.warning("[gmail] Token revoke failed: %s", e)
-            if os.path.exists(self.token_path):
-                os.remove(self.token_path)
+            logger.warning("[gmail] Token revoke failed for user_id=%s: %s", user_id, e)
+            self._clear_token(user_id)
             return False
 
     # ------------------------------------------------------------------ #
     # Gmail API Service
     # ------------------------------------------------------------------ #
 
-    def _ensure_service(self):
-        """Build Gmail API service with token refresh on expiry."""
+    def _ensure_service(self, user_id: Optional[int]):
+        """Build a Gmail API client for this user, refreshing its token if needed."""
         try:
             from google.auth.transport.requests import Request
             import googleapiclient.discovery
 
-            creds = self._load_token()
+            creds = self._load_token(user_id)
             if not creds:
-                return False
+                return None
 
             if not creds.valid:
                 if creds.expired and creds.refresh_token:
                     creds.refresh(Request())
-                    with open(self.token_path, "w") as f:
-                        f.write(creds.to_json())
-                    self._creds = creds
+                    self._persist_token(user_id, creds)
                 else:
-                    return False
+                    return None
 
-            self._service = googleapiclient.discovery.build("gmail", "v1", credentials=creds)
-            return True
+            return googleapiclient.discovery.build("gmail", "v1", credentials=creds)
         except Exception as e:
-            logger.error("[gmail] Failed to build Gmail service: %s", e)
-            return False
+            logger.error("[gmail] Failed to build Gmail service for user_id=%s: %s", user_id, e)
+            return None
 
     # ------------------------------------------------------------------ #
     # Sending
@@ -311,17 +342,18 @@ class GmailService:
 
     def send_email(
         self,
+        user_id: Optional[int],
         to: str,
         subject: str,
         body: str,
         attachments: Optional[list] = None,
         from_email: Optional[str] = None,
     ) -> dict:
-        """Send email via Gmail API. Returns result dict."""
+        """Send email via this user's Gmail connection. Returns result dict."""
         try:
-            if not self._service:
-                if not self._ensure_service():
-                    return {"success": False, "error": "Gmail not configured or token expired"}
+            service = self._ensure_service(user_id)
+            if not service:
+                return {"success": False, "error": "Gmail not connected or token expired — connect Gmail in Settings"}
 
             message = MIMEMultipart()
             message["to"] = to
@@ -343,24 +375,21 @@ class GmailService:
                     message.attach(part)
 
             raw = base64.urlsafe_b64encode(message.as_bytes()).decode()
-            result = (
-                self._service.users()
-                .messages()
-                .send(userId="me", body={"raw": raw})
-                .execute()
-            )
+            result = service.users().messages().send(userId="me", body={"raw": raw}).execute()
 
             msg_id = result.get("id", "unknown")
-            logger.info("[gmail] Sent to %s: %s", to, msg_id)
+            logger.info("[gmail] Sent to %s for user_id=%s: %s", to, user_id, msg_id)
             return {"success": True, "message_id": msg_id, "to": to}
         except Exception as e:
-            logger.error("[gmail] Send failed: %s", e)
+            logger.error("[gmail] Send failed for user_id=%s: %s", user_id, e)
             return {"success": False, "error": str(e)}
 
-    def send_test(self, to: Optional[str] = None) -> dict:
-        """Send a test email to verify Gmail is working."""
-        recipient = to or os.getenv("FROM_EMAIL") or "test@example.com"
+    def send_test(self, user_id: Optional[int] = None, to: Optional[str] = None) -> dict:
+        """Send a test email to verify this user's Gmail connection is working."""
+        row = self._load_user_row(user_id) or {}
+        recipient = to or row.get("gmail_email") or os.getenv("FROM_EMAIL") or "test@example.com"
         result = self.send_email(
+            user_id,
             to=recipient,
             subject="Applyr — Gmail Test",
             body=(
@@ -377,40 +406,14 @@ class GmailService:
             "timestamp": datetime.now().isoformat(),
         }
 
-    # ------------------------------------------------------------------ #
-    # Quota / Usage
-    # ------------------------------------------------------------------ #
-
-    def get_quota(self) -> dict:
-        """Get Gmail API quota information."""
-        try:
-            if not self._service:
-                if not self._ensure_service():
-                    return {"error": "Gmail not configured"}
-            # Gmail API doesn't have a direct quota endpoint for free tier
-            # We estimate based on send history
-            return {
-                "provider": "gmail",
-                "daily_limit": "Unknown (Gmail API free tier)",
-                "usage": None,
-            }
-        except Exception as e:
-            return {"error": str(e)}
-
-    def get_account_email(self) -> Optional[str]:
-        """Get the connected Gmail account email address."""
-        try:
-            if not self._service:
-                if not self._ensure_service():
-                    return None
-            profile = self._service.users().getProfile(userId="me").execute()
-            return profile.get("emailAddress")
-        except Exception:
-            return os.getenv("FROM_EMAIL")
+    def get_account_email(self, user_id: Optional[int] = None) -> Optional[str]:
+        """Get this user's connected Gmail account email address."""
+        row = self._load_user_row(user_id)
+        return (row or {}).get("gmail_email") or os.getenv("FROM_EMAIL")
 
 
 # ------------------------------------------------------------------ #
-# Singleton
+# Singleton (stateless re: user — safe to share; every method takes user_id)
 # ------------------------------------------------------------------ #
 
 _gmail_instance: Optional[GmailService] = None
