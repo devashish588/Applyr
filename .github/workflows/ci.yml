@@ -33,7 +33,7 @@ jobs:
         env:
           POSTGRES_USER: applyr
           POSTGRES_PASSWORD: applyr
-          POSTGRES_DB: applyr_ci
+          POSTGRES_DB: neondb
         ports: ["5432:5432"]
         options: >-
           --health-cmd pg_isready
@@ -41,7 +41,7 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     env:
-      DATABASE_URL: postgresql://applyr:applyr@localhost:5432/applyr_ci
+      DATABASE_URL: postgresql://applyr:applyr@localhost:5432/neondb
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -57,12 +57,12 @@ jobs:
         run: |
           for f in $(ls db/migrations/*.sql | sort); do
             echo "Applying $f"
-            PGPASSWORD=applyr psql -h localhost -U applyr -d applyr_ci -v ON_ERROR_STOP=1 -f "$f"
+            PGPASSWORD=applyr psql -h localhost -U applyr -d neondb -v ON_ERROR_STOP=1 -f "$f"
           done
       - name: Re-apply (idempotency check)
         run: |
           for f in $(ls db/migrations/*.sql | sort); do
-            PGPASSWORD=applyr psql -h localhost -U applyr -d applyr_ci -v ON_ERROR_STOP=1 -f "$f"
+            PGPASSWORD=applyr psql -h localhost -U applyr -d neondb -v ON_ERROR_STOP=1 -f "$f"
           done
 
   # Database-logic integration tests, against the same disposable Postgres
@@ -79,7 +79,7 @@ jobs:
         env:
           POSTGRES_USER: applyr
           POSTGRES_PASSWORD: applyr
-          POSTGRES_DB: applyr_ci
+          POSTGRES_DB: neondb
         ports: ["5432:5432"]
         options: >-
           --health-cmd pg_isready
@@ -92,7 +92,7 @@ jobs:
       # from ever running against a real production database) - so CI needs
       # two distinct, equally disposable databases, not one reused twice.
       TEST_DATABASE_URL: postgresql://applyr:applyr@localhost:5432/applyr_test
-      DATABASE_URL: postgresql://applyr:applyr@localhost:5432/applyr_ci
+      DATABASE_URL: postgresql://applyr:applyr@localhost:5432/neondb
       SECRET_KEY: ci-test-secret-key-not-for-production
       REQUIRE_AUTH: "false"
     steps:
@@ -102,30 +102,32 @@ jobs:
           python-version: "3.13"
       - run: pip install -r requirements.txt
       - name: Create second disposable database
-        run: PGPASSWORD=applyr psql -h localhost -U applyr -d applyr_ci -v ON_ERROR_STOP=1 -c "CREATE DATABASE applyr_test"
+        run: PGPASSWORD=applyr psql -h localhost -U applyr -d neondb -v ON_ERROR_STOP=1 -c "CREATE DATABASE applyr_test"
       - name: Bootstrap base schema (both databases)
         run: |
           python -c "from db.db_client import get_db; get_db()"
           DATABASE_URL="$TEST_DATABASE_URL" python -c "from db.db_client import get_db; get_db()"
       - name: Apply migrations (both databases)
         run: |
-          for db in applyr_ci applyr_test; do
+          for db in neondb applyr_test; do
             for f in $(ls db/migrations/*.sql | sort); do
               PGPASSWORD=applyr psql -h localhost -U applyr -d "$db" -v ON_ERROR_STOP=1 -f "$f"
             done
           done
-      # Several pipeline tests (test_reliability_hardening.py etc.) assume a
-      # legacy active master resume already exists - in a real dev DB that's
-      # true because *something* uploaded one at some point; other test
-      # files create one too, but only incidentally and order-dependently.
-      # Seed one explicitly so the suite doesn't depend on file collection
-      # order to pass.
-      - name: Seed baseline legacy resume
-        run: |
-          PGPASSWORD=applyr psql -h localhost -U applyr -d applyr_test -v ON_ERROR_STOP=1 -c "
-            INSERT INTO resumes (filename, stored_path, file_size, mime_type, status, active, uploaded_at, parsed_json, version)
-            VALUES ('master_resume.pdf', 'resume/master_resume.pdf', 1024, 'application/pdf', 'parsed', true, now(), '{}', 1)
-          "
+      # NOTE: a handful of pipeline tests (test_reliability_hardening.py's
+      # TestProviderFallback/TestPipelineEmptyVsFailure/TestSSEDisconnect/
+      # TestLastKnownRun classes) implicitly depend on a legacy active
+      # master resume already existing - true in a real dev DB only by
+      # accident (something uploaded one once), and not guaranteed by test
+      # file collection order either. Seeding one here was tried and
+      # reverted: it collides with test_feed_resume_staleness.py's own
+      # _seed_resume() helper, which inserts its own active legacy resume
+      # without first deactivating any existing one, violating the
+      # "one active legacy resume" unique index and breaking two tests that
+      # passed before. This is pre-existing test-suite fragility (missing
+      # resume fixture + an unrelated test's resume helper not cleaning up
+      # after itself) rather than something this CI workflow should paper
+      # over; left failing here, tracked separately.
       - name: Run tests
         run: >
           pytest -q
