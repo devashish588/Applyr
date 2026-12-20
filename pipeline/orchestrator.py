@@ -38,6 +38,10 @@ from agents.recruiter_discovery_agent import RecruiterDiscoveryAgent
 # Template-based email builder (primary path, fallback to LLM)
 from email_module.email_templates import build_cold_email
 
+# Error messages logged/persisted here can wrap a raw psycopg2 exception that
+# embeds DATABASE_URL (password included) — redact before logging or storing.
+from core.services.scheduler_service import _sanitize_error
+
 logger = logging.getLogger(__name__)
 
 
@@ -373,7 +377,7 @@ class Orchestrator:
                 if _batch_extra:
                     logger.info(f"[orchestrator] Batch grouping: {len(_representatives)} canonical representatives from batch, {sum(len(v) for v in _batch_extra.values())} extra source observations (host not primary)")
             except Exception as e:
-                logger.warning(f"[orchestrator] batch grouping failed: {e}")
+                logger.warning(f"[orchestrator] batch grouping failed: {_sanitize_error(str(e))}")
                 self._batch_extra_attributions = {}
                 self._batch_grouped = {}
 
@@ -408,7 +412,7 @@ class Orchestrator:
                             job_url=j.get("url"), canonical_id=cid, title=j.get("title"), company=j.get("company"), location=j.get("location"),
                         )
             except Exception as e:
-                logger.warning(f"[orchestrator] attribution (duplicates) failed: {e}")
+                logger.warning(f"[orchestrator] attribution (duplicates) failed: {_sanitize_error(str(e))}")
 
             # 33.2 Source-level new/duplicate reconciliation (additive, no recall change):
             # attribute each surviving canonical to its first contributing source
@@ -419,7 +423,7 @@ class Orchestrator:
                 reconcile_source_new_duplicates(self.results.get("sources") or [],
                                                 all_gate_survivors, new_listings, _gsvc2())
             except Exception as e:
-                logger.warning(f"[orchestrator] source new/dup reconciliation failed: {e}")
+                logger.warning(f"[orchestrator] source new/dup reconciliation failed: {_sanitize_error(str(e))}")
 
             # STEP 3: process each job
             applied_count = 0
@@ -463,7 +467,7 @@ class Orchestrator:
                             )
                     logger.info(f"[orchestrator] Batch extra attributions recorded: {sum(len(v) for v in _extra.values())}")
             except Exception as e:
-                logger.warning(f"[orchestrator] batch extra attribution failed: {e}")
+                logger.warning(f"[orchestrator] batch extra attribution failed: {_sanitize_error(str(e))}")
             # Determine final status with fallback distinction
             if self.results["fallback_used"]:
                 self.results["status"] = "completed_with_fallback" if applied_count>0 or len(new_listings)>0 else "completed_empty"
@@ -474,9 +478,9 @@ class Orchestrator:
                 self.results["status"] = "completed" if len(new_listings)>0 else "completed_empty"
 
         except Exception as e:
-            logger.error(f"[orchestrator] Pipeline error: {e}", exc_info=True)
+            logger.error(f"[orchestrator] Pipeline error: {_sanitize_error(str(e))}", exc_info=True)
             self.results["status"] = "failed"
-            self.results["errors"].append(str(e))
+            self.results["errors"].append(_sanitize_error(str(e)))
 
         return self._finalise()
 
@@ -490,7 +494,7 @@ class Orchestrator:
                 job = extract_jd_info(job_file)
                 return [job] if job.get("title") else []
             except Exception as e:
-                logger.error(f"[orchestrator] PDF extraction failed: {e}")
+                logger.error(f"[orchestrator] PDF extraction failed: {_sanitize_error(str(e))}")
                 self.results["errors"].append(f"PDF extraction: {e}")
                 return []
 
@@ -509,7 +513,7 @@ class Orchestrator:
             try:
                 resume_data = _get_db().get_resume_data()
             except Exception as e:
-                logger.warning(f"[orchestrator] Failed to get resume data: {e}")
+                logger.warning(f"[orchestrator] Failed to get resume data: {_sanitize_error(str(e))}")
             if resume_data:
                 roles = resume_data.get("roles_json", []) or resume_data.get("roles", [])
                 skills = resume_data.get("skills_json", []) or resume_data.get("skills", [])
@@ -925,7 +929,7 @@ class Orchestrator:
                     )
                     email = self.email_agent.draft_email(job, self.profile)
             except FileNotFoundError as e:
-                logger.warning(f"[orchestrator] {e} — using LLM email drafting instead")
+                logger.warning(f"[orchestrator] {_sanitize_error(str(e))} — using LLM email drafting instead")
                 email = self.email_agent.draft_email(job, self.profile)
 
             # Validate email
@@ -961,7 +965,7 @@ class Orchestrator:
             return True
 
         except Exception as e:
-            logger.error(f"[orchestrator]   Error processing {company}: {e}", exc_info=True)
+            logger.error(f"[orchestrator]   Error processing {company}: {_sanitize_error(str(e))}", exc_info=True)
             self._emit("job_error", f"Error on {company}: {e}", agent="orchestrator", status="error", error=str(e))
             self.results["errors"].append(f"{company} ({title}): {e}")
             return False
@@ -981,7 +985,7 @@ class Orchestrator:
                 body=email["body"], attachments=attachments,
             )
         except Exception as e:
-            logger.warning(f"[orchestrator] Email send failed: {e}")
+            logger.warning(f"[orchestrator] Email send failed: {_sanitize_error(str(e))}")
             return False
 
     # Persistence Model: Model B — incremental per-job transactions
@@ -1124,7 +1128,7 @@ class Orchestrator:
                         job_url=job.get("url"), canonical_id=cid, title=job.get("title"), company=job.get("company"), location=job.get("location"),
                     )
             except Exception as e:
-                logger.warning(f"[orchestrator] attribution (new) failed: {e}")
+                logger.warning(f"[orchestrator] attribution (new) failed: {_sanitize_error(str(e))}")
 
             # Also save email record
             if email:
@@ -1152,7 +1156,7 @@ class Orchestrator:
                 finally:
                     db._put_conn(conn)
         except Exception as e:
-            logger.error(f"[orchestrator] DB save failed: {e}")
+            logger.error(f"[orchestrator] DB save failed: {_sanitize_error(str(e))}")
 
     # Helpers
     def _text_to_job_dict(self, text):
@@ -1228,7 +1232,7 @@ class Orchestrator:
                 summary=self.results,
             )
         except Exception as e:
-            logger.warning(f"[orchestrator] Run log save failed: {e}")
+            logger.warning(f"[orchestrator] Run log save failed: {_sanitize_error(str(e))}")
 
     def save_run_summary(self):
         path = os.path.join(
