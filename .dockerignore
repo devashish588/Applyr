@@ -1,0 +1,17 @@
+.git
+.github
+venv
+__pycache__
+*.pyc
+.pytest_cache
+.serena
+.agents
+node_modules
+frontend/node_modules
+frontend/dist
+logs
+uploads
+*.log
+.env
+.env.*
+tests/data

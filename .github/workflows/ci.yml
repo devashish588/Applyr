@@ -1,0 +1,178 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  # Fast gate: dependency install, byte-compile check, Docker image builds.
+  # No secrets, no live DB — runs on every push/PR.
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements.txt
+      - run: python -m compileall -q core pipeline ui agents db
+      - name: Build backend image
+        run: docker build -f Dockerfile.backend -t applyr-backend:ci .
+      - name: Build frontend image
+        run: docker build -f frontend/Dockerfile -t applyr-frontend:ci ./frontend
+
+  # Migrations must apply cleanly, in order, to a fresh database — catches
+  # SQL errors and non-idempotent migrations before they ever touch Neon.
+  migrations:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: applyr
+          POSTGRES_PASSWORD: applyr
+          POSTGRES_DB: neondb
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://applyr:applyr@localhost:5432/neondb
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements.txt
+      # db/migrations/*.sql assumes the base schema (jobs, run_log, etc.)
+      # already exists — in every real environment that's created by
+      # DBClient._init_schema() on first connect, not by a migration file.
+      - name: Bootstrap base schema
+        run: python -c "from db.db_client import get_db; get_db()"
+      - name: Apply migrations in order
+        run: |
+          for f in $(ls db/migrations/*.sql | sort); do
+            echo "Applying $f"
+            PGPASSWORD=applyr psql -h localhost -U applyr -d neondb -v ON_ERROR_STOP=1 -f "$f"
+          done
+      - name: Re-apply (idempotency check)
+        run: |
+          for f in $(ls db/migrations/*.sql | sort); do
+            PGPASSWORD=applyr psql -h localhost -U applyr -d neondb -v ON_ERROR_STOP=1 -f "$f"
+          done
+
+  # Database-logic integration tests, against the same disposable Postgres
+  # service (not Neon — no secrets needed). Deliberately excludes the
+  # job-source adapter tests, which make live HTTP calls to third-party
+  # sites (Greenhouse/Lever/Ashby/etc.) and would make every PR flaky on
+  # external availability; those run separately (see adapter-smoke.yml).
+  test:
+    runs-on: ubuntu-latest
+    needs: migrations
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: applyr
+          POSTGRES_PASSWORD: applyr
+          POSTGRES_DB: neondb
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # A guard in application_service.py/conftest.py refuses to run tests
+      # when TEST_DATABASE_URL == DATABASE_URL (it's meant to stop tests
+      # from ever running against a real production database) - so CI needs
+      # two distinct, equally disposable databases, not one reused twice.
+      TEST_DATABASE_URL: postgresql://applyr:applyr@localhost:5432/applyr_test
+      DATABASE_URL: postgresql://applyr:applyr@localhost:5432/neondb
+      SECRET_KEY: ci-test-secret-key-not-for-production
+      REQUIRE_AUTH: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements.txt
+      - name: Create second disposable database
+        run: PGPASSWORD=applyr psql -h localhost -U applyr -d neondb -v ON_ERROR_STOP=1 -c "CREATE DATABASE applyr_test"
+      - name: Bootstrap base schema (both databases)
+        run: |
+          python -c "from db.db_client import get_db; get_db()"
+          DATABASE_URL="$TEST_DATABASE_URL" python -c "from db.db_client import get_db; get_db()"
+      - name: Apply migrations (both databases)
+        run: |
+          for db in neondb applyr_test; do
+            for f in $(ls db/migrations/*.sql | sort); do
+              PGPASSWORD=applyr psql -h localhost -U applyr -d "$db" -v ON_ERROR_STOP=1 -f "$f"
+            done
+          done
+      # NOTE: a handful of pipeline tests (test_reliability_hardening.py's
+      # TestProviderFallback/TestPipelineEmptyVsFailure/TestSSEDisconnect/
+      # TestLastKnownRun classes) implicitly depend on a legacy active
+      # master resume already existing - true in a real dev DB only by
+      # accident (something uploaded one once), and not guaranteed by test
+      # file collection order either. Seeding one here was tried and
+      # reverted: it collides with test_feed_resume_staleness.py's own
+      # _seed_resume() helper, which inserts its own active legacy resume
+      # without first deactivating any existing one, violating the
+      # "one active legacy resume" unique index and breaking two tests that
+      # passed before. This is pre-existing test-suite fragility (missing
+      # resume fixture + an unrelated test's resume helper not cleaning up
+      # after itself) rather than something this CI workflow should paper
+      # over; left failing here, tracked separately.
+      - name: Run tests
+        run: >
+          pytest -q
+          --ignore=tests/test_multi_source.py
+          --ignore=tests/test_direct_feeds.py
+          --ignore=tests/test_hardening.py
+          --ignore=tests/test_builtin_graduation.py
+          --ignore=tests/test_job_listing_gate.py
+          --ignore=tests/test_source_observability.py
+          --ignore=tests/test_source_test_endpoint.py
+          --ignore=tests/test_yc_graduation.py
+          --ignore=tests/test_extraction_parser.py
+          tests/
+
+  # Staging deploy on every push to main, once the build+test gate is green.
+  # Inert until RENDER_DEPLOY_HOOK_STAGING is added as a repo secret (Render
+  # dashboard → service → Settings → Deploy Hook).
+  deploy-staging:
+    runs-on: ubuntu-latest
+    needs: [build, test]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    environment: staging
+    steps:
+      - name: Trigger Render staging deploy
+        run: |
+          if [ -z "${{ secrets.RENDER_DEPLOY_HOOK_STAGING }}" ]; then
+            echo "RENDER_DEPLOY_HOOK_STAGING not set — add it as a repo secret to enable staging deploys."
+            exit 0
+          fi
+          curl -fsS -X POST "${{ secrets.RENDER_DEPLOY_HOOK_STAGING }}"
+
+  # Production deploy — gated behind the "production" GitHub Environment,
+  # which should have required reviewers configured (Settings → Environments)
+  # so this step pauses for manual approval even though the workflow runs
+  # automatically after staging succeeds.
+  deploy-production:
+    runs-on: ubuntu-latest
+    needs: deploy-staging
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    environment: production
+    steps:
+      - name: Trigger Render production deploy
+        run: |
+          if [ -z "${{ secrets.RENDER_DEPLOY_HOOK_PRODUCTION }}" ]; then
+            echo "RENDER_DEPLOY_HOOK_PRODUCTION not set — add it as a repo secret to enable production deploys."
+            exit 0
+          fi
+          curl -fsS -X POST "${{ secrets.RENDER_DEPLOY_HOOK_PRODUCTION }}"

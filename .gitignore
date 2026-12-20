@@ -23,6 +23,11 @@ lib64/
 parts/
 sdist/
 var/
+# The Python build-artifact "lib/" rule above also matches the frontend's
+# real source directory (frontend/src/lib/) since it has no leading slash —
+# silently excluding it from git, which only surfaces as a missing-module
+# build failure in a fresh checkout (CI/Docker), never locally.
+!frontend/src/lib/
 wheels/
 pip-wheel-metadata/
 share/python-wheels/

@@ -1,61 +1,274 @@
 {
-  "name": null,
+  "name": "Devashish Bose",
   "email": null,
-  "phone": null,
+  "phone": "910264397",
   "location": "",
   "linkedin": null,
   "github": null,
   "portfolio": "",
-  "skills": [],
-  "skills_categorized": {},
-  "projects": [],
-  "experience": [],
-  "education": [],
-  "certifications": [],
-  "target_roles": [],
-  "scored_roles": [],
-  "quality_score": 0.0,
-  "quality_breakdown": {
-    "name": 0,
-    "email": 0,
-    "phone": 0,
-    "links": 0,
-    "skills": 0,
-    "experience": 0,
-    "education": 0,
-    "projects": 0,
-    "certifications": 0
+  "skills": [
+    "Python",
+    "Java",
+    "JavaScript",
+    "R",
+    "SQL",
+    "C++",
+    "Bash",
+    "React",
+    "Vite",
+    "Node.js",
+    "FastAPI",
+    "Flask",
+    "Django",
+    "Go",
+    "Express",
+    "REST",
+    "REST API",
+    "PostgreSQL",
+    "MySQL",
+    "MongoDB",
+    "LLM",
+    "LangChain",
+    "HuggingFace",
+    "Pandas",
+    "NumPy",
+    "Scikit-learn",
+    "DevOps",
+    "Git",
+    "Docker",
+    "Jupyter"
+  ],
+  "skills_categorized": {
+    "languages": [
+      "Python",
+      "Java",
+      "JavaScript",
+      "R",
+      "SQL",
+      "Bash",
+      "Go"
+    ],
+    "frameworks": [
+      "React",
+      "Node.js",
+      "FastAPI",
+      "Flask",
+      "Django",
+      "Express"
+    ],
+    "databases": [
+      "PostgreSQL",
+      "MySQL",
+      "MongoDB"
+    ],
+    "ml_ai": [
+      "LLM",
+      "LangChain",
+      "HuggingFace",
+      "Scikit-learn"
+    ],
+    "cloud": [
+      "Docker"
+    ],
+    "tools": [
+      "REST",
+      "REST API",
+      "Git"
+    ]
   },
-  "confidence": 0.0,
-  "parsed_at": "2026-12-12T16:01:36.173237",
-  "source_path": "C:\\Users\\hp\\AppData\\Local\\Temp\\pytest-of-hp\\pytest-38\\test_2_db_active_legacy_exists0\\sot_resumes\\d7c1f44abef9419c85d09a28b69f0cc3_sot-v1.txt",
+  "projects": [
+    {
+      "name": "Applyr \u2014 AI Job Application Agent | LangGraph \u00b7 Groq \u00b7 Llama-4 \u00b7 Flask",
+      "description": "2026 \u2013 Built a multi-agent LangGraph pipeline for resume parsing, job matching, and LLM-powered outreach with confidence gating. \u2013 Shipped a real-time Flask dashboard with SSE, JD/resume uploads, email integrations, and pipeline monitoring.",
+      "tech_stack": [
+        "Flask",
+        "LLM",
+        "R"
+      ],
+      "technologies": [
+        "Flask",
+        "LLM",
+        "R"
+      ],
+      "github": "",
+      "deployment": ""
+    },
+    {
+      "name": "RAG Document Search Engine | FastAPI \u00b7 LangChain \u00b7 HuggingFace \u00b7 ChromaDB",
+      "description": "2026 \u2013 Engineered a hybrid RAG pipeline using dense retrieval, BM25, RRF, and reranking with citations and confidence scoring. \u2013 Added grounding evaluation, Prometheus monitoring, rate limiting, and Dockerized FastAPI deployment. Enterprise Document Processing & OCR Platform | FastAPI \u00b7 OCR \u00b7 OpenCV",
+      "tech_stack": [
+        "Docker",
+        "FastAPI",
+        "HuggingFace",
+        "JWT",
+        "LangChain",
+        "Lua",
+        "Prometheus",
+        "R",
+        "REST",
+        "REST API",
+        "React"
+      ],
+      "technologies": [
+        "Docker",
+        "FastAPI",
+        "HuggingFace",
+        "JWT",
+        "LangChain",
+        "Lua",
+        "Prometheus",
+        "R",
+        "REST",
+        "REST API",
+        "React"
+      ],
+      "github": "",
+      "deployment": ""
+    }
+  ],
+  "experience": [
+    {
+      "company": "",
+      "role": "",
+      "title": "LLM Post-Training Intern",
+      "start_date": "",
+      "end_date": null,
+      "description": "Mar",
+      "technologies_used": [
+        "LLM",
+        "R"
+      ]
+    },
+    {
+      "company": "",
+      "role": "",
+      "title": "2026",
+      "start_date": "",
+      "end_date": null,
+      "description": "Ethara AI (Remote) \u2013 Evaluated 100+ LLM prompts daily across RLHF and SFT pipelines, diagnosing recurring failure modes in instruction-following, hallucination, and constraint adherence insights that directly shaped dataset curation priorities. Full Stack Developer Intern Jan",
+      "technologies_used": [
+        "LLM",
+        "Lua",
+        "R"
+      ]
+    },
+    {
+      "company": "",
+      "role": "",
+      "title": "2026",
+      "start_date": "",
+      "end_date": null,
+      "description": "Bluestock Fintech (Remote) \u2013 Shipped Taskerzz end-to-end JWT authentication, RBAC for Admin/Tasker separation, task assignment, deadline tracking, and an overdue-monitoring dashboard deployed live at taskerzzz-production.up.railway.app. Data Analyst Intern Jun",
+      "technologies_used": [
+        "JWT",
+        "R"
+      ]
+    },
+    {
+      "company": "",
+      "role": "",
+      "title": "2025",
+      "start_date": "",
+      "end_date": null,
+      "description": "Elevate Labs (Remote) \u2013 Processed large-scale datasets with Python (Pandas, NumPy) to extract actionable business insights and built Power BI dashboards for stakeholder KPI tracking recognized as Best Performer of the internship cohort.",
+      "technologies_used": [
+        "NumPy",
+        "Pandas",
+        "Power BI",
+        "Python",
+        "R"
+      ]
+    }
+  ],
+  "education": [
+    {
+      "institution": "Madhav Institute of Technology and Science, Gwalior",
+      "degree": "2022 \u2013 2026",
+      "field": "B.Tech in Internet of Things \u2014 CGPA: 7.5",
+      "cgpa": "7.5",
+      "start_year": "20",
+      "end_year": "20"
+    }
+  ],
+  "certifications": [
+    "Oracle Agentic AI Foundations Associate \u2014 Oracle University",
+    "Jun 2026",
+    "AWS Cloud Practitioner Essentials \u2014 AWS Skill Builder",
+    "Jun 2026",
+    "GitHub Foundations Certification \u2014 GitHub Education",
+    "Jun 2026"
+  ],
+  "target_roles": [
+    "backend engineer",
+    "full stack engineer",
+    "software engineer",
+    "frontend engineer",
+    "data scientist"
+  ],
+  "scored_roles": [
+    {
+      "role": "backend engineer",
+      "score": 98.6
+    },
+    {
+      "role": "full stack engineer",
+      "score": 90.0
+    },
+    {
+      "role": "software engineer",
+      "score": 72.9
+    },
+    {
+      "role": "frontend engineer",
+      "score": 53.3
+    },
+    {
+      "role": "data scientist",
+      "score": 44.6
+    }
+  ],
+  "quality_score": 76.0,
+  "quality_breakdown": {
+    "name": 10,
+    "email": 0,
+    "phone": 5,
+    "links": 0,
+    "skills": 20,
+    "experience": 20,
+    "education": 10,
+    "projects": 6,
+    "certifications": 5
+  },
+  "confidence": 90.0,
+  "parsed_at": "2026-12-20T13:26:54.367077",
+  "source_path": "resume\\master_resume.pdf",
   "total_pages": 1,
   "sections_detected": [
-    "preamble"
-  ],
-  "sections_missing": [
+    "preamble",
     "summary",
-    "education",
-    "skills",
     "experience",
-    "projects"
+    "projects",
+    "skills",
+    "education",
+    "certifications"
   ],
+  "sections_missing": [],
   "extraction_stats": {
     "engine_used": null,
-    "chars_extracted": 18,
+    "chars_extracted": 3192,
     "pages": 1,
-    "confidence": 0
+    "confidence": 90
   },
   "parse_log": [
-    "Starting parse: C:\\Users\\hp\\AppData\\Local\\Temp\\pytest-of-hp\\pytest-38\\test_2_db_active_legacy_exists0\\sot_resumes\\d7c1f44abef9419c85d09a28b69f0cc3_sot-v1.txt",
-    "File size: 18 bytes",
-    "Level 1: Extracted 18 chars, 1 page(s)",
-    "Level 2: Detected sections: ['preamble']",
-    "Level 2: Missing sections: ['summary', 'education', 'skills', 'experience', 'projects']",
-    "Level 3: Extracted name=None, skills=0, experience=0",
-    "Confidence breakdown: 0 -> 0% (skills=0, exp=0, edu=0, proj=0)",
-    "Level 4: Confidence=0%",
-    "Level 5: Roles=[]",
-    "Parse complete in 0.4s -- confidence 0%"
+    "Starting parse: ./resume/master_resume.pdf",
+    "File size: 98720 bytes",
+    "PDF extraction: PyMuPDF succeeded (3193 chars)",
+    "Level 1: Extracted 3192 chars, 1 page(s)",
+    "Level 2: Detected sections: ['preamble', 'summary', 'experience', 'projects', 'skills', 'education', 'certifications']",
+    "Level 3: Extracted name=Devashish Bose, skills=30, experience=4",
+    "Confidence breakdown: 90 -> 90% (skills=30, exp=4, edu=1, proj=2)",
+    "Level 4: Confidence=90%",
+    "Level 5: Roles=['backend engineer', 'full stack engineer', 'software engineer', 'frontend engineer', 'data scientist']",
+    "Parse complete in 2.4s -- confidence 90%"
   ]
 }

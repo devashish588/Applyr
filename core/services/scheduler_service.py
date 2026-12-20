@@ -625,15 +625,41 @@ class SchedulerService:
             )
 
         except Exception as e:
+            error_summary = _sanitize_error(str(e))
             self._update_run_record(
                 run_id,
                 status="FAILED",
                 finished_at=_now(),
-                error_summary=_sanitize_error(str(e)),
+                error_summary=error_summary,
             )
+            self._send_failure_alert(run_id, error_summary)
         finally:
             self._running = False
             self._release_run_lock()
+
+    def _send_failure_alert(self, run_id: str, error_summary: Optional[str]):
+        """Best-effort notification on a failed discovery run — a broken
+        scheduler should never fail silently. Always logs loudly; also emails
+        ALERT_EMAIL (falls back to FROM_EMAIL) via the existing Gmail
+        integration when one is configured. Never raises — alerting must not
+        take down the run-record bookkeeping above it."""
+        logger.error("[Scheduler] Run %s FAILED: %s", run_id, error_summary)
+        try:
+            recipient = os.getenv("ALERT_EMAIL") or os.getenv("FROM_EMAIL")
+            if not recipient:
+                return
+            from core.services.gmail_service import get_gmail_service
+
+            gmail = get_gmail_service()
+            if not gmail.has_credentials_file:
+                return
+            gmail.send_email(
+                to=recipient,
+                subject=f"Applyr discovery run failed ({run_id})",
+                body=f"Pipeline run {run_id} failed.\n\nError: {error_summary or 'unknown'}\n\nCheck /api/scheduler/runs for details.",
+            )
+        except Exception as e:
+            logger.warning("[Scheduler] Failure-alert email itself failed: %s", _sanitize_error(str(e)))
 
 
 # ── Module-level singleton ───────────────────────────────────────────────────

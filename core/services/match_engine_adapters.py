@@ -12,7 +12,7 @@ NO alteration of production matching behavior.
 """
 
 import logging
-from typing import Optional
+from typing import List, Optional
 
 from core.models.match_engine import (
     CandidateLocationEntry,

@@ -38,6 +38,7 @@ APScheduler>=3.10.4
 Flask>=3.0.0
 Werkzeug>=3.0.1
 flask-cors>=4.0.0
+gunicorn>=23.0.0
 
 # File Processing
 pypdf>=4.3.1
@@ -51,3 +52,6 @@ tenacity>=8.2.3
 
 # PDF generation
 reportlab>=4.0.0
+
+# Testing (needed in CI, which installs only from this file)
+pytest>=9.0.0
