@@ -31,6 +31,56 @@ if not os.getenv("TEST_DATABASE_URL"):
 PRODUCTION_DB = "neondb"
 
 
+def require_isolated_test_db():
+    """Return a DBClient bound to an isolated TEST database, or skip the test.
+
+    Fail-closed contract (Phase 22): TEST DATABASE UNAVAILABLE -> pytest.skip
+    with the reason recorded — NEVER production DATABASE_URL. Missing or
+    unresolvable TEST URL, equality with production, production markers, and
+    connection/auth failures ALL skip explicitly; authentication errors are
+    included in the skip reason (never hidden). The shared DBClient
+    pool/singleton is pointed at the TEST database first so a previously
+    warmed production pool can never leak into the returned client.
+    """
+    import pytest
+
+    import db.db_client as dbc
+
+    test_url = os.getenv("TEST_DATABASE_URL", "")
+    prod_url = os.getenv("DATABASE_URL", "")
+    if not test_url and prod_url and "/neondb" in prod_url:
+        if "/neondb?" in prod_url:
+            test_url = prod_url.replace("/neondb?", "/applyr_test?")
+        else:
+            test_url = prod_url.replace("/neondb", "/applyr_test")
+    if not test_url:
+        pytest.skip("TEST_DATABASE_URL unavailable and cannot be derived; refusing production DATABASE_URL")
+    if test_url == prod_url and prod_url:
+        pytest.skip("TEST_DATABASE_URL equals production DATABASE_URL; refusing to run")
+    if _is_production_url(test_url):
+        pytest.skip("TEST_DATABASE_URL points at production database; refusing to run")
+    # Point shared state at TEST first (a warmed production pool must not leak).
+    saved_pool = dbc.DBClient._connection_pool
+    saved_inst = dbc._db_instance
+    dbc.DBClient._connection_pool = None
+    dbc._db_instance = None
+    os.environ["PYTEST_CURRENT_TEST"] = "1"
+    try:
+        client = dbc.DBClient(test_url)
+        conn = client._conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT 1")
+                cur.fetchone()
+        finally:
+            client._put_conn(conn)
+        return client
+    except Exception as e:
+        dbc.DBClient._connection_pool = None
+        dbc._db_instance = saved_inst
+        pytest.skip(f"isolated TEST database unavailable ({e}); refusing production fallback")
+
+
 def _is_production_url(url: str) -> bool:
     if not url:
         return False

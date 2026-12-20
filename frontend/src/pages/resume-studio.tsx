@@ -1,11 +1,11 @@
-import { useCallback, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Wand2, Upload, FileText, Shield, Zap, BookOpen, GraduationCap, Code, Sparkles, CheckCircle2 } from "lucide-react"
 import { motion } from "framer-motion"
 import { Topbar } from "@/components/layout/topbar"
-import { useResumeStatus, useParsedResume, useResumeSkills, useResumeExperience, useResumeEducation, useResumeHealth, useUploadResume } from "@/hooks/use-resume"
+import { useResumeStatus, useParsedResume, useResumeSkills, useResumeExperience, useResumeEducation, useResumeHealth, useUploadResume, useSaveResume } from "@/hooks/use-resume"
 import { useJobs } from "@/hooks/use-jobs"
 import { useAnalytics } from "@/hooks/use-dashboard"
-import { Button, Badge } from "@/components/ui"
+import { Button, Badge, Input } from "@/components/ui"
 import { cn } from "@/lib/utils"
 
 export default function ResumeStudioPage() {
@@ -255,8 +255,201 @@ export default function ResumeStudioPage() {
             )}
 
           </div>
+
+          {/* Structured Editor (Phase 41): edit the live parsed resume; parser untouched */}
+          {pj && typeof pj === "object" && (
+            <ResumeEditor parsed={pj as Record<string, unknown>} version={(parsed as any)?.version} />
+          )}
         </motion.div>
       </div>
     </>
+  )
+}
+
+const _inputCls = "h-8 w-full rounded-lg border border-border bg-white/[0.02] px-3 text-xs text-text-primary outline-none focus:border-accent/60 placeholder:text-text-faint"
+const _areaCls = "w-full rounded-lg border border-border bg-white/[0.02] px-3 py-2 text-xs text-text-primary outline-none focus:border-accent/60 placeholder:text-text-faint"
+const _labelCls = "text-[11px] text-text-muted block mb-1"
+
+function _clone<T>(v: T): T {
+  return JSON.parse(JSON.stringify(v ?? null)) as T
+}
+
+function ResumeEditor({ parsed, version }: { parsed: Record<string, unknown>; version: number | null | undefined }) {
+  const saveMut = useSaveResume()
+  const [draft, setDraft] = useState<Record<string, unknown> | null>(null)
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const [conflict, setConflict] = useState(false)
+  const serverKey = JSON.stringify(parsed ?? null)
+
+  // Initialize/reset draft from server state (also after successful save refetch).
+  useEffect(() => {
+    setDraft(_clone(parsed))
+    setSaveError(null)
+    setConflict(false)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [serverKey])
+
+  const dirty = draft !== null && JSON.stringify(draft) !== serverKey
+  const set = (patch: Record<string, unknown>) => {
+    setDraft((d) => ({ ...(d || {}), ...patch }))
+    setSaveError(null)
+  }
+  const setList = (key: string, list: unknown[]) => set({ [key]: list })
+  const patchItem = (key: string, i: number, patch: Record<string, unknown>) => {
+    const list = [...(((draft as any)?.[key] as unknown[]) || [])]
+    list[i] = { ...((list[i] as Record<string, unknown>) || {}), ...patch }
+    setList(key, list)
+  }
+  const addItem = (key: string, item: Record<string, unknown>) =>
+    setList(key, [...(((draft as any)?.[key] as unknown[]) || []), item])
+  const removeItem = (key: string, i: number) =>
+    setList(key, ((draft as any)?.[key] as unknown[]).filter((_, j) => j !== i))
+
+  const doSave = () => {
+    if (!draft || saveMut.isPending) return
+    if (version === null || version === undefined) {
+      setSaveError("Version unavailable — reload the page and try again.")
+      return
+    }
+    setSaveError(null)
+    setConflict(false)
+    saveMut.mutate(
+      { version, parsed_json: draft },
+      {
+        onSuccess: (res: any) => {
+          if (!res?.success) {
+            if (res?.conflict) {
+              setConflict(true)
+              setSaveError(res?.error || "Resume changed since you loaded it.")
+            } else {
+              setSaveError(res?.error || "Save failed.")
+            }
+          }
+        },
+        onError: (err: any) => {
+          const data = err?.response?.data
+          if (data?.conflict) {
+            setConflict(true)
+            setSaveError(data?.error || "Resume changed since you loaded it.")
+          } else {
+            setSaveError(data?.error || "Save failed. Please try again.")
+          }
+        },
+      }
+    )
+  }
+
+  if (!draft) return null
+  const d: any = draft
+  const exp: any[] = Array.isArray(d.experience) ? d.experience : []
+  const proj: any[] = Array.isArray(d.projects) ? d.projects : []
+  const edu: any[] = Array.isArray(d.education) ? d.education : []
+  const skillsText = Array.isArray(d.skills) ? (d.skills as unknown[]).join(", ") : ""
+  const rolesText = Array.isArray(d.roles) ? (d.roles as unknown[]).join(", ") : ""
+  const certsText = Array.isArray(d.certifications) ? (d.certifications as unknown[]).join(", ") : ""
+
+  return (
+    <div className="rounded-xl border border-border bg-bg-secondary p-5 space-y-5">
+      <div className="flex items-center justify-between gap-3">
+        <div>
+          <div className="text-[11px] font-medium uppercase tracking-wider text-text-muted">Edit Resume Content</div>
+          <p className="text-[11px] text-text-faint mt-0.5">
+            Structured editing of the live resume{typeof version === "number" ? ` (v${version})` : ""} — changes apply on Save only.
+          </p>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          {dirty && !saveMut.isPending && <span className="text-[11px] text-amber">Unsaved changes</span>}
+          <Button size="sm" variant="outline" className="h-7 text-xs" disabled={!dirty || saveMut.isPending} onClick={() => { setDraft(_clone(parsed)); setSaveError(null); setConflict(false) }}>
+            Discard
+          </Button>
+          <Button size="sm" className="h-7 text-xs" disabled={!dirty || saveMut.isPending} onClick={doSave}>
+            {saveMut.isPending ? "Saving…" : "Save changes"}
+          </Button>
+        </div>
+      </div>
+      {saveError && (
+        <div className="rounded-lg border border-coral/30 bg-coral/5 px-3 py-2 text-xs text-coral">
+          {saveError}
+          {conflict && <span className="text-text-muted"> Reloading fetches the latest version.</span>}
+        </div>
+      )}
+
+      {/* Contact */}
+      <div className="space-y-3">
+        <div className="text-[11px] font-medium uppercase tracking-wider text-text-muted">Contact</div>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {(["name", "email", "phone", "linkedin", "github", "portfolio"] as const).map((k) => (
+            <div key={k}>
+              <span className={_labelCls}>{k[0].toUpperCase() + k.slice(1)}</span>
+              <Input className="h-8 text-xs" value={(d[k] as string) || ""} onChange={(e) => set({ [k]: e.target.value })} placeholder={k} />
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Experience */}
+      <div className="space-y-3">
+        <div className="text-[11px] font-medium uppercase tracking-wider text-text-muted">Experience ({exp.length})</div>
+        {exp.map((e: any, i: number) => (
+          <div key={i} className="rounded-lg border border-border/60 p-3 space-y-2">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+              <div><span className={_labelCls}>Role / Title</span><Input className="h-8 text-xs" value={e?.role || e?.title || ""} onChange={(ev) => patchItem("experience", i, { role: ev.target.value, title: ev.target.value })} /></div>
+              <div><span className={_labelCls}>Company</span><Input className="h-8 text-xs" value={e?.company || ""} onChange={(ev) => patchItem("experience", i, { company: ev.target.value })} /></div>
+              <div><span className={_labelCls}>Start date</span><Input className="h-8 text-xs" value={e?.start_date || ""} onChange={(ev) => patchItem("experience", i, { start_date: ev.target.value })} placeholder="e.g. Jan 2022" /></div>
+              <div><span className={_labelCls}>End date</span><Input className="h-8 text-xs" value={e?.end_date || ""} onChange={(ev) => patchItem("experience", i, { end_date: ev.target.value })} placeholder="e.g. Present" /></div>
+            </div>
+            <div><span className={_labelCls}>Bullets (one per line)</span><textarea className={_areaCls} rows={3} value={e?.description || ""} onChange={(ev) => patchItem("experience", i, { description: ev.target.value })} /></div>
+            <div><span className={_labelCls}>Technologies (comma-separated)</span><Input className="h-8 text-xs" value={Array.isArray(e?.technologies_used) ? e.technologies_used.join(", ") : ""} onChange={(ev) => patchItem("experience", i, { technologies_used: ev.target.value.split(",").map((s: string) => s.trim()).filter(Boolean) })} /></div>
+            <Button size="sm" variant="ghost" className="h-7 text-xs text-text-faint hover:text-coral" onClick={() => removeItem("experience", i)}>Remove experience</Button>
+          </div>
+        ))}
+        <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => addItem("experience", { company: "", role: "", title: "", start_date: "", end_date: "", description: "", technologies_used: [] })}>+ Add Experience</Button>
+      </div>
+
+      {/* Projects */}
+      <div className="space-y-3">
+        <div className="text-[11px] font-medium uppercase tracking-wider text-text-muted">Projects ({proj.length})</div>
+        {proj.map((p: any, i: number) => (
+          <div key={i} className="rounded-lg border border-border/60 p-3 space-y-2">
+            <div><span className={_labelCls}>Name</span><Input className="h-8 text-xs" value={p?.name || ""} onChange={(e) => patchItem("projects", i, { name: e.target.value })} /></div>
+            <div><span className={_labelCls}>Description</span><textarea className={_areaCls} rows={2} value={p?.description || ""} onChange={(e) => patchItem("projects", i, { description: e.target.value })} /></div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+              <div><span className={_labelCls}>Tech stack (comma-separated)</span><Input className="h-8 text-xs" value={Array.isArray(p?.tech_stack) ? p.tech_stack.join(", ") : ""} onChange={(e) => patchItem("projects", i, { tech_stack: e.target.value.split(",").map((s: string) => s.trim()).filter(Boolean) })} /></div>
+              <div><span className={_labelCls}>GitHub</span><Input className="h-8 text-xs" value={p?.github || ""} onChange={(e) => patchItem("projects", i, { github: e.target.value })} /></div>
+              <div><span className={_labelCls}>Deployment</span><Input className="h-8 text-xs" value={p?.deployment || ""} onChange={(e) => patchItem("projects", i, { deployment: e.target.value })} /></div>
+            </div>
+            <Button size="sm" variant="ghost" className="h-7 text-xs text-text-faint hover:text-coral" onClick={() => removeItem("projects", i)}>Remove project</Button>
+          </div>
+        ))}
+        <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => addItem("projects", { name: "", description: "", tech_stack: [], technologies: [], github: "", deployment: "" })}>+ Add Project</Button>
+      </div>
+
+      {/* Skills / Roles / Certifications */}
+      <div className="space-y-3">
+        <div className="text-[11px] font-medium uppercase tracking-wider text-text-muted">Skills, Roles & Certifications</div>
+        <div><span className={_labelCls}>Skills (comma-separated)</span><textarea className={_areaCls} rows={2} value={skillsText} onChange={(e) => set({ skills: e.target.value.split(",").map((s: string) => s.trim()).filter(Boolean) })} /></div>
+        <div><span className={_labelCls}>Target roles (comma-separated)</span><Input className="h-8 text-xs" value={rolesText} onChange={(e) => set({ roles: e.target.value.split(",").map((s: string) => s.trim()).filter(Boolean) })} /></div>
+        <div><span className={_labelCls}>Certifications (comma-separated)</span><Input className="h-8 text-xs" value={certsText} onChange={(e) => set({ certifications: e.target.value.split(",").map((s: string) => s.trim()).filter(Boolean) })} /></div>
+      </div>
+
+      {/* Education */}
+      <div className="space-y-3">
+        <div className="text-[11px] font-medium uppercase tracking-wider text-text-muted">Education ({edu.length})</div>
+        {edu.map((e: any, i: number) => (
+          <div key={i} className="rounded-lg border border-border/60 p-3 space-y-2">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+              <div><span className={_labelCls}>Institution</span><Input className="h-8 text-xs" value={e?.institution || ""} onChange={(ev) => patchItem("education", i, { institution: ev.target.value })} /></div>
+              <div><span className={_labelCls}>Degree</span><Input className="h-8 text-xs" value={e?.degree || ""} onChange={(ev) => patchItem("education", i, { degree: ev.target.value })} /></div>
+              <div><span className={_labelCls}>Field</span><Input className="h-8 text-xs" value={e?.field || ""} onChange={(ev) => patchItem("education", i, { field: ev.target.value })} /></div>
+              <div><span className={_labelCls}>CGPA</span><Input className="h-8 text-xs" value={e?.cgpa || ""} onChange={(ev) => patchItem("education", i, { cgpa: ev.target.value })} /></div>
+              <div><span className={_labelCls}>Start year</span><Input className="h-8 text-xs" value={e?.start_year || ""} onChange={(ev) => patchItem("education", i, { start_year: ev.target.value })} /></div>
+              <div><span className={_labelCls}>End year</span><Input className="h-8 text-xs" value={e?.end_year || ""} onChange={(ev) => patchItem("education", i, { end_year: ev.target.value })} /></div>
+            </div>
+            <Button size="sm" variant="ghost" className="h-7 text-xs text-text-faint hover:text-coral" onClick={() => removeItem("education", i)}>Remove education</Button>
+          </div>
+        ))}
+        <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => addItem("education", { institution: "", degree: "", field: "", cgpa: "", start_year: "", end_year: "" })}>+ Add Education</Button>
+      </div>
+    </div>
   )
 }

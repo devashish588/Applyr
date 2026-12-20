@@ -145,7 +145,7 @@ class TestOutcome:
             assert cur.fetchone()["outcome"]=="NONE"
         conn.close()
     def test_offer_none_valid(self, mod_conn):
-        jid=_create_job(mod_conn);from core.services.application_service import ApplicationService; svc=ApplicationService(); app=svc.create_application(job_id=jid); svc.apply_application(app["id"]); svc.patch_state(app["id"],"OFFER")
+        jid=_create_job(mod_conn);from core.services.application_service import ApplicationService; svc=ApplicationService(); app=svc.create_application(job_id=jid); svc.apply_application(app["id"]); svc.patch_state(app["id"],"INTERVIEW"); svc.patch_state(app["id"],"FINAL"); svc.patch_state(app["id"],"OFFER")
         conn=_get_conn()
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("SELECT outcome FROM application_outcomes WHERE application_id=%s", (app["id"],))
@@ -154,9 +154,9 @@ class TestOutcome:
     def test_closed_rejected_valid(self, mod_conn):
         jid=_create_job(mod_conn);from core.services.application_service import ApplicationService; svc=ApplicationService(); app=svc.create_application(job_id=jid); svc.apply_application(app["id"]); svc.set_outcome(app["id"],"REJECTED"); assert svc.get_application(app["id"])["current_state"]=="CLOSED"
     def test_closed_accepted_valid(self, mod_conn):
-        jid=_create_job(mod_conn);from core.services.application_service import ApplicationService; svc=ApplicationService(); app=svc.create_application(job_id=jid); svc.apply_application(app["id"]); svc.patch_state(app["id"],"OFFER"); svc.set_outcome(app["id"],"ACCEPTED"); assert svc.get_application(app["id"])["current_state"]=="CLOSED"
+        jid=_create_job(mod_conn);from core.services.application_service import ApplicationService; svc=ApplicationService(); app=svc.create_application(job_id=jid); svc.apply_application(app["id"]); svc.patch_state(app["id"],"INTERVIEW"); svc.patch_state(app["id"],"FINAL"); svc.patch_state(app["id"],"OFFER"); svc.set_outcome(app["id"],"ACCEPTED"); assert svc.get_application(app["id"])["current_state"]=="CLOSED"
     def test_offer_not_imply_accepted(self, mod_conn):
-        jid=_create_job(mod_conn);from core.services.application_service import ApplicationService; svc=ApplicationService(); app=svc.create_application(job_id=jid); svc.apply_application(app["id"]); svc.patch_state(app["id"],"OFFER")
+        jid=_create_job(mod_conn);from core.services.application_service import ApplicationService; svc=ApplicationService(); app=svc.create_application(job_id=jid); svc.apply_application(app["id"]); svc.patch_state(app["id"],"INTERVIEW"); svc.patch_state(app["id"],"FINAL"); svc.patch_state(app["id"],"OFFER")
         conn=_get_conn()
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("SELECT outcome FROM application_outcomes WHERE application_id=%s", (app["id"],))

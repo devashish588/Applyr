@@ -225,6 +225,7 @@ class CandidateAdapter:
         self,
         profile_data: Optional[dict] = None,
         resume_data: Optional[dict] = None,
+        user_id: Optional[int] = None,
     ) -> CanonicalCandidateInput:
         """Safe adapter that catches extraction failures → UNDETERMINED.
 
@@ -238,7 +239,7 @@ class CandidateAdapter:
             )
 
             svc = get_candidate_intelligence_service()
-            profile = svc.build_candidate_intelligence(profile_data, resume_data)
+            profile = svc.build_candidate_intelligence(profile_data, resume_data, user_id=user_id)
             return self.adapt(profile)
         except Exception as e:
             logger.error(f"[CandidateAdapter] Extraction failed → UNDETERMINED: {e}")

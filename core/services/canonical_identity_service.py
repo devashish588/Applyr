@@ -172,5 +172,46 @@ class CanonicalIdentityService:
         except Exception:
             return []
 
+    def find_candidates_batch(self, companies: List[str], conn) -> Dict[str, List[Dict]]:
+        """Batched find_candidates (Phase 31): one round-trip for N companies.
+
+        Returns {stripped-lowered company: candidate list}. Each company's list
+        is IDENTICAL to find_candidates({"company": c}, conn) for the same DB
+        state: same filter (is_duplicate_of IS NULL), same case-insensitive
+        equality, same ORDER BY id ASC LIMIT 50 per company (window function).
+        Blank companies map to []. Read-only; raises on DB error so callers
+        can fall back to the per-observation path.
+        """
+        keys: List[str] = []
+        seen = set()
+        for c in companies or []:
+            k = (c or "").strip()
+            if not k:
+                continue
+            lk = k.lower()
+            if lk in seen:
+                continue
+            seen.add(lk)
+            keys.append(k)
+        out: Dict[str, List[Dict]] = {k.lower(): [] for k in keys}
+        if not keys:
+            return out
+        cols = ["id","title","company","location","type","url","jd_text","canonical_id","source"]
+        with conn.cursor() as cur:
+            cur.execute("""
+                SELECT id, title, company, location, type, url, jd_text, canonical_id, source, _lk
+                FROM (
+                    SELECT id, title, company, location, type, url, jd_text, canonical_id, source,
+                           lower(company) AS _lk,
+                           ROW_NUMBER() OVER (PARTITION BY lower(company) ORDER BY id ASC) AS rn
+                    FROM jobs
+                    WHERE is_duplicate_of IS NULL
+                      AND lower(company) IN (SELECT lower(x) FROM unnest(%s) AS x)
+                ) t WHERE rn <= 50 ORDER BY _lk, id ASC
+            """, (keys,))
+            for r in cur.fetchall():
+                out.setdefault((r[9] or "").lower(), []).append(dict(zip(cols, r[:9])))
+        return out
+
 def get_canonical_identity_service() -> CanonicalIdentityService:
     return CanonicalIdentityService()

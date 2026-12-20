@@ -1,0 +1,22 @@
+{
+  "job_id": 155,
+  "company": "builtin.com",
+  "title": "Trying to Diversify Your Engineering Team? Start by Supporting Moms.",
+  "source": "builtin.com",
+  "url": "https://builtin.com/software-engineering-perspectives/diversify-teams-support-moms",
+  "location": "Remote",
+  "job_type": "fulltime",
+  "scraped_at": "2026-09-08T15:45:51.426149",
+  "freshness": "NEW",
+  "canonical_id": "f04816a930b7b5bd",
+  "is_duplicate": false,
+  "match_score": 56.0,
+  "application_priority": "REVIEW",
+  "shortlisting_strictness": "UNKNOWN",
+  "background_fit_sensitivity": "UNKNOWN",
+  "competition_intensity": "MODERATE",
+  "decision": null,
+  "decision_reason": "no human decision recorded during automated pilot pass",
+  "discovery_quality": "UNCERTAIN",
+  "competition_signal_available": true
+}

@@ -1,0 +1,22 @@
+{
+  "job_id": 42,
+  "company": "Built In",
+  "title": "Analytics Lead",
+  "source": "builtin",
+  "url": "https://builtin.com/jobs/remote/atlanta/data-analytics/machine-learning",
+  "location": "Remote Atlanta",
+  "job_type": "fulltime",
+  "scraped_at": "2026-07-01T06:50:05.892822",
+  "freshness": "STALE",
+  "canonical_id": null,
+  "is_duplicate": false,
+  "match_score": 56.0,
+  "application_priority": "REVIEW",
+  "shortlisting_strictness": "UNKNOWN",
+  "background_fit_sensitivity": "UNKNOWN",
+  "competition_intensity": "MODERATE",
+  "decision": null,
+  "decision_reason": "no human decision recorded during automated pilot pass",
+  "discovery_quality": "UNCERTAIN",
+  "competition_signal_available": true
+}

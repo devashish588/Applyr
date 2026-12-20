@@ -1,10 +1,24 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query"
-import { fetchJobs, fetchJobDetail, updateJobCompany } from "@/api/jobs"
+import { fetchJobs, fetchJobsMeta, fetchJobDetail, updateJobCompany, hideJob, unhideJob } from "@/api/jobs"
+import type { JobListParams } from "@/api/jobs"
 
 export function useJobs() {
   return useQuery({
     queryKey: ["jobs"],
-    queryFn: fetchJobs,
+    queryFn: () => fetchJobs(),
+  })
+}
+
+export const DISCOVER_PAGE_SIZE = 30
+
+export function useDiscoverJobs(params: JobListParams & { page?: number }) {
+  const q = (params.q || "").trim()
+  const experience = params.experience || "all"
+  const page = Math.max(1, params.page || 1)
+  return useQuery({
+    queryKey: ["jobs", "discover", q, experience, page],
+    queryFn: () => fetchJobsMeta({ q, experience, page, page_size: DISCOVER_PAGE_SIZE }),
+    placeholderData: (prev) => prev,
   })
 }
 
@@ -27,13 +41,35 @@ export function useUpdateJobCompany() {
   })
 }
 
-export function usePrioritizedJobs(enabled: boolean) {
+export function useHideJob() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ jobId, hide }: { jobId: number; hide: boolean }) =>
+      hide ? hideJob(jobId) : unhideJob(jobId),
+    onSuccess: (_data, vars) => {
+      queryClient.invalidateQueries({ queryKey: ["jobs"] })
+      queryClient.invalidateQueries({ queryKey: ["jobs-prioritized"] })
+      queryClient.invalidateQueries({ queryKey: ["job", vars.jobId] })
+    },
+  })
+}
+
+export interface PrioritizedParams {
+  company?: string
+  page?: number
+  page_size?: number
+}
+
+export function usePrioritizedJobs(enabled: boolean, params?: PrioritizedParams) {
+  const company = (params?.company || "").trim()
+  const page = Math.max(1, params?.page || 1)
   return useQuery({
-    queryKey: ["jobs-prioritized"],
+    queryKey: ["jobs-prioritized", company, page],
     queryFn: async () => {
-      const { fetchPrioritizedJobs } = await import("@/api/jobs")
-      return fetchPrioritizedJobs()
+      const { fetchPrioritizedMeta } = await import("@/api/jobs")
+      return fetchPrioritizedMeta({ company, page })
     },
     enabled,
+    placeholderData: (prev) => prev,
   })
 }

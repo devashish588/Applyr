@@ -30,6 +30,18 @@ _BUILTIN_POOL = [
     "glassdoor.com", "naukri.com", "remotive.com", "arc.dev",
 ]
 
+# Phase 18: canonical direct-feed endpoints for built-ins with official public feeds.
+# (feed_url, explicit source_type) keyed by registry host. Host/ID derivation is
+# unchanged, so seed IDs stay stable (e.g. builtin-weworkremotely-com).
+# Do NOT add category feeds here; one canonical endpoint per source.
+_BUILTIN_FEED_URLS = {
+    "weworkremotely.com": ("https://weworkremotely.com/remote-jobs.rss", "rss"),
+    "remoteok.com": ("https://remoteok.com/api", "json"),
+    "remotive.com": ("https://remotive.com/api/remote-jobs", "json"),
+    "builtin.com": ("https://builtin.com/jobs", "scrapling"),  # Phase 21: graduated listing page
+    "ycombinator.com": ("https://www.ycombinator.com/jobs/role/software-engineer", "scrapling"),  # Phase 27: bounded slices
+}
+
 # Map host substring -> (source_type, adapter)
 _HOST_MAP = {
     "greenhouse.io": ("ats", "ATSAdapter"),
@@ -51,7 +63,7 @@ VALID_FAILURE_CATEGORIES = {
 
 # Source policy vocabulary (single enum)
 SOURCE_ROLES = {"EMPLOYER","JOB_BOARD","AGGREGATOR","ATS","FEED","SEARCH","CUSTOM","UNKNOWN"}
-SOURCE_MODES = {"HTML","RSS","JSON","ATS","SEARCH","PLAYWRIGHT","UNSUPPORTED","AUTO"}
+SOURCE_MODES = {"HTML","RSS","JSON","ATS","SEARCH","SCRAPLING_HTTP","PLAYWRIGHT","UNSUPPORTED","AUTO"}
 
 # Minimal built-in host → policy (source_role, primary_mode, direct_fetch_allowed, search_discovery_allowed)
 # Wellfound and boards → JOB_BOARD SEARCH direct false (must not direct crawl)
@@ -65,12 +77,12 @@ _BUILTIN_POLICY = {
     "glassdoor.com": ("JOB_BOARD","SEARCH", False, True),
     "dice.com": ("JOB_BOARD","SEARCH", False, True),
     "naukri.com": ("JOB_BOARD","SEARCH", False, True),
-    "ycombinator.com": ("JOB_BOARD","SEARCH", False, True),
-    "builtin.com": ("JOB_BOARD","SEARCH", False, True),
+    "ycombinator.com": ("JOB_BOARD","SCRAPLING_HTTP", True, True),  # Phase 27: bounded slices
+    "builtin.com": ("JOB_BOARD","SCRAPLING_HTTP", True, True),  # Phase 21: graduated to Scrapling HTTP
     "arc.dev": ("JOB_BOARD","SEARCH", False, True),
-    "weworkremotely.com": ("AGGREGATOR","SEARCH", False, True),
-    "remoteok.com": ("AGGREGATOR","SEARCH", False, True),
-    "remotive.com": ("FEED","RSS", True, True),  # FEED but also supports RSS/JSON
+    "weworkremotely.com": ("AGGREGATOR","RSS", True, True),  # Phase 18: official public RSS feed
+    "remoteok.com": ("AGGREGATOR","JSON", True, True),  # Phase 18: official public JSON API
+    "remotive.com": ("FEED","JSON", True, True),  # Phase 18: official public JSON API (was RSS)
     "greenhouse.io": ("ATS","ATS", True, True),
     "boards.greenhouse.io": ("ATS","ATS", True, True),
     "lever.co": ("ATS","ATS", True, True),
@@ -130,6 +142,8 @@ def _classify_url(url: str, explicit_type: str | None = None) -> tuple[str, str]
         t = explicit_type.lower()
         if t in ("html", "generic"):
             return "html", "GenericHTMLAdapter"
+        if t == "scrapling":
+            return "scrapling", "ScraplingHTTPAdapter"
         if t in ("rss", "feed"):
             return "rss", "RSSAdapter"
         if t in ("json", "api"):
@@ -305,7 +319,13 @@ class JobSourceService:
             sid = f"builtin-{re.sub(r'[^a-z0-9]+','-',host)[:30].strip('-')}"
             if sid in self._mem:
                 continue
-            st, ad = _classify_url(url)
+            # Phase 18: direct-feed override keeps host/ID stable, switches URL+adapter.
+            feed = _BUILTIN_FEED_URLS.get(host)
+            if feed:
+                url = feed[0]
+                st, ad = _classify_url(url, feed[1])
+            else:
+                st, ad = _classify_url(url)
             role, mode, direct, search = _policy_for_host(host, st)
             self._mem[sid] = JobSource(
                 id=sid, name=host.title(), url=url, host=host,
@@ -314,27 +334,12 @@ class JobSourceService:
                 source_role=role, primary_mode=mode, direct_fetch_allowed=direct, search_discovery_allowed=search,
             )
         self._seeded = True
-        # persist seeds if DB available
-        db = self._db()
-        if db and self._ensure_table():
+        # persist seeds (incl. policy columns) via the existing mechanism, with legacy fallback
+        for s in self._mem.values():
             try:
-                conn = db._conn()
-                try:
-                    with conn.cursor() as cur:
-                        for s in self._mem.values():
-                            cur.execute("""
-                                INSERT INTO job_sources (id,name,url,host,enabled,source_type,adapter,created_at,updated_at)
-                                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (id) DO NOTHING
-                            """, (s.id, s.name, s.url, s.host, s.enabled, s.source_type, s.adapter, s.created_at, s.updated_at))
-                    conn.commit()
-                finally:
-                    db._put_conn(conn)
+                self._persist(s)
             except Exception as e:
                 logger.warning("[job_source] seed persist failed: %s", e)
-                try:
-                    conn.rollback()
-                except Exception:
-                    pass
 
     # -- public API --
     def list_sources(self) -> list[JobSource]:

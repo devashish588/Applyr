@@ -1,0 +1,22 @@
+{
+  "job_id": 33,
+  "company": "Meta",
+  "title": "Research Scientist Intern - Audio Quality with AI",
+  "source": "github",
+  "url": "https://github.com/speedyapply/2026-AI-College-Jobs",
+  "location": "Redmond, WA",
+  "job_type": "internship",
+  "scraped_at": "2026-06-28T11:31:24.499067",
+  "freshness": "STALE",
+  "canonical_id": null,
+  "is_duplicate": false,
+  "match_score": 59.0,
+  "application_priority": "REVIEW",
+  "shortlisting_strictness": "UNKNOWN",
+  "background_fit_sensitivity": "UNKNOWN",
+  "competition_intensity": "MODERATE",
+  "decision": null,
+  "decision_reason": "no human decision recorded during automated pilot pass",
+  "discovery_quality": "UNCERTAIN",
+  "competition_signal_available": true
+}

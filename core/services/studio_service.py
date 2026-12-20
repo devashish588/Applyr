@@ -64,7 +64,7 @@ def _detect_unsupported_claims(text: str, unsupported_skills: List[str], resume_
 class StudioService:
     def _detect_unsupported_claims(self, text: str, unsupported: List[str], resume_text: str = "") -> List[str]:
         return _detect_unsupported_claims(text, unsupported, resume_text)
-    def build(self, job_id: int) -> Dict[str, Any]:
+    def build(self, job_id: int, user_id: Optional[int] = None) -> Dict[str, Any]:
         from core.services.candidate_intelligence_service import get_candidate_intelligence_service
         from core.services.job_intelligence_service import get_job_intelligence_service
         from core.services.match_engine_adapters import CandidateAdapter, JobAdapter
@@ -92,7 +92,7 @@ class StudioService:
         # 1. Candidate Intelligence
         try:
             cand_svc = get_candidate_intelligence_service()
-            cand_profile = cand_svc.build_candidate_intelligence()
+            cand_profile = cand_svc.build_candidate_intelligence(user_id=user_id)
             candidate_dict = cand_profile.model_dump() if hasattr(cand_profile, "model_dump") else cand_profile.dict() if hasattr(cand_profile, "dict") else dict(cand_profile)
             cand_prov = str(getattr(cand_profile, "experience_provenance", "") or getattr(cand_profile, "provenance", "") or "DETERMINED")
             resume_status = "READY"
@@ -504,6 +504,7 @@ class StudioService:
 
         ctx = {
             "job_id": job_id,
+            "user_id": user_id,
             "job": job,
             "candidate": candidate_dict,
             "match": match_dict,
@@ -541,10 +542,11 @@ class StudioService:
         conn = _safe_conn()
         try:
             # Provenance: active master resume at build time (nullable, historical runs keep NULL)
+            user_id = ctx.get("user_id")
             resume_id = None
             try:
                 from core.services.master_resume_service import get_master_resume_service
-                active = get_master_resume_service().get_active()
+                active = get_master_resume_service().get_active(user_id=user_id)
                 if active and active.get("id") and not active.get("legacy"):
                     resume_id = int(active["id"])
             except Exception:
@@ -552,7 +554,7 @@ class StudioService:
             try:
                 with conn.cursor() as cur:
                     cur.execute(
-                        "INSERT INTO studio_runs (job_id, candidate_id, created_at, status, match_snapshot, priority_snapshot, tailored_resume_path, ats_snapshot, cover_letter_path, recruiter_snapshot, warnings_json, resume_id) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+                        "INSERT INTO studio_runs (job_id, candidate_id, created_at, status, match_snapshot, priority_snapshot, tailored_resume_path, ats_snapshot, cover_letter_path, recruiter_snapshot, warnings_json, resume_id, user_id) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
                         (
                             ctx["job_id"],
                             "primary_candidate",
@@ -566,6 +568,7 @@ class StudioService:
                             json.dumps(ctx.get("recruiter"))[:2000] if ctx.get("recruiter") else None,
                             json.dumps(ctx.get("warnings"))[:2000],
                             resume_id,
+                            user_id,
                         ),
                     )
                     sid = cur.fetchone()[0]

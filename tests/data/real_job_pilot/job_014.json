@@ -1,0 +1,22 @@
+{
+  "job_id": 135,
+  "company": "Peraton",
+  "title": "Data Scientist \u2013 Talent Analytics & Organizational Research",
+  "source": "indeed",
+  "url": "https://www.indeed.com/q-data-scientist-remote-l-washington,-dc-jobs.html",
+  "location": "Remote - McLean, VA",
+  "job_type": "fulltime",
+  "scraped_at": "2026-09-08T15:02:00.556169",
+  "freshness": "NEW",
+  "canonical_id": "cb00296d5519310e",
+  "is_duplicate": false,
+  "match_score": 73.0,
+  "application_priority": "REVIEW",
+  "shortlisting_strictness": "UNKNOWN",
+  "background_fit_sensitivity": "UNKNOWN",
+  "competition_intensity": "HIGH",
+  "decision": null,
+  "decision_reason": "no human decision recorded during automated pilot pass",
+  "discovery_quality": "UNCERTAIN",
+  "competition_signal_available": true
+}

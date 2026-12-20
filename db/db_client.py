@@ -9,7 +9,7 @@ import logging
 import os
 import sqlite3
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 import psycopg2
@@ -251,7 +251,8 @@ class DBClient:
                         message     TEXT,
                         duration_ms INTEGER,
                         output_json TEXT,
-                        error       TEXT
+                        error       TEXT,
+                        pct         INTEGER
                     )
                 """)
                 cur.execute("""
@@ -368,6 +369,9 @@ class DBClient:
                 "source_url_canonical": "TEXT",
                 "source_reliability": "TEXT",
                 "is_duplicate_of": "TEXT",
+                "hidden_at": "TEXT",
+                "exp_min_years": "REAL",
+                "exp_max_years": "REAL",
             })
             self._ensure_columns(conn, "emails", {
                 "job_id": "INTEGER",
@@ -575,14 +579,55 @@ class DBClient:
                         else:
                             # Different host + same canonical_id → retain separate (avoid false merge)
                             is_dup_of = None
+                # Phase 40: hidden-state inheritance — a rediscovered observation
+                # of a hidden canonical family stays hidden (never auto-unhide).
+                # Same-URL re-seen path above only touches last_seen_at, so it
+                # can never clear hidden_at either.
+                # Phase 42: deterministic experience metadata via the existing
+                # parser chain (never LLM, never fabricated; NULL = unknown).
+                # Same-URL re-seen path above only touches last_seen_at, so
+                # valid metadata is never reset by rediscovery.
+                exp_min_new, exp_max_new = None, None
+                try:
+                    from core.services.experience_bands import parse_min_max
+                    exp_min_new, exp_max_new = parse_min_max(
+                        job.get("description_snippet", job.get("jd_text", "")))
+                except Exception:
+                    exp_min_new, exp_max_new = None, None
+                hidden_at_new = None
+                if canon_id or is_dup_of:
+                    try:
+                        if canon_id:
+                            cur.execute(
+                                "SELECT hidden_at FROM jobs WHERE canonical_id = %s AND hidden_at IS NOT NULL LIMIT 1",
+                                (canon_id,),
+                            )
+                            _hrow = cur.fetchone()
+                            if _hrow:
+                                hidden_at_new = _hrow[0]
+                        if hidden_at_new is None and is_dup_of:
+                            # Linked parent may carry hidden state even when
+                            # canonical ids differ (cross-host linkage).
+                            try:
+                                _pid = int(is_dup_of)
+                            except Exception:
+                                _pid = None
+                            if _pid is not None:
+                                cur.execute("SELECT hidden_at FROM jobs WHERE id = %s", (_pid,))
+                                _prow = cur.fetchone()
+                                if _prow and _prow[0] is not None:
+                                    hidden_at_new = _prow[0]
+                    except Exception:
+                        hidden_at_new = None
                 cur.execute("""
                     INSERT INTO jobs
                     (title, company, url, source, location, type, hr_email,
                      fit_score, status, scraped_at, last_seen_at, applied_at,
                      jd_text, cover_letter_path, tailored_resume_path,
                      email_subject, email_body, needs_review,
-                     canonical_id, source_url_canonical, source_reliability, is_duplicate_of)
-                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                     canonical_id, source_url_canonical, source_reliability, is_duplicate_of,
+                     hidden_at, exp_min_years, exp_max_years)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                     ON CONFLICT (url) DO NOTHING
                 """, (
                     job.get("title"),
@@ -607,6 +652,9 @@ class DBClient:
                     url_canon,
                     src_rel,
                     is_dup_of,
+                    hidden_at_new,
+                    exp_min_new,
+                    exp_max_new,
                 ))
             conn.commit()
         except Exception as e:
@@ -667,6 +715,24 @@ class DBClient:
         finally:
             self._put_conn(conn)
 
+    def urls_exist(self, urls: list) -> set:
+        """Batched url_exists (Phase 31): one round-trip for N URLs.
+
+        Returns the subset of `urls` already present in jobs. Read-only;
+        result is identical to calling url_exists() per URL (exact-equality
+        predicate, no writes). Empty input returns empty set.
+        """
+        urls = [u for u in (urls or []) if u]
+        if not urls:
+            return set()
+        conn = self._conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT url FROM jobs WHERE url = ANY(%s)", (urls,))
+                return {r[0] for r in cur.fetchall()}
+        finally:
+            self._put_conn(conn)
+
     def job_exists(self, url: str) -> bool:
         return self.url_exists(url)
 
@@ -697,23 +763,260 @@ class DBClient:
         finally:
             self._put_conn(conn)
 
-    def get_all_jobs(self, limit: int = 100, conn=None) -> list[dict]:
-        cached = self._disk_get("all_jobs", ttl=300) if limit <= 100 else None
-        if cached is not None:
-            return cached[:limit] if limit < len(cached) else cached
+    @staticmethod
+    def _active_jobs_where(q: str | None = None, experience: str | None = None,
+                           include_hidden: bool = True, canonical_only: bool = False,
+                           company: str | None = None):
+        """Shared WHERE builder for active job retrieval (Phase 43/44).
+
+        Single source for the hidden / canonical / search / experience /
+        company predicates used by get_all_jobs, get_jobs_page,
+        count_jobs_filtered, and get_feed_candidates, so COUNT and SELECT can
+        never disagree. Returns (where_sql_without_WHERE, params, filtered?).
+        Empty string = no filter.
+        """
+        from core.services.experience_bands import normalize_band, experience_where
+        _q = (q or "").strip()
+        _band = normalize_band(experience)
+        _company = (company or "").strip()
+        _where = []
+        _params: list = []
+        if not include_hidden:
+            _where.append("hidden_at IS NULL")
+        if canonical_only:
+            # Active-library semantics: canonical rows only. Production data
+            # holds NULL or numeric-id strings (never ""/"0"), matching the
+            # frontend falsy-strip exactly.
+            _where.append("is_duplicate_of IS NULL")
+        if _q:
+            _esc = _q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            _where.append("(title ILIKE %s ESCAPE '\\' OR company ILIKE %s ESCAPE '\\' OR jd_text ILIKE %s ESCAPE '\\' OR location ILIKE %s ESCAPE '\\')")
+            _params.extend([f"%{_esc}%"] * 4)
+        if _company:
+            _cesc = _company.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            _where.append("company ILIKE %s ESCAPE '\\'")
+            _params.append(f"%{_cesc}%")
+        _exp_clause, _exp_params = experience_where(_band)
+        if _exp_clause:
+            _where.append(_exp_clause)
+            _params.extend(_exp_params)
+        return (" AND ".join(_where), _params, bool(_q) or _band != "all" or bool(_company))
+
+    def get_all_jobs(self, limit: int = 100, conn=None, include_hidden: bool = True,
+                       q: str | None = None, experience: str | None = None) -> list[dict]:
+        # Phase 40: active-discovery callers pass include_hidden=False so hidden
+        # jobs never consume result-cap slots. Default True preserves every
+        # existing caller (analytics/history).
+        # Phase 42: q/experience filters apply in SQL BEFORE the cap (never
+        # post-filter a capped slice). Filtered variants bypass the disk cache
+        # (unbounded query space; user-paced freshness); the hot default path
+        # keeps its keyed cache.
+        _where, _params, _filtered = self._active_jobs_where(q, experience, include_hidden, False)
+        _ckey = f"all_jobs_{limit}_{1 if include_hidden else 0}"
+        if not _filtered:
+            cached = self._disk_get(_ckey, ttl=300) if limit <= 100 else None
+            if cached is not None:
+                return cached[:limit] if limit < len(cached) else cached
+        _sql = "SELECT * FROM jobs"
+        if _where:
+            _sql += " WHERE " + _where
+        # Stable order: existing scraped_at DESC first, id DESC tiebreak.
+        # The id tiebreak makes equal timestamps deterministic (required for
+        # reliable page navigation); it changes no well-defined ordering.
+        _sql += " ORDER BY scraped_at DESC, id DESC LIMIT %s"
+        _params.append(limit)
         conn, close = self._resolve_conn(conn)
         try:
             with conn.cursor(cursor_factory=extras.RealDictCursor) as cur:
-                cur.execute(
-                    "SELECT * FROM jobs ORDER BY scraped_at DESC LIMIT %s", (limit,)
-                )
+                cur.execute(_sql, tuple(_params))
                 rows = [dict(r) for r in cur.fetchall()]
-                if limit <= 100:
-                    self._disk_set("all_jobs", rows, ttl=300)
+                if limit <= 100 and not _filtered:
+                    self._disk_set(_ckey, rows, ttl=300)
                 return rows
         finally:
             if close:
                 self._put_conn(conn)
+
+    def count_jobs_filtered(self, q: str | None = None, experience: str | None = None,
+                            include_hidden: bool = False, canonical_only: bool = False) -> int:
+        """Exact filtered total for active-discovery counts (Phase 42/43).
+
+        Same predicates as the retrieval paths, no LIMIT. Defaults to the
+        active (visible) set; never used for library totals. Pass
+        canonical_only=True for the paginated active-library universe.
+        """
+        _where, _params, _filtered = self._active_jobs_where(q, experience, include_hidden, canonical_only)
+        _ = _filtered
+        _sql = "SELECT COUNT(*) FROM jobs"
+        if _where:
+            _sql += " WHERE " + _where
+        conn = self._conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(_sql, tuple(_params))
+                return int(cur.fetchone()[0] or 0)
+        finally:
+            self._put_conn(conn)
+
+    def get_jobs_page(self, q: str | None = None, experience: str | None = None,
+                      page: int = 1, page_size: int = 100) -> dict:
+        """Server-side active-library page (Phase 43).
+
+        Flow: canonical + visible base -> search -> experience -> exact COUNT
+        -> stable sort -> OFFSET/LIMIT. Hidden jobs never consume page slots;
+        duplicates are excluded per active-library semantics (callers that
+        need raw rows use get_all_jobs). No caching (user-paced freshness).
+        Returns {"jobs", "filtered_total", "page", "page_size"}.
+        """
+        _page = max(1, int(page))
+        _size = max(1, min(100, int(page_size)))
+        _where, _params, _filtered = self._active_jobs_where(
+            q, experience, include_hidden=False, canonical_only=True)
+        _ = _filtered
+        _base = f"FROM jobs WHERE {_where}" if _where else "FROM jobs"
+        conn = self._conn()
+        try:
+            with conn.cursor(cursor_factory=extras.RealDictCursor) as cur:
+                cur.execute(f"SELECT COUNT(*) AS n {_base}", tuple(_params))
+                total = int(cur.fetchone()["n"] or 0)
+                cur.execute(
+                    f"SELECT * {_base} ORDER BY scraped_at DESC, id DESC LIMIT %s OFFSET %s",
+                    tuple(_params) + (_size, (_page - 1) * _size),
+                )
+                rows = [dict(r) for r in cur.fetchall()]
+                return {"jobs": rows, "filtered_total": total, "page": _page, "page_size": _size}
+        finally:
+            self._put_conn(conn)
+
+    def get_feed_candidates(self, company: str | None = None, conn=None) -> list[dict]:
+        """Full eligible feed universe for global ranking (Phase 44).
+
+        Canonical + visible rows (hidden excluded, duplicates excluded),
+        optional server-side company filter, stable id ASC input order (final
+        order comes from priority rank, not recency). No LIMIT — the caller
+        ranks globally then slices the requested page. Full rows: the rank
+        path needs title/location/jd_text plus persisted baselines.
+        """
+        _where, _params, _filtered = self._active_jobs_where(
+            None, None, include_hidden=False, canonical_only=True, company=company)
+        _ = _filtered
+        _sql = "SELECT * FROM jobs"
+        if _where:
+            _sql += " WHERE " + _where
+        _sql += " ORDER BY id ASC"
+        conn, close = self._resolve_conn(conn)
+        try:
+            with conn.cursor(cursor_factory=extras.RealDictCursor) as cur:
+                cur.execute(_sql, tuple(_params))
+                return [dict(r) for r in cur.fetchall()]
+        finally:
+            if close:
+                self._put_conn(conn)
+
+    def _hide_family_ids(self, cur, job_id: int):
+        """Resolve the stored hide family for a job (Phase 40).
+
+        Family = rows sharing the job's canonical_id (same-host observations
+        and linked duplicates) plus rows whose is_duplicate_of chain leads
+        into the family (BFS, depth-capped). Pure stored linkage — no
+        heuristic cross-host matching (cross-host rows are separate
+        canonicals by canonical_id design). Returns (root_id, [member ids]).
+        """
+        from core.services.job_canonical_service import resolve_canonical_target
+        cur.execute("SELECT id, canonical_id, is_duplicate_of FROM jobs WHERE id = %s", (job_id,))
+        row = cur.fetchone()
+        if not row:
+            return None, []
+        _jid, canon_id, _dup = row[0], row[1], row[2]
+        root_id = job_id
+        members: set[int] = {int(job_id)}
+        canons: set[str] = set()
+        if not canon_id:
+            return root_id, [int(job_id)]
+        canons.add(str(canon_id))
+        try:
+            resolved = resolve_canonical_target(cur.connection, canon_id, int(job_id))
+        except Exception:
+            resolved = None
+        if resolved:
+            root_id = resolved
+            members.add(int(resolved))
+        # Expand to fixpoint: same-canonical rows + is_duplicate_of children.
+        for _ in range(10):
+            grown = False
+            cur.execute(
+                "SELECT id, canonical_id, is_duplicate_of FROM jobs WHERE canonical_id = ANY(%s)",
+                (list(canons),),
+            )
+            for rid, rc, _rd in cur.fetchall():
+                if int(rid) not in members:
+                    members.add(int(rid))
+                    grown = True
+                if rc and str(rc) not in canons:
+                    canons.add(str(rc))
+                    grown = True
+            cur.execute(
+                "SELECT id, canonical_id FROM jobs WHERE is_duplicate_of = ANY(%s)",
+                ([str(m) for m in members],),
+            )
+            for rid, rc in cur.fetchall():
+                if int(rid) not in members:
+                    members.add(int(rid))
+                    grown = True
+                if rc and str(rc) not in canons:
+                    canons.add(str(rc))
+                    grown = True
+            if not grown:
+                break
+        if root_id == job_id:
+            cur.execute(
+                "SELECT id FROM jobs WHERE canonical_id = %s AND (is_duplicate_of IS NULL OR is_duplicate_of IN ('', '0')) ORDER BY id ASC LIMIT 1",
+                (canon_id,),
+            )
+            rrow = cur.fetchone()
+            if rrow:
+                root_id = rrow[0]
+        return root_id, sorted(members)
+
+    def set_job_hidden(self, job_id: int, hidden: bool = True) -> dict:
+        """Hide/unhide a canonical opportunity family (Phase 40, reversible).
+
+        Family membership is stored linkage only (same canonical_id plus
+        is_duplicate_of chains, resolved by _hide_family_ids). Never deletes;
+        never touches applications, status, attribution, or scores.
+        Idempotent: re-hiding (or re-unhiding) succeeds with affected=0.
+        Returns {"job_id", "canonical_job_id", "hidden", "affected"}.
+        """
+        now = datetime.now(timezone.utc).isoformat()
+        conn = self._conn()
+        try:
+            with conn.cursor() as cur:
+                root_id, members = self._hide_family_ids(cur, job_id)
+                if root_id is None:
+                    return {"job_id": job_id, "canonical_job_id": None, "hidden": hidden, "affected": 0, "found": False}
+                # State predicates (not rowcount matching): re-hiding an
+                # already-hidden family (or re-unhiding a visible one) is
+                # a successful no-op with affected=0 (idempotency).
+                value = now if hidden else None
+                state_pred = "hidden_at IS NULL" if hidden else "hidden_at IS NOT NULL"
+                cur.execute(
+                    f"UPDATE jobs SET hidden_at = %s WHERE id = ANY(%s) AND {state_pred}",
+                    (value, members),
+                )
+                affected = cur.rowcount
+            conn.commit()
+            self._disk_invalidate("all_jobs_100_1")
+            self._disk_invalidate("all_jobs_100_0")
+            self._disk_invalidate("all_jobs")
+            return {"job_id": job_id, "canonical_job_id": root_id, "hidden": hidden,
+                    "affected": affected, "found": True}
+        except Exception as e:
+            conn.rollback()
+            logger.error(f"[db] set_job_hidden failed: {e}")
+            return {"job_id": job_id, "canonical_job_id": None, "hidden": hidden,
+                    "affected": 0, "found": False, "error": str(e)[:200]}
+        finally:
+            self._put_conn(conn)
 
     def get_unsent_emails(self) -> list[dict]:
         conn = self._conn()
@@ -911,10 +1214,16 @@ class DBClient:
         conn = self._conn()
         try:
             with conn.cursor() as cur:
+                # pct is nullable for backward compat with old rows
+                pct_val = event.get("pct")
+                try:
+                    pct_val = int(pct_val) if pct_val is not None else None
+                except Exception:
+                    pct_val = None
                 cur.execute("""
                     INSERT INTO pipeline_events
-                    (run_id, timestamp, agent, step, status, message, duration_ms, output_json, error)
-                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                    (run_id, timestamp, agent, step, status, message, duration_ms, output_json, error, pct)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                 """, (
                     run_id,
                     event.get("timestamp"),
@@ -925,11 +1234,33 @@ class DBClient:
                     event.get("duration_ms"),
                     json.dumps(event.get("output")) if event.get("output") else None,
                     event.get("error"),
+                    pct_val,
                 ))
             conn.commit()
         except Exception as e:
-            conn.rollback()
-            logger.error(f"[db] save_pipeline_event failed: {e}")
+            # Fallback for deployments without pct column yet (pre-015)
+            try:
+                conn.rollback()
+                with conn.cursor() as cur:
+                    cur.execute("""
+                        INSERT INTO pipeline_events
+                        (run_id, timestamp, agent, step, status, message, duration_ms, output_json, error)
+                        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                    """, (
+                        run_id,
+                        event.get("timestamp"),
+                        event.get("agent"),
+                        event.get("step"),
+                        event.get("status", "running"),
+                        event.get("message"),
+                        event.get("duration_ms"),
+                        json.dumps(event.get("output")) if event.get("output") else None,
+                        event.get("error"),
+                    ))
+                conn.commit()
+            except Exception as e2:
+                conn.rollback()
+                logger.error(f"[db] save_pipeline_event failed: {e2} (original {e})")
         finally:
             self._put_conn(conn)
 

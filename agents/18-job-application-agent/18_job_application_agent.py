@@ -120,7 +120,12 @@ class JobApplicationAgent:
         title   = self._slugify(job_data.get("title", "role"))
         slug    = f"{company}_{title}_{datetime.now().strftime('%Y-%m-%d')}"
 
-        print(f"\n[job_agent] Processing: {job_data.get('title')} at {job_data.get('company')}")
+        try:
+            print(f"\n[job_agent] Processing: {job_data.get('title')} at {job_data.get('company')}")
+        except UnicodeEncodeError:
+            safe_title = str(job_data.get('title', '')).encode('ascii', errors='replace').decode('ascii')
+            safe_company = str(job_data.get('company', '')).encode('ascii', errors='replace').decode('ascii')
+            print(f"\n[job_agent] Processing: {safe_title} at {safe_company}")
 
         # ── Step 1: analyse + tailor ───────────────────────────────────────────
         materials = self._analyse_and_tailor(job_data, profile, parsed_resume)

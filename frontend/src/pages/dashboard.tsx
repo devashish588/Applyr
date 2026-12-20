@@ -162,7 +162,7 @@ export default function DashboardPage() {
             <div>
               <h1 className="text-[18px] font-semibold tracking-tight">{greet}, {name}</h1>
               <p className="mt-0.5 text-[13px] text-text-muted">
-                {totalJobs} jobs found · {drafted} ready to send
+                Jobs in Library: {totalJobs} · {drafted} ready to send <span className="text-[11px] text-text-faint">(existing backlog)</span>
               </p>
             </div>
             <div className="flex items-center gap-2 text-[11px] text-text-faint">
@@ -173,7 +173,7 @@ export default function DashboardPage() {
 
           {/* KPIs */}
           <div className="mb-6 grid grid-cols-4 gap-3">
-            <StatCard label="Jobs Found" value={totalJobs} sub="Across all sources" icon={Briefcase} />
+            <StatCard label="Jobs in Library" value={totalJobs} sub="Total persisted" icon={Briefcase} />
             <StatCard label="Applied" value={emailed} sub="Applications sent" icon={Send} />
             <StatCard label="This Week" value={analytics?.applications_by_source ? Object.values(analytics.applications_by_source).reduce((a: number, b: number) => a + b, 0) : 0} sub="New applications" icon={Calendar} />
             <StatCard label="Response Rate" value={`${analytics?.company_response_rate || 0}%`} sub="Interview conversion" icon={Target} />

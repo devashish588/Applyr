@@ -441,7 +441,13 @@ class SchedulerService:
             self._stop_recovery.wait(timeout=RECOVERY_INTERVAL_SECONDS)
 
     def _recover_stuck_runs(self, _conn_obj=None):
-        """Mark old RUNNING runs as TIMED_OUT."""
+        """Mark old RUNNING runs as TIMED_OUT.
+
+        Phase 37: matches persisted status case-insensitively — the
+        orchestrator writes lowercase `running` while historical scheduler
+        rows may hold uppercase `RUNNING`. Stored rows are never rewritten
+        by the matcher itself; only genuinely stuck rows are transitioned.
+        """
         should_close = _conn_obj is None
         conn = _conn_obj if _conn_obj is not None else _conn()
         try:
@@ -451,7 +457,7 @@ class SchedulerService:
                     """UPDATE run_log
                        SET status = 'TIMED_OUT', finished_at = %s,
                            error_summary = 'Run exceeded timeout and was recovered'
-                        WHERE status = 'RUNNING' AND started_at < %s""",
+                        WHERE LOWER(status) = 'running' AND started_at < %s""",
                     (_now(), threshold),
                 )
                 count = cur.rowcount

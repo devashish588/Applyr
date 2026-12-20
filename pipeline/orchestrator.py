@@ -38,7 +38,72 @@ from agents.recruiter_discovery_agent import RecruiterDiscoveryAgent
 # Template-based email builder (primary path, fallback to LLM)
 from email_module.email_templates import build_cold_email
 
+# Error messages logged/persisted here can wrap a raw psycopg2 exception that
+# embeds DATABASE_URL (password included) — redact before logging or storing.
+from core.services.scheduler_service import _sanitize_error
+
 logger = logging.getLogger(__name__)
+
+
+def reconcile_source_new_duplicates(per_source, all_listings, new_listings, svc=None):
+    """Attribute persisted rows back to their contributing sources (additive).
+
+    Semantics (existing terminology, meanings unchanged):
+      jobs_found: per-source adapter-extracted candidates (pre-gate).
+      gate_eligible / normalized / jobs_normalized: gate survivors (JOB+UNDETERMINED).
+      jobs_duplicate (source): gate survivors of this source that produced NO
+        new persisted row (already in DB, or collapsed as a same-run repeat).
+      jobs_new (source): gate survivors of this source that produced a
+        persisted row. A canonical observed by several sources counts as new
+        for the FIRST contributing source only (per_source order); the others
+        count it as duplicate.
+      jobs_inserted (run): rows persisted this run == sum(source jobs_new).
+
+    Invariants: per source, jobs_new + jobs_duplicate == jobs_normalized;
+    across sources, sum(jobs_new) == len(new_listings) == jobs_inserted.
+    Mutates the per-source res dicts in place; when svc is given, refreshes
+    each source's job_source_runs row via finish_source_run(run_row_id, res)
+    so the counts survive finalization. Dedup/insert behavior untouched.
+    """
+    try:
+        surviving = set()
+        for j in new_listings or []:
+            try:
+                u = j.get("url") if isinstance(j, dict) else None
+            except Exception:
+                u = None
+            if u:
+                surviving.add(u)
+        remaining = set(surviving)
+        for res in per_source or []:
+            try:
+                sid = res.get("source_id") if isinstance(res, dict) else None
+                src_urls = [j.get("url") for j in (all_listings or [])
+                            if isinstance(j, dict) and j.get("_source_id") == sid and j.get("url")]
+            except Exception:
+                src_urls = []
+            new_here = 0
+            for u in src_urls:
+                if u in remaining:
+                    new_here += 1
+                    remaining.discard(u)
+            try:
+                if isinstance(res, dict):
+                    res["jobs_new"] = new_here
+                    res["jobs_duplicate"] = len(src_urls) - new_here
+                    res["duplicate_count"] = res["jobs_duplicate"]
+            except Exception:
+                pass
+            if svc is not None:
+                try:
+                    rid = res.get("run_row_id") if isinstance(res, dict) else None
+                    if rid:
+                        svc.finish_source_run(rid, res)
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    return per_source
 
 
 class Orchestrator:
@@ -267,6 +332,10 @@ class Orchestrator:
             self._emit("discover", "Searching for jobs...", agent="web_research")
             job_listings = self._step_discover(triggered_by, job_text, job_file)
             self.results["jobs_found"] = len(job_listings)
+            # Full gate-survivor list (with per-source _source_id tags) for later
+            # source-level new/duplicate reconciliation; job_listings is reassigned
+            # to batch representatives below, so snapshot before grouping.
+            all_gate_survivors = list(job_listings)
 
             if not job_listings:
                 logger.warning("[orchestrator] No jobs found -- pipeline ending early")
@@ -308,7 +377,7 @@ class Orchestrator:
                 if _batch_extra:
                     logger.info(f"[orchestrator] Batch grouping: {len(_representatives)} canonical representatives from batch, {sum(len(v) for v in _batch_extra.values())} extra source observations (host not primary)")
             except Exception as e:
-                logger.warning(f"[orchestrator] batch grouping failed: {e}")
+                logger.warning(f"[orchestrator] batch grouping failed: {_sanitize_error(str(e))}")
                 self._batch_extra_attributions = {}
                 self._batch_grouped = {}
 
@@ -343,7 +412,18 @@ class Orchestrator:
                             job_url=j.get("url"), canonical_id=cid, title=j.get("title"), company=j.get("company"), location=j.get("location"),
                         )
             except Exception as e:
-                logger.warning(f"[orchestrator] attribution (duplicates) failed: {e}")
+                logger.warning(f"[orchestrator] attribution (duplicates) failed: {_sanitize_error(str(e))}")
+
+            # 33.2 Source-level new/duplicate reconciliation (additive, no recall change):
+            # attribute each surviving canonical to its first contributing source
+            # so per-source jobs_new/jobs_duplicate reconcile with run-level
+            # jobs_inserted, and refresh the persisted source-run rows.
+            try:
+                from core.services.job_source_service import get_job_source_service as _gsvc2
+                reconcile_source_new_duplicates(self.results.get("sources") or [],
+                                                all_gate_survivors, new_listings, _gsvc2())
+            except Exception as e:
+                logger.warning(f"[orchestrator] source new/dup reconciliation failed: {_sanitize_error(str(e))}")
 
             # STEP 3: process each job
             applied_count = 0
@@ -387,7 +467,7 @@ class Orchestrator:
                             )
                     logger.info(f"[orchestrator] Batch extra attributions recorded: {sum(len(v) for v in _extra.values())}")
             except Exception as e:
-                logger.warning(f"[orchestrator] batch extra attribution failed: {e}")
+                logger.warning(f"[orchestrator] batch extra attribution failed: {_sanitize_error(str(e))}")
             # Determine final status with fallback distinction
             if self.results["fallback_used"]:
                 self.results["status"] = "completed_with_fallback" if applied_count>0 or len(new_listings)>0 else "completed_empty"
@@ -398,9 +478,9 @@ class Orchestrator:
                 self.results["status"] = "completed" if len(new_listings)>0 else "completed_empty"
 
         except Exception as e:
-            logger.error(f"[orchestrator] Pipeline error: {e}", exc_info=True)
+            logger.error(f"[orchestrator] Pipeline error: {_sanitize_error(str(e))}", exc_info=True)
             self.results["status"] = "failed"
-            self.results["errors"].append(str(e))
+            self.results["errors"].append(_sanitize_error(str(e)))
 
         return self._finalise()
 
@@ -414,7 +494,7 @@ class Orchestrator:
                 job = extract_jd_info(job_file)
                 return [job] if job.get("title") else []
             except Exception as e:
-                logger.error(f"[orchestrator] PDF extraction failed: {e}")
+                logger.error(f"[orchestrator] PDF extraction failed: {_sanitize_error(str(e))}")
                 self.results["errors"].append(f"PDF extraction: {e}")
                 return []
 
@@ -433,7 +513,7 @@ class Orchestrator:
             try:
                 resume_data = _get_db().get_resume_data()
             except Exception as e:
-                logger.warning(f"[orchestrator] Failed to get resume data: {e}")
+                logger.warning(f"[orchestrator] Failed to get resume data: {_sanitize_error(str(e))}")
             if resume_data:
                 roles = resume_data.get("roles_json", []) or resume_data.get("roles", [])
                 skills = resume_data.get("skills_json", []) or resume_data.get("skills", [])
@@ -606,6 +686,7 @@ class Orchestrator:
                         _prov_hist = []
                     res = {
                         "source_id": src.id,
+                        "run_row_id": rid,
                         "status": status,
                         "adapter": actual_adapter,
                         "mode": actual_mode,
@@ -715,7 +796,7 @@ class Orchestrator:
                     except Exception:
                         _actual_adapter = getattr(src, "adapter", "SearchAdapter")
                         _actual_mode = "UNKNOWN"
-                    res = {"source_id": src.id, "status": "failed", "adapter": _actual_adapter, "mode": _actual_mode,
+                    res = {"source_id": src.id, "run_row_id": rid, "status": "failed", "adapter": _actual_adapter, "mode": _actual_mode,
                            "jobs_found": 0, "jobs_normalized": 0, "non_job_filtered": 0, "jobs_new": 0, "jobs_duplicate": 0,
                            "failure_category": "UNKNOWN", "error": safe, "duration_ms": duration, "fallback_used": False,
                            "provider_raw_count": 0, "llm_extracted_count": 0, "site_mismatch_count": 0, "site_mismatch_examples": [],
@@ -848,7 +929,7 @@ class Orchestrator:
                     )
                     email = self.email_agent.draft_email(job, self.profile)
             except FileNotFoundError as e:
-                logger.warning(f"[orchestrator] {e} — using LLM email drafting instead")
+                logger.warning(f"[orchestrator] {_sanitize_error(str(e))} — using LLM email drafting instead")
                 email = self.email_agent.draft_email(job, self.profile)
 
             # Validate email
@@ -884,7 +965,7 @@ class Orchestrator:
             return True
 
         except Exception as e:
-            logger.error(f"[orchestrator]   Error processing {company}: {e}", exc_info=True)
+            logger.error(f"[orchestrator]   Error processing {company}: {_sanitize_error(str(e))}", exc_info=True)
             self._emit("job_error", f"Error on {company}: {e}", agent="orchestrator", status="error", error=str(e))
             self.results["errors"].append(f"{company} ({title}): {e}")
             return False
@@ -904,7 +985,7 @@ class Orchestrator:
                 body=email["body"], attachments=attachments,
             )
         except Exception as e:
-            logger.warning(f"[orchestrator] Email send failed: {e}")
+            logger.warning(f"[orchestrator] Email send failed: {_sanitize_error(str(e))}")
             return False
 
     # Persistence Model: Model B — incremental per-job transactions
@@ -944,6 +1025,25 @@ class Orchestrator:
             conn = db._conn()
         except Exception:
             conn = None
+        # Batched read prefetch (Phase 31): collapse N url_exists + N
+        # find_candidates round-trips into ~2 queries with IDENTICAL results
+        # (same predicates, same evaluation order, no writes in between).
+        # Any prefetch failure falls back to the per-job path below.
+        _prefetched_urls = None
+        _prefetched_cands = None
+        if jobs:
+            try:
+                _prefetched_urls = db.urls_exist([
+                    j.get("url") or f"{j.get('company','')}-{j.get('title','')}" for j in jobs
+                ])
+            except Exception:
+                _prefetched_urls = None
+            if resolver and conn:
+                try:
+                    _prefetched_cands = resolver.find_candidates_batch(
+                        [j.get("company") or "" for j in jobs], conn)
+                except Exception:
+                    _prefetched_cands = None
         for job in jobs:
             url = job.get("url") or f"{job.get('company','')}-{job.get('title','')}"
             # In-batch duplicate check (same underlying job observed via different hosts in same pipeline run)
@@ -959,7 +1059,11 @@ class Orchestrator:
                     continue
             except Exception:
                 pass
-            if db.url_exists(url):
+            if _prefetched_urls is not None:
+                _exists = url in _prefetched_urls
+            else:
+                _exists = db.url_exists(url)
+            if _exists:
                 try:
                     _batch_seen.add(batch_key)  # type: ignore
                 except Exception:
@@ -968,7 +1072,11 @@ class Orchestrator:
             # Cross-host tiered identity vs DB: if same underlying job exists via different host, treat as duplicate
             if resolver and conn:
                 try:
-                    candidates = resolver.find_candidates(job, conn)
+                    if _prefetched_cands is not None:
+                        candidates = list(_prefetched_cands.get(
+                            (job.get("company") or "").strip().lower(), []))
+                    else:
+                        candidates = resolver.find_candidates(job, conn)
                     hit = resolver.resolve(job, candidates)
                     if hit is not None:
                         try:
@@ -1020,7 +1128,7 @@ class Orchestrator:
                         job_url=job.get("url"), canonical_id=cid, title=job.get("title"), company=job.get("company"), location=job.get("location"),
                     )
             except Exception as e:
-                logger.warning(f"[orchestrator] attribution (new) failed: {e}")
+                logger.warning(f"[orchestrator] attribution (new) failed: {_sanitize_error(str(e))}")
 
             # Also save email record
             if email:
@@ -1048,7 +1156,7 @@ class Orchestrator:
                 finally:
                     db._put_conn(conn)
         except Exception as e:
-            logger.error(f"[orchestrator] DB save failed: {e}")
+            logger.error(f"[orchestrator] DB save failed: {_sanitize_error(str(e))}")
 
     # Helpers
     def _text_to_job_dict(self, text):
@@ -1124,7 +1232,7 @@ class Orchestrator:
                 summary=self.results,
             )
         except Exception as e:
-            logger.warning(f"[orchestrator] Run log save failed: {e}")
+            logger.warning(f"[orchestrator] Run log save failed: {_sanitize_error(str(e))}")
 
     def save_run_summary(self):
         path = os.path.join(

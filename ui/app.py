@@ -13,6 +13,12 @@ import logging
 import os
 import queue
 import sys
+if hasattr(sys.stdout, "reconfigure"):
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
 import threading
 import time
 import uuid
@@ -21,9 +27,10 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from flask import Flask, Response, jsonify, request, stream_with_context, render_template, send_from_directory
+from flask import Flask, Response, jsonify, request, session, redirect, stream_with_context, render_template, send_from_directory
 from flask_cors import CORS
 from werkzeug.utils import secure_filename
+from psycopg2.extras import RealDictCursor
 
 ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT))
@@ -35,12 +42,158 @@ from core.services.match_service import MatchService, get_match_service
 from core.models import Profile, Resume, SeniorityLevel, MatchAnalysis
 from core.services.gmail_service import GmailService, get_gmail_service
 from core.services.startup_service import StartupDiscoveryService
+from core.services import auth_service
 
 app = Flask(__name__)
-CORS(app, resources={r"/api/*": {"origins": ["http://localhost:3000", "http://127.0.0.1:3000", "http://localhost:5173", "http://127.0.0.1:5173"]}})
+CORS(
+    app,
+    resources={r"/api/*": {"origins": ["http://localhost:3000", "http://127.0.0.1:3000", "http://localhost:5173", "http://127.0.0.1:5173"]}},
+    supports_credentials=True,
+)
 app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024
 app.config["UPLOAD_FOLDER"]      = os.getenv("UPLOAD_DIR", str(ROOT / "uploads"))
 app.config["SECRET_KEY"]         = os.getenv("SECRET_KEY", "dev-secret-change-me")
+# Cross-site cookie config for prod (separate frontend/backend hosts); dev proxy stays "Lax".
+app.config["SESSION_COOKIE_SAMESITE"] = os.getenv("SESSION_COOKIE_SAMESITE", "Lax")
+app.config["SESSION_COOKIE_SECURE"]   = os.getenv("SESSION_COOKIE_SECURE", "false").lower() == "true"
+
+# Routes that work without a logged-in session. Everything else under /api/*
+# requires auth (Phase 2: Google OAuth, no passwords). Non-API routes (static
+# frontend, health check) are also exempt.
+_AUTH_EXEMPT_PREFIXES = ("/api/auth/", "/api/healthz")
+
+# Login is mandatory only for the public multi-user deployment. The existing
+# single-user/local mode (this app's original design, still exercised by the
+# whole pre-Phase-2 test suite) keeps working with no login at all —
+# user_id stays None throughout, which every Phase-2b service method treats
+# as "legacy owner data". Set REQUIRE_AUTH=true only for a public deployment
+# where strangers can sign up.
+REQUIRE_AUTH = os.getenv("REQUIRE_AUTH", "false").lower() == "true"
+
+
+@app.before_request
+def _require_login():
+    if not REQUIRE_AUTH:
+        return None
+    path = request.path
+    if not path.startswith("/api/"):
+        return None
+    if any(path.startswith(p) for p in _AUTH_EXEMPT_PREFIXES):
+        return None
+    if auth_service.current_user_id() is None:
+        return jsonify({"error": "Authentication required"}), 401
+    return None
+
+
+@app.route("/api/healthz")
+def healthz():
+    return jsonify({"status": "ok"}), 200
+
+
+@app.route("/api/auth/login")
+def auth_login():
+    flow = auth_service.build_auth_flow()
+    authorization_url, state = flow.authorization_url(
+        access_type="offline", include_granted_scopes="true", prompt="select_account"
+    )
+    session["oauth_state"] = state
+    return redirect(authorization_url)
+
+
+@app.route("/api/auth/callback")
+def auth_callback():
+    state = session.get("oauth_state")
+    if not state or request.args.get("state") != state:
+        return jsonify({"error": "Invalid OAuth state"}), 400
+    try:
+        flow = auth_service.build_auth_flow(state=state)
+        flow.fetch_token(authorization_response=request.url)
+        claims = auth_service.verify_id_token(flow.credentials.id_token)
+    except Exception:
+        logger.exception("[auth] Google OAuth callback failed")
+        return jsonify({"error": "Login failed"}), 400
+
+    with auth_service.db_conn() as conn:
+        user_id = auth_service.upsert_user(
+            conn, google_sub=claims["sub"], email=claims.get("email", ""), name=claims.get("name")
+        )
+        conn.commit()
+
+    session.clear()
+    session["user_id"] = user_id
+    frontend_url = os.getenv("FRONTEND_URL", "http://localhost:5173")
+    return redirect(frontend_url)
+
+
+@app.route("/api/auth/logout", methods=["POST"])
+def auth_logout():
+    session.clear()
+    return jsonify({"status": "logged_out"})
+
+
+@app.route("/api/auth/me")
+def auth_me():
+    user_id = auth_service.current_user_id()
+    if user_id is None:
+        return jsonify({"authenticated": False}), 200
+    with auth_service.db_conn() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("SELECT id, email, name, llm_provider FROM users WHERE id=%s", (user_id,))
+            row = cur.fetchone()
+    if not row:
+        session.clear()
+        return jsonify({"authenticated": False}), 200
+    return jsonify({"authenticated": True, "user": dict(row)})
+
+
+@app.route("/api/user/api-key", methods=["GET"])
+@auth_service.login_required
+def get_user_api_key_status():
+    user_id = auth_service.current_user_id()
+    with auth_service.db_conn() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("SELECT encrypted_llm_api_key, llm_provider FROM users WHERE id=%s", (user_id,))
+            row = cur.fetchone()
+    if not row or not row["encrypted_llm_api_key"]:
+        return jsonify({"configured": False})
+    plaintext = auth_service.decrypt_api_key(row["encrypted_llm_api_key"])
+    return jsonify({
+        "configured": True,
+        "provider": row["llm_provider"],
+        "masked_key": auth_service.mask_api_key(plaintext) if plaintext else "****",
+    })
+
+
+@app.route("/api/user/api-key", methods=["POST"])
+@auth_service.login_required
+def set_user_api_key():
+    data = request.get_json(silent=True) or {}
+    api_key = (data.get("api_key") or "").strip()
+    provider = (data.get("provider") or "groq").strip()
+    if not api_key:
+        return jsonify({"error": "api_key is required"}), 400
+
+    user_id = auth_service.current_user_id()
+    encrypted = auth_service.encrypt_api_key(api_key)
+    with auth_service.db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE users SET encrypted_llm_api_key=%s, llm_provider=%s WHERE id=%s",
+                (encrypted, provider, user_id),
+            )
+        conn.commit()
+    return jsonify({"status": "saved", "provider": provider, "masked_key": auth_service.mask_api_key(api_key)})
+
+
+@app.route("/api/user/api-key", methods=["DELETE"])
+@auth_service.login_required
+def revoke_user_api_key():
+    user_id = auth_service.current_user_id()
+    with auth_service.db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("UPDATE users SET encrypted_llm_api_key=NULL, llm_provider=NULL WHERE id=%s", (user_id,))
+        conn.commit()
+    return jsonify({"status": "revoked"})
 
 logging.basicConfig(
     level=getattr(logging, os.getenv("LOG_LEVEL", "INFO")),
@@ -72,6 +225,135 @@ def _sanitize_company(company) -> str:
     if not company or str(company).strip().lower() in ("none", "null", "n/a", "", "unknown", "unknown company", "company not found", "company not extracted"):
         return "Company unknown"
     return str(company).strip()
+
+
+# ── Phase 45: resume-version staleness guard for persisted match baselines ──
+# Cross-phase contract (Phase 42 → Phase 44): a Resume Studio edit bumps
+# resumes.version, but persisted match_details_json baselines are resume-derived
+# evidence. A baseline computed against resume vN MUST NOT be silently reused
+# after the resume moves to vN+1. Freshly persisted baselines carry a
+# "_resume_version" marker; persisted baselines whose marker is missing or
+# mismatched are treated as stale and recomputed once (then re-marked, so
+# steady state is exact). No-resume (None version) preserves legacy reuse;
+# recompute failure falls back to the previous baseline (job never left
+# unscored, availability never worse than before).
+_BASELINE_RESUME_MARKER = "_resume_version"
+
+
+def _active_resume_version():
+    """Return the active resume version (int) or None. Never raises."""
+    try:
+        from core.services.master_resume_service import get_master_resume_service
+        rec = get_master_resume_service().get_active()
+        v = (rec or {}).get("version")
+        return v if isinstance(v, int) and not isinstance(v, bool) else None
+    except Exception:
+        return None
+
+
+def _baseline_is_fresh(baseline, resume_version) -> bool:
+    """True when a persisted baseline may be reused for the current resume."""
+    if not isinstance(baseline, dict) or "final_score" not in baseline:
+        return False
+    if resume_version is None:
+        return True  # no active resume: legacy reuse (adapter degrades gracefully)
+    return baseline.get(_BASELINE_RESUME_MARKER) == resume_version
+
+
+def _stamp_baseline(baseline, resume_version):
+    """Return a copy of baseline carrying the resume-version marker."""
+    stamped = dict(baseline) if isinstance(baseline, dict) else {}
+    if isinstance(resume_version, int) and not isinstance(resume_version, bool):
+        stamped[_BASELINE_RESUME_MARKER] = resume_version
+    return stamped
+
+
+def _model_baseline(baseline):
+    """Strip internal marker keys before MatchAnalysis validation."""
+    if not isinstance(baseline, dict):
+        return baseline
+    return {k: v for k, v in baseline.items() if not k.startswith("_")}
+
+
+# ── Phase 26: Job → Application status enrichment (single batched query, no N+1) ──
+# Semantics (locked):
+#   Total Jobs in Library = COUNT(*) FROM jobs WHERE is_duplicate_of IS NULL (canonical)
+#   Visible Jobs = current GET /api/jobs page (server-side pagination;
+#     Phase 43: filtered canonical universe, hidden excluded)
+#   Discovered This Run = run_log.jobs_found
+#   New This Run = run_log.jobs_inserted
+#   Already Known = Discovered - New
+#   Ready to Send = COUNT(*) FROM applications WHERE current_state='READY_TO_APPLY' (backlog, not run)
+# Application status per job is resolved via effective job_id (is_duplicate_of → canonical),
+# preferring active (non-CLOSED) latest attempt, else latest overall. Honest null when none.
+
+def _enrich_jobs_with_application_status(jobs: list[dict]) -> list[dict]:
+    """Attach `application_status` to each job dict in-place, batched (1 query)."""
+    if not jobs:
+        return jobs
+    # Map effective canonical id for each job
+    eff_ids: list[int] = []
+    job_to_eff: dict[int, int] = {}
+    for j in jobs:
+        try:
+            jid = int(j.get("id"))
+        except Exception:
+            continue
+        dup = j.get("is_duplicate_of")
+        try:
+            eff = int(dup) if dup not in (None, "", "0") else jid
+        except Exception:
+            eff = jid
+        job_to_eff[id(j)] = eff
+        eff_ids.append(eff)
+    if not eff_ids:
+        for j in jobs:
+            j["application_status"] = None
+        return jobs
+    uniq_eff = list({int(x) for x in eff_ids if x})
+    # Single batched lookup
+    try:
+        conn = get_db()._conn()
+        try:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute(
+                    "SELECT id, job_id, current_state, attempt_number, created_at, last_state_change_at, submitted_at "
+                    "FROM applications WHERE job_id = ANY(%s) ORDER BY job_id, attempt_number DESC, id DESC",
+                    (uniq_eff,),
+                )
+                rows = cur.fetchall()
+        finally:
+            try:
+                get_db()._put_conn(conn)
+            except Exception:
+                pass
+        # Pick per job_id: first non-CLOSED if any, else latest
+        best_by_job: dict[int, dict] = {}
+        grouped: dict[int, list[dict]] = {}
+        for r in rows:
+            grouped.setdefault(int(r["job_id"]), []).append(dict(r))
+        for jid, lst in grouped.items():
+            # lst already ordered desc by attempt_number
+            active = next((x for x in lst if x.get("current_state") != "CLOSED"), None)
+            best_by_job[jid] = active if active else lst[0]
+        for j in jobs:
+            eff = job_to_eff.get(id(j))
+            app = best_by_job.get(eff) if eff is not None else None
+            if not app:
+                j["application_status"] = None
+            else:
+                j["application_status"] = {
+                    "state": app.get("current_state"),
+                    "application_id": app.get("id"),
+                    "applied_at": app.get("submitted_at"),
+                    "updated_at": app.get("last_state_change_at") or app.get("created_at"),
+                }
+        return jobs
+    except Exception as e:
+        logger.debug(f"[app] enrich application_status failed (fail-open): {e}")
+        for j in jobs:
+            j.setdefault("application_status", None)
+        return jobs
 
 def _infer_roles_from_skills(skills: list[str]) -> list[str]:
     """Infer likely job roles from a skill set."""
@@ -173,17 +455,17 @@ def pipeline_stream(run_id):
     def generate():
         q = _pipeline_queues.get(run_id)
         if not q:
-            yield f"data: {json.dumps({'step':'error','msg':'Run not found'})}\n\n"
+            yield f"data: {json.dumps({'step':'error','msg':'Run not found','pct':0,'status':'error'})}\n\n"
             return
         try:
             while True:
                 try:
                     event = q.get(timeout=120)
                     yield f"data: {json.dumps(event)}\n\n"
-                    if event.get("step") in ("done", "error"):
+                    if event.get("step") in ("done", "error", "blocked", "timeout"):
                         break
                 except queue.Empty:
-                    yield f"data: {json.dumps({'step':'timeout','msg':'No activity'})}\n\n"
+                    yield f"data: {json.dumps({'step':'timeout','msg':'No activity','pct':0,'status':'timeout'})}\n\n"
                     break
         finally:
             _pipeline_queues.pop(run_id, None)
@@ -218,9 +500,122 @@ def _emit_event(run_id: str, step: str, msg: str, pct: int = 0,
             "duration_ms": extra.get("duration_ms"),
             "output": extra.get("output"),
             "error": extra.get("error"),
+            "pct": pct,
         })
     except Exception as e:
         logger.warning(f"[app] Failed to persist pipeline event: {e}")
+
+
+def _sanitize_worker_error(err: Exception) -> str:
+    """Best-effort secret-safe worker error text (bounded, no credentials)."""
+    try:
+        from core.ai.errors import sanitize_exception_message as _san
+        return _san(str(err))[:500]
+    except Exception:
+        return str(err)[:500]
+
+
+def _close_run_terminal(run_id: str, status: str, errors_count: int = 0,
+                        error_summary: str | None = None, summary: dict | None = None) -> bool:
+    """Best-effort terminal run_log closure (Phase 37: no orphan `running` rows).
+
+    Wraps update_run_log (which already sets finished_at and swallows DB
+    errors internally). NEVER raises: terminal-persistence failure must not
+    crash the worker or hide the original failure. Returns True if the
+    close attempt was issued without a local error.
+    """
+    try:
+        get_db().update_run_log(
+            run_id,
+            status=status,
+            errors_count=errors_count,
+            error_summary=error_summary,
+            summary=summary,
+        )
+        return True
+    except Exception as e:
+        logger.error(f"[app] terminal run closure failed for {run_id}: {e}")
+        return False
+
+
+def _execute_pipeline_run(run_id: str, q: queue.Queue, job_text: str = None, job_file: str = None) -> bool:
+    """Run-now worker body (extracted for testability; behavior unchanged).
+
+    Returns True once a terminal run state has been persisted. Raises the
+    original worker exception otherwise (caller guarantees closure).
+    """
+    from pipeline.orchestrator import Orchestrator
+    orch = Orchestrator(run_id=run_id, event_callback=_emit_event)
+
+    # ── HARD STOP: resume parsing failed or confidence too low ─────────
+    if orch.resume_blocked:
+        q.put({
+            "step": "blocked",
+            "pct": 0,
+            "msg": orch.resume_block_reason,
+            "blocked": True,
+            "validation": {
+                "name": bool(getattr(orch.parsed_resume, "name", None)) if orch.parsed_resume else False,
+                "skills": bool(getattr(orch.parsed_resume, "skills", [])) if orch.parsed_resume else False,
+                "experience": bool(getattr(orch.parsed_resume, "experience", [])) if orch.parsed_resume else False,
+                "education": bool(getattr(orch.parsed_resume, "education", [])) if orch.parsed_resume else False,
+                "projects": bool(getattr(orch.parsed_resume, "projects", [])) if orch.parsed_resume else False,
+                "confidence": getattr(orch.parsed_resume, "confidence", 0) if orch.parsed_resume else 0,
+            },
+        })
+        _close_run_terminal(
+            run_id,
+            status="blocked",
+            errors_count=1,
+            summary={"status": "blocked", "reason": orch.resume_block_reason},
+        )
+        logger.warning(f"[app] Pipeline BLOCKED: {orch.resume_block_reason}")
+        return True  # <-- STOP. Do not run pipeline.
+
+    _emit_event(run_id, "init", "Initializing pipeline...", 5, "orchestrator")
+    _emit_event(run_id, "discover", "Searching for jobs...", 10, "web_research")
+
+    t0 = time.time()
+    results = orch.run_full_pipeline(
+        triggered_by="manual" if (job_text or job_file) else "scheduled",
+        job_text=job_text,
+        job_file=job_file,
+    )
+    total_ms = int((time.time() - t0) * 1000)
+
+    _emit_event(run_id, "discover_done",
+               f"Found {results.get('jobs_found', 0)} jobs",
+               30, "web_research", "done",
+               count=results.get("jobs_found", 0))
+    _emit_event(run_id, "parse_done",
+               f"Filtered to {results.get('jobs_filtered', 0)} new jobs",
+               50, "resume_parser", "done")
+    _emit_event(run_id, "score_done",
+               f"Scored and ranked jobs",
+               60, "fit_scorer", "done")
+    _emit_event(run_id, "tailor_done",
+               f"Tailored {results.get('jobs_applied', 0)} applications",
+               75, "job_application", "done")
+    _emit_event(run_id, "email_done",
+               f"Prepared {results.get('jobs_applied', 0)} draft(s)",
+               90, "email_drafting", "done")
+
+    get_db().update_run_log(
+        run_id,
+        jobs_found=results.get("jobs_found", 0),
+        jobs_filtered=results.get("jobs_filtered", 0),
+        jobs_applied=results.get("jobs_applied", 0),
+        emails_sent=results.get("emails_sent", 0),
+        errors_count=len(results.get("errors", [])),
+        status=results.get("status", "completed"),
+        summary=results,
+    )
+    orch.save_run_summary()
+
+    _emit_event(run_id, "done", "Pipeline complete!", 100,
+               "orchestrator", "done", duration_ms=total_ms,
+               results=results)
+    return True
 
 
 def _run_pipeline_thread(run_id: str, job_text: str = None, job_file: str = None):
@@ -229,87 +624,50 @@ def _run_pipeline_thread(run_id: str, job_text: str = None, job_file: str = None
     _pipeline_queues[run_id] = q
 
     def _run():
+        # Phase 37: terminal closure is guaranteed — normal, failed, and
+        # unexpected worker exits all persist a terminal run_log state, so a
+        # run can never remain indefinitely `running` from this path.
+        terminal_closed = False
         try:
-            from pipeline.orchestrator import Orchestrator
-            orch = Orchestrator(run_id=run_id, event_callback=_emit_event)
-
-            # ── HARD STOP: resume parsing failed or confidence too low ─────────
-            if orch.resume_blocked:
-                q.put({
-                    "step": "blocked",
-                    "pct": 0,
-                    "msg": orch.resume_block_reason,
-                    "blocked": True,
-                    "validation": {
-                        "name": bool(getattr(orch.parsed_resume, "name", None)) if orch.parsed_resume else False,
-                        "skills": bool(getattr(orch.parsed_resume, "skills", [])) if orch.parsed_resume else False,
-                        "experience": bool(getattr(orch.parsed_resume, "experience", [])) if orch.parsed_resume else False,
-                        "education": bool(getattr(orch.parsed_resume, "education", [])) if orch.parsed_resume else False,
-                        "projects": bool(getattr(orch.parsed_resume, "projects", [])) if orch.parsed_resume else False,
-                        "confidence": getattr(orch.parsed_resume, "confidence", 0) if orch.parsed_resume else 0,
-                    },
-                })
-                get_db().update_run_log(
-                    run_id,
-                    status="blocked",
-                    errors_count=1,
-                    summary={"status": "blocked", "reason": orch.resume_block_reason},
-                )
-                logger.warning(f"[app] Pipeline BLOCKED: {orch.resume_block_reason}")
-                try:
-                    _release_pipeline_lock()
-                except: pass
-                return  # <-- STOP. Do not run pipeline.
-
-            _emit_event(run_id, "init", "Initializing pipeline...", 5, "orchestrator")
-            _emit_event(run_id, "discover", "Searching for jobs...", 10, "web_research")
-
-            t0 = time.time()
-            results = orch.run_full_pipeline(
-                triggered_by="manual" if (job_text or job_file) else "scheduled",
-                job_text=job_text,
-                job_file=job_file,
-            )
-            total_ms = int((time.time() - t0) * 1000)
-
-            _emit_event(run_id, "discover_done",
-                       f"Found {results.get('jobs_found', 0)} jobs",
-                       30, "web_research", "done",
-                       count=results.get("jobs_found", 0))
-            _emit_event(run_id, "parse_done",
-                       f"Filtered to {results.get('jobs_filtered', 0)} new jobs",
-                       50, "resume_parser", "done")
-            _emit_event(run_id, "score_done",
-                       f"Scored and ranked jobs",
-                       60, "fit_scorer", "done")
-            _emit_event(run_id, "tailor_done",
-                       f"Tailored {results.get('jobs_applied', 0)} applications",
-                       75, "job_application", "done")
-            _emit_event(run_id, "email_done",
-                       f"Prepared {results.get('jobs_applied', 0)} draft(s)",
-                       90, "email_drafting", "done")
-
-            get_db().update_run_log(
-                run_id,
-                jobs_found=results.get("jobs_found", 0),
-                jobs_filtered=results.get("jobs_filtered", 0),
-                jobs_applied=results.get("jobs_applied", 0),
-                emails_sent=results.get("emails_sent", 0),
-                errors_count=len(results.get("errors", [])),
-                status=results.get("status", "completed"),
-                summary=results,
-            )
-            orch.save_run_summary()
-
-            _emit_event(run_id, "done", "Pipeline complete!", 100,
-                       "orchestrator", "done", duration_ms=total_ms,
-                       results=results)
-
+            terminal_closed = _execute_pipeline_run(run_id, q, job_text, job_file)
         except Exception as e:
-            logger.error(f"[app] Pipeline thread error: {e}", exc_info=True)
-            _emit_event(run_id, "error", str(e), 0, "orchestrator", "error",
-                       error=str(e))
+            safe = _sanitize_worker_error(e)
+            logger.error(f"[app] Pipeline thread error: {safe}", exc_info=True)
+            _close_run_terminal(
+                run_id,
+                status="failed",
+                errors_count=1,
+                error_summary=safe,
+                summary={"status": "failed", "error": safe},
+            )
+            terminal_closed = True
+            _emit_event(run_id, "error", safe, 0, "orchestrator", "error",
+                       error=safe)
+        except BaseException:
+            # Worker killed (KeyboardInterrupt/SystemExit/etc.): still close
+            # the run terminally, then let the thread die quietly.
+            _close_run_terminal(
+                run_id,
+                status="failed",
+                errors_count=1,
+                error_summary="worker terminated without terminal state",
+                summary={"status": "failed",
+                         "error": "worker terminated without terminal state"},
+            )
+            terminal_closed = True
+            logger.error(f"[app] Pipeline worker for {run_id} terminated without terminal state")
         finally:
+            if not terminal_closed:
+                # Last resort: any path that skipped closure above still
+                # terminates the run instead of orphaning it.
+                _close_run_terminal(
+                    run_id,
+                    status="failed",
+                    errors_count=1,
+                    error_summary="worker exited without terminal state",
+                    summary={"status": "failed",
+                             "error": "worker exited without terminal state"},
+                )
             try:
                 _release_pipeline_lock()
             except: pass
@@ -430,7 +788,7 @@ def api_upload_resume():
     try:
         from core.services.master_resume_service import get_master_resume_service
         svc = get_master_resume_service()
-        rec = svc.upload(file)
+        rec = svc.upload(file, user_id=auth_service.current_user_id())
     except ValueError as ve:
         return jsonify({"error": str(ve)}), 400
     except RuntimeError as re_:
@@ -538,6 +896,15 @@ def api_resume_parsed():
         parsed_json = data.get("parsed_json") or {}
         skills_json = data.get("skills_json") or parsed_json.get("skills", [])
         roles_json = data.get("roles_json") or parsed_json.get("roles", [])
+        # Phase 41: expose structured-edit version (None when unavailable).
+        version = None
+        try:
+            from core.services.master_resume_service import get_master_resume_service
+            _active = get_master_resume_service().get_active(user_id=auth_service.current_user_id())
+            if _active:
+                version = _active.get("version")
+        except Exception:
+            version = None
         return jsonify({
             "success": True,
             "filename": data.get("filename"),
@@ -547,6 +914,7 @@ def api_resume_parsed():
             "parsed_json": parsed_json,
             "skills_json": skills_json,
             "roles_json": roles_json,
+            "version": version,
         })
 
     # DB data is stale/failed or missing — re-parse from disk
@@ -695,7 +1063,7 @@ def _sanitize_resume_response(rec: dict | None) -> dict | None:
 def api_master_resume_get():
     try:
         from core.services.master_resume_service import get_master_resume_service
-        rec = get_master_resume_service().get_active()
+        rec = get_master_resume_service().get_active(user_id=auth_service.current_user_id())
         if not rec:
             return jsonify({"success": True, "resume": None, "status": "NONE"})
         return jsonify({"success": True, "resume": _sanitize_resume_response(rec), "status": rec.get("status")})
@@ -711,7 +1079,7 @@ def api_master_resume_get():
 def api_master_resume_list():
     try:
         from core.services.master_resume_service import get_master_resume_service
-        rows = get_master_resume_service().list_all()
+        rows = get_master_resume_service().list_all(user_id=auth_service.current_user_id())
         return jsonify({"success": True, "resumes": [_sanitize_resume_response(r) for r in rows]})
     except Exception as e:
         logger.error("[app] Master resume list failed: %s", type(e).__name__)
@@ -725,7 +1093,7 @@ def api_master_resume_upload():
         return jsonify({"error": "No file provided"}), 400
     try:
         from core.services.master_resume_service import get_master_resume_service
-        rec = get_master_resume_service().upload(file)
+        rec = get_master_resume_service().upload(file, user_id=auth_service.current_user_id())
     except ValueError as ve:
         return jsonify({"error": str(ve)}), 400
     except RuntimeError as e:
@@ -763,11 +1131,45 @@ def api_master_resume_replace():
     return api_master_resume_upload()
 
 
+@app.route("/api/resume/parsed", methods=["PUT"])
+def api_resume_parsed_update():
+    """Save manual structured edits to the ACTIVE resume (Phase 41).
+
+    Body: {"version": <int from last read>, "parsed_json": {...}}. Optimistic
+    concurrency: 409 when the stored version moved (client must reload and
+    re-apply). Never touches parser, files, history rows, or applications.
+    """
+    try:
+        from core.services.master_resume_service import get_master_resume_service
+        data = request.get_json(silent=True) or {}
+        version = data.get("version")
+        parsed = data.get("parsed_json")
+        if not isinstance(version, int) or isinstance(version, bool):
+            return jsonify({"success": False, "error": "version (integer from last read) is required"}), 400
+        if not isinstance(parsed, dict) or not parsed:
+            return jsonify({"success": False, "error": "parsed_json object is required"}), 400
+        try:
+            updated = get_master_resume_service().update_structured(parsed, version, user_id=auth_service.current_user_id())
+        except LookupError:
+            return jsonify({"success": False, "error": "No active resume"}), 404
+        except ValueError as ve:
+            msg = str(ve)
+            if msg == "version_conflict":
+                return jsonify({"success": False, "error": "Resume changed since you loaded it. Reload and re-apply your edits.", "conflict": True}), 409
+            return jsonify({"success": False, "error": msg[:300]}), 400
+        return jsonify({"success": True, "version": updated.get("version"),
+                        "updated_at": updated.get("updated_at"),
+                        "parsed_json": updated.get("parsed_json")})
+    except Exception as e:
+        logger.error("[app] Resume parsed update failed: %s", type(e).__name__)
+        return jsonify({"success": False, "error": "Internal server error"}), 500
+
+
 @app.route("/api/resume", methods=["DELETE"])
 def api_master_resume_delete():
     try:
         from core.services.master_resume_service import get_master_resume_service
-        rec = get_master_resume_service().remove_active()
+        rec = get_master_resume_service().remove_active(user_id=auth_service.current_user_id())
         global _inferred_roles, _search_strategy
         _inferred_roles = []
         _search_strategy = {}
@@ -787,7 +1189,7 @@ def api_master_resume_file(resume_id: int):
     try:
         from core.services.master_resume_service import get_master_resume_service, _resume_dir
         from core.services.master_resume_service import ROOT as _RESUME_ROOT
-        rec = get_master_resume_service().get_by_id(resume_id)
+        rec = get_master_resume_service().get_by_id(resume_id, user_id=auth_service.current_user_id())
         if not rec or not rec.get("stored_path"):
             return jsonify({"error": "Resume not found"}), 404
         p = Path(rec["stored_path"])
@@ -895,13 +1297,17 @@ def api_search_strategy():
 PIPELINE_LOCK_KEY = 43  # same as scheduler RUN_LOCK_KEY — manual and scheduler share
 
 def _try_acquire_pipeline_lock(run_id: str) -> bool:
-    """Non-blocking try to acquire pipeline run lock. Returns True if acquired, False if busy."""
+    """Non-blocking try to acquire pipeline run lock. Returns True if acquired, False if busy.
+
+    Phase 37: the active-run check matches persisted status case-insensitively
+    (orchestrator writes lowercase `running`). Stored rows are not rewritten.
+    """
     import psycopg2
     from core.services.application_service import _resolve_database_url
     conn = psycopg2.connect(_resolve_database_url())
     try:
         with conn.cursor() as cur:
-            cur.execute("SELECT id FROM run_log WHERE status = 'RUNNING' AND run_id != %s LIMIT 1", (run_id,))
+            cur.execute("SELECT id FROM run_log WHERE LOWER(status) = 'running' AND run_id != %s LIMIT 1", (run_id,))
             if cur.fetchone():
                 return False
             cur.execute("SELECT pg_try_advisory_lock(%s)", (PIPELINE_LOCK_KEY,))
@@ -1080,18 +1486,35 @@ def api_job_sources_test(source_id):
             pass
         t0 = time.time()
         _dp = dispatch_with_policy(src, profile, resume_data)
-        # Backward compat: dispatch_with_policy now returns 7 with provider_raw_count
-        if isinstance(_dp, tuple) and len(_dp) == 7:
+        # dispatch_with_policy returns 8 values (jobs, cat, err, actual_mode,
+        # fallback_used, primary_failure, provider_raw_count, provider_attempts).
+        # Older 7/6 shapes tolerated for backward compat; anything else is UNKNOWN.
+        provider_attempts: list = []
+        if isinstance(_dp, tuple) and len(_dp) == 8:
+            jobs, cat, err, actual_mode, fallback_used, primary_failure, provider_raw_count, provider_attempts = _dp
+        elif isinstance(_dp, tuple) and len(_dp) == 7:
             jobs, cat, err, actual_mode, fallback_used, primary_failure, provider_raw_count = _dp
         elif isinstance(_dp, tuple) and len(_dp) == 6:
             jobs, cat, err, actual_mode, fallback_used, primary_failure = _dp
             provider_raw_count = len(jobs) if cat in ("SUCCESS", "NO_RESULTS") else 0
         else:
             jobs, cat, err, actual_mode, fallback_used, primary_failure, provider_raw_count = [], "UNKNOWN", "Invalid dispatch", "UNKNOWN", False, None, 0
+        # Sanitize provider attempts for telemetry (no secrets, bounded) — mirrors orchestrator
+        _prov_hist = []
+        try:
+            for pa in (provider_attempts or [])[:6]:
+                if isinstance(pa, dict):
+                    _prov_hist.append({
+                        "provider": str(pa.get("provider") or "")[:20],
+                        "attempts": int(pa.get("attempts") or 0),
+                        "final_category": str(pa.get("final_category") or "")[:20],
+                    })
+        except Exception:
+            _prov_hist = []
         duration = int((time.time() - t0) * 1000)
         status = "success" if cat in ("SUCCESS", "NO_RESULTS", "FILTERED") else "failed"
         # Truthful terminology mapping
-        mode_label = {"SEARCH":"Search discovery","HTML":"Direct source","RSS":"RSS feed","JSON":"JSON/API","ATS":"ATS/API"}.get(actual_mode, actual_mode)
+        mode_label = {"SEARCH":"Search discovery","HTML":"Direct source","RSS":"RSS feed","JSON":"JSON/API","ATS":"ATS/API","SCRAPLING_HTTP":"Scraping HTTP"}.get(actual_mode, actual_mode)
         # Site-mismatch for this dry-run (observability only, do not drop)
         site_mismatch_count = 0
         site_mismatch_examples: list[dict] = []
@@ -1156,6 +1579,7 @@ def api_job_sources_test(source_id):
             "sample": jobs[:3],
             "fallback_used": fallback_used,
             "primary_failure": primary_failure,
+            "provider_attempts": _prov_hist,
             "direct_fetch_allowed": bool(getattr(src, "direct_fetch_allowed", True)),
             "search_discovery_allowed": bool(getattr(src, "search_discovery_allowed", True)),
         }
@@ -1406,6 +1830,7 @@ def api_sources_diversity():
         logger.error("Diversity failed: %s", e, exc_info=True)
         return jsonify({"error": "Internal server error"}), 500
 
+
 # 33.7 Diagnostics per source
 @app.route("/api/sources/diagnostics", methods=["GET"])
 def api_sources_diagnostics():
@@ -1496,7 +1921,25 @@ def api_sources_diagnostics():
 @app.route("/api/jobs")
 def api_jobs():
     try:
-        jobs = get_db().get_all_jobs(limit=100)
+        # Phase 40: hidden jobs never consume result slots (SQL predicate).
+        # Detail/history endpoints fetch by id and are unaffected.
+        # Phase 42: q/experience filter in SQL BEFORE any cap.
+        # Phase 43: server-side pagination over the filtered canonical
+        # universe. Defaults preserve every existing caller (page 1, up to
+        # 100 rows); invalid page/page_size are 400 (repo convention).
+        q = (request.args.get("q") or "").strip() or None
+        experience = request.args.get("experience") or None
+        try:
+            page = int(request.args.get("page", 1))
+            page_size = int(request.args.get("page_size", 100))
+        except (TypeError, ValueError):
+            return jsonify({"success": False, "error": "page and page_size must be integers"}), 400
+        if page < 1:
+            return jsonify({"success": False, "error": "page must be >= 1"}), 400
+        if page_size < 1 or page_size > 100:
+            return jsonify({"success": False, "error": "page_size must be 1..100"}), 400
+        pg = get_db().get_jobs_page(q=q, experience=experience, page=page, page_size=page_size)
+        jobs = pg["jobs"]
         # Enrich with freshness/quality additive fields (backward compatible)
         try:
             from core.services.job_canonical_service import freshness_state, determine_source_reliability
@@ -1516,7 +1959,34 @@ def api_jobs():
         except Exception:
             for j in jobs:
                 j["company"] = _sanitize_company(j.get("company"))
-        return jsonify({"success": True, "jobs": jobs, "total": len(jobs)})
+        # Phase 26: attach application_status in one batched query (no N+1)
+        try:
+            _enrich_jobs_with_application_status(jobs)
+        except Exception:
+            pass
+        # Phase 26: total is canonical library size for KPI clarity, not just visible slice
+        total_library = len(jobs)
+        try:
+            conn2 = get_db()._conn()
+            try:
+                with conn2.cursor() as cur:
+                    cur.execute("SELECT COUNT(*) FROM jobs WHERE is_duplicate_of IS NULL")
+                    total_library = cur.fetchone()[0] or len(jobs)
+            finally:
+                get_db()._put_conn(conn2)
+        except Exception:
+            pass
+        # Phase 43: filtered_total is the exact canonical visible universe
+        # (from the same predicates as the page query); total_pages/has_*
+        # describe navigation over it. total/total_library keep legacy meaning
+        # (page length / all-canonical library count).
+        filtered_total = pg["filtered_total"]
+        page_size_eff = pg["page_size"]
+        total_pages = (filtered_total + page_size_eff - 1) // page_size_eff if filtered_total else 0
+        return jsonify({"success": True, "jobs": jobs, "total": len(jobs), "total_library": total_library, "visible": len(jobs), "filtered_total": filtered_total,
+                        "page": pg["page"], "page_size": page_size_eff, "total_pages": total_pages,
+                        "has_next": pg["page"] * page_size_eff < filtered_total,
+                        "has_previous": pg["page"] > 1})
     except Exception as e:
         logger.error("List jobs failed: %s", e, exc_info=True)
         return jsonify({"error": "Internal server error"}), 500
@@ -1535,6 +2005,42 @@ def api_update_job_company(job_id):
     return jsonify({"success": True, "company": company})
 
 
+def _hide_unhide_job(job_id: int, hide: bool):
+    """Shared hide/unhide core (Phase 40): canonical-family visibility flip.
+
+    Idempotent; never deletes; touches only jobs.hidden_at. Returns
+    (payload_dict, http_status).
+    """
+    try:
+        res = get_db().set_job_hidden(job_id, hidden=hide)
+    except Exception as e:
+        logger.error("Job hide failed for %s: %s", job_id, e, exc_info=True)
+        return {"success": False, "error": "Internal server error"}, 500
+    if not res.get("found"):
+        return {"success": False, "error": "Job not found"}, 404
+    return {"success": True, "job_id": job_id,
+            "canonical_job_id": res.get("canonical_job_id"),
+            "hidden": res.get("hidden", hide), "affected": res.get("affected", 0)}, 200
+
+
+@app.route("/api/jobs/<int:job_id>/hide", methods=["POST"])
+def api_job_hide(job_id):
+    """Dismiss a job from active discovery (soft hide, reversible).
+
+    Hides the whole canonical family; applications/history/attribution and
+    all other job fields are untouched.
+    """
+    payload, status = _hide_unhide_job(job_id, True)
+    return jsonify(payload), status
+
+
+@app.route("/api/jobs/<int:job_id>/unhide", methods=["POST"])
+def api_job_unhide(job_id):
+    """Restore a hidden job (and its canonical family) to active discovery."""
+    payload, status = _hide_unhide_job(job_id, False)
+    return jsonify(payload), status
+
+
 @app.route("/api/jobs/<int:job_id>")
 def api_job_detail(job_id):
     """Return full job details — triggers match analysis if not cached."""
@@ -1550,6 +2056,15 @@ def api_job_detail(job_id):
             match_details = json.loads(job["match_details_json"])
         except (json.JSONDecodeError, TypeError):
             pass
+
+    # Phase 45: drop baselines computed against an older resume version
+    # (stale evidence); recompute path below re-marks them. On recompute
+    # failure the stale baseline is restored (never leave the job unscored).
+    _rv = _active_resume_version()
+    _stale_details = None
+    if not _baseline_is_fresh(match_details, _rv):
+        _stale_details = match_details if isinstance(match_details, dict) else None
+        match_details = None
 
     # If no match details yet, compute on the fly
     if not match_details or "final_score" not in match_details:
@@ -1575,15 +2090,27 @@ def api_job_detail(job_id):
             )
 
             match_json = service.to_json(analysis)
+            try:
+                match_details = _stamp_baseline(json.loads(match_json), _rv)
+                match_json = json.dumps(match_details)
+            except Exception:
+                match_details = json.loads(match_json)
             get_db().update_job_match(job_id, match_json, fit_score=int(analysis.final_score))
-            match_details = json.loads(match_json)
         except Exception as e:
             logger.warning("Background match failed for job %s: %s", job_id, e)
+            if _stale_details is not None:
+                match_details = _stale_details
 
+    # Phase 26: attach application_status (single job, same batched logic)
+    try:
+        _enrich_jobs_with_application_status([job])
+    except Exception:
+        job.setdefault("application_status", None)
     return jsonify({
         "success": True,
         "job": job,
         "match": match_details,
+        "application_status": job.get("application_status"),
     })
 
 
@@ -1675,6 +2202,15 @@ def api_job_match(job_id):
         except (json.JSONDecodeError, TypeError):
             pass
 
+    # Phase 45: drop final_score baselines computed against an older resume
+    # version (skill_match-only legacy rows keep their existing acceptance).
+    # On recompute failure the stale baseline is restored.
+    _rv = _active_resume_version()
+    _stale_baseline = None
+    if isinstance(baseline, dict) and "final_score" in baseline and not _baseline_is_fresh(baseline, _rv):
+        _stale_baseline = baseline
+        baseline = None
+
     # Compute baseline on the fly if needed
     if baseline is None:
         try:
@@ -1699,13 +2235,17 @@ def api_job_match(job_id):
             )
             match_json = service.to_json(analysis)
             try:
+                baseline = _stamp_baseline(json.loads(match_json), _rv)
+                match_json = json.dumps(baseline)
+            except Exception:
+                baseline = json.loads(match_json)
+            try:
                 get_db().update_job_match(job_id, match_json, fit_score=int(analysis.final_score))
             except Exception:
                 pass
-            baseline = json.loads(match_json)
         except Exception as e:
             logger.warning("Baseline match failed for job %s: %s", job_id, e)
-            baseline = {
+            baseline = _stale_baseline if _stale_baseline is not None else {
                 "final_score": job.get("fit_score", 0) or 0,
                 "recommendation": "Apply" if (job.get("fit_score", 0) or 0) >= 70 else ("Consider" if (job.get("fit_score", 0) or 0) >= 50 else "Skip"),
                 "explanation": "Match analysis temporarily unavailable",
@@ -1740,7 +2280,7 @@ def api_job_match(job_id):
         # Need baseline MatchAnalysis object for MatchResult baseline_analysis
         try:
             from core.models import MatchAnalysis as _MA
-            baseline_obj = _MA.model_validate(baseline) if isinstance(baseline, dict) and "final_score" in baseline else None
+            baseline_obj = _MA.model_validate(_model_baseline(baseline)) if isinstance(baseline, dict) and "final_score" in baseline else None
         except Exception:
             baseline_obj = None
         mr = engine.analyze(cand_input, job_input, baseline_analysis=baseline_obj)
@@ -1782,7 +2322,14 @@ def api_job_match(job_id):
 
 @app.route("/api/jobs/prioritized")
 def api_jobs_prioritized():
-    """Return jobs sorted by Application Priority (HOT→WARM→COLD→REVIEW)."""
+    """Return jobs sorted by Application Priority (HOT→WARM→COLD→REVIEW).
+
+    Phase 44: global ranking over the full eligible universe (canonical +
+    visible, optional server-side company filter), then server-side page.
+    Baselines prefer persisted match_details_json; freshly computed baselines
+    are written back (fill-if-absent) so later pages never rescore the same
+    job. Ranking semantics (MatchEngine2 + priority rank) unchanged.
+    """
     try:
         from core.services.application_priority_service import get_priority_service
         from core.services.match_engine_adapters import CandidateAdapter, JobAdapter
@@ -1790,12 +2337,21 @@ def api_jobs_prioritized():
         from core.services.job_intelligence_service import get_job_intelligence_service
         from core.models import MatchAnalysis as _MA
 
-        jobs = get_db().get_all_jobs(limit=100)
-        # Phase 9: do not surface duplicates as independent recommendations
+        company = (request.args.get("company") or "").strip() or None
         try:
-            jobs = [j for j in jobs if not j.get("is_duplicate_of")]
-        except Exception:
-            pass
+            page = int(request.args.get("page", 1))
+            page_size = int(request.args.get("page_size", 30))
+        except (TypeError, ValueError):
+            return jsonify({"success": False, "error": "page and page_size must be integers"}), 400
+        if page < 1:
+            return jsonify({"success": False, "error": "page must be >= 1"}), 400
+        if page_size < 1 or page_size > 100:
+            return jsonify({"success": False, "error": "page_size must be 1..100"}), 400
+
+        # Phase 44: full eligible universe (canonical + visible + company
+        # filter applied BEFORE ranking). Never a recency-capped subset.
+        jobs = get_db().get_feed_candidates(company=company)
+        filtered_total = len(jobs)
         # Preload recruiters for tie-breaker
         try:
             recruiters = get_db().get_all_recruiters()
@@ -1807,6 +2363,9 @@ def api_jobs_prioritized():
         j_service = get_job_intelligence_service()
         engine = MatchEngine2()
         pri_service = get_priority_service()
+
+        # Phase 45: active resume version once per request for the staleness guard.
+        _rv = _active_resume_version()
 
         # Try baseline once for candidate
         items = []
@@ -1821,6 +2380,13 @@ def api_jobs_prioritized():
                         baseline = d
                 except Exception:
                     pass
+            # Phase 45: baselines computed against an older resume version are
+            # stale — recompute once (re-marked on persist). On recompute
+            # failure the previous baseline is restored (never unscored).
+            _stale = None
+            if not _baseline_is_fresh(baseline, _rv):
+                _stale = baseline if isinstance(baseline, dict) else None
+                baseline = None
             if baseline is None:
                 try:
                     svc = _build_match_service()
@@ -1833,9 +2399,16 @@ def api_jobs_prioritized():
                     elif not isinstance(rs, list):
                         rs = []
                     analysis = svc.analyze(job_id=job_id, job_title=job.get("title",""), job_location=job.get("location",""), jd_text=job.get("jd_text",""), required_skills=rs)
-                    baseline = json.loads(svc.to_json(analysis))
+                    baseline = _stamp_baseline(json.loads(svc.to_json(analysis)), _rv)
+                    # Phase 44 write-through: persist freshly computed baselines
+                    # (fill-if-absent only; never overwrites pipeline results)
+                    # so later pages never rescore the same job.
+                    try:
+                        get_db().update_job_match(job_id, json.dumps(baseline), fit_score=int(baseline.get("final_score", 0) or 0))
+                    except Exception:
+                        pass
                 except Exception:
-                    baseline = {"final_score": job.get("fit_score",0) or 0}
+                    baseline = _stale if _stale is not None else {"final_score": job.get("fit_score",0) or 0}
 
             # MatchResult
             try:
@@ -1845,7 +2418,7 @@ def api_jobs_prioritized():
                 job_input = JobAdapter().adapt_from_legacy(job_id=job_id, job_title=job.get("title",""), job_location=job.get("location",""))
 
             try:
-                baseline_obj = _MA.model_validate(baseline) if isinstance(baseline, dict) and "final_score" in baseline else None
+                baseline_obj = _MA.model_validate(_model_baseline(baseline)) if isinstance(baseline, dict) and "final_score" in baseline else None
             except Exception:
                 baseline_obj = None
             try:
@@ -1905,7 +2478,14 @@ def api_jobs_prioritized():
                 },
                 "priority": pri.model_dump(),
             })
-        return jsonify({"success": True, "jobs": out, "total": len(out)})
+        # Phase 44: slice the GLOBALLY ranked list (never rank a page slice).
+        total_pages = (filtered_total + page_size - 1) // page_size if filtered_total else 0
+        page_items = out[(page - 1) * page_size:page * page_size]
+        return jsonify({"success": True, "jobs": page_items, "total": len(page_items),
+                        "filtered_total": filtered_total, "page": page, "page_size": page_size,
+                        "total_pages": total_pages,
+                        "has_next": page * page_size < filtered_total,
+                        "has_previous": page > 1})
     except Exception as e:
         logger.error("Prioritized failed: %s", e, exc_info=True)
         return jsonify({"error": "Internal server error"}), 500
@@ -1941,19 +2521,30 @@ def api_job_priority(job_id):
                     baseline = d
             except Exception:
                 pass
+        # Phase 45: stale baselines (older resume version) recompute; this
+        # endpoint never persists. On recompute failure the previous baseline
+        # is restored (availability never worse than before).
+        _rv = _active_resume_version()
+        _stale = None
+        if not _baseline_is_fresh(baseline, _rv):
+            _stale = baseline if isinstance(baseline, dict) else None
+            baseline = None
         if baseline is None:
-            svc = _build_match_service()
-            rs = job.get("required_skills", [])
-            if isinstance(rs, str):
-                try:
-                    rs = json.loads(rs)
-                except Exception:
-                    rs = []
-            analysis = svc.analyze(job_id=job_id, job_title=job.get("title",""), job_location=job.get("location",""), jd_text=job.get("jd_text",""), required_skills=rs if isinstance(rs, list) else [])
-            baseline = json.loads(svc.to_json(analysis))
+            try:
+                svc = _build_match_service()
+                rs = job.get("required_skills", [])
+                if isinstance(rs, str):
+                    try:
+                        rs = json.loads(rs)
+                    except Exception:
+                        rs = []
+                analysis = svc.analyze(job_id=job_id, job_title=job.get("title",""), job_location=job.get("location",""), jd_text=job.get("jd_text",""), required_skills=rs if isinstance(rs, list) else [])
+                baseline = _stamp_baseline(json.loads(svc.to_json(analysis)), _rv)
+            except Exception:
+                baseline = _stale if _stale is not None else {"final_score": job.get("fit_score", 0) or 0}
 
         try:
-            baseline_obj = _MA.model_validate(baseline) if isinstance(baseline, dict) and "final_score" in baseline else None
+            baseline_obj = _MA.model_validate(_model_baseline(baseline)) if isinstance(baseline, dict) and "final_score" in baseline else None
         except Exception:
             baseline_obj = None
         mr = MatchEngine2().analyze(cand_input, job_input, baseline_analysis=baseline_obj)
@@ -2012,7 +2603,7 @@ def api_applications():
     try:
         from core.services.application_service import get_application_service
         svc = get_application_service()
-        apps = svc.list_applications(limit=50)
+        apps = svc.list_applications(limit=50, user_id=auth_service.current_user_id())
         return jsonify({"success": True, "applications": apps})
     except Exception as e:
         logger.error("List applications failed: %s", e, exc_info=True)
@@ -2032,7 +2623,7 @@ def api_applications_create():
     try:
         from core.services.application_service import get_application_service
         svc = get_application_service()
-        app_row = svc.create_application(job_id=int(job_id), application_method=data.get("application_method", "MANUAL"))
+        app_row = svc.create_application(job_id=int(job_id), application_method=data.get("application_method", "MANUAL"), user_id=auth_service.current_user_id())
         return jsonify({"success": True, "application": app_row}), 201
     except ValueError as e:
         msg = str(e)
@@ -2048,10 +2639,10 @@ def api_application_get(app_id):
     try:
         from core.services.application_service import get_application_service
         svc = get_application_service()
-        app_row = svc.get_application(app_id)
+        app_row = svc.get_application(app_id, user_id=auth_service.current_user_id())
         if not app_row:
             return jsonify({"error": "Application not found"}), 404
-        timeline = svc.get_timeline(app_id)
+        timeline = svc.get_timeline(app_id, user_id=auth_service.current_user_id())
         return jsonify({"success": True, "application": app_row, "timeline": timeline})
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
@@ -2069,7 +2660,7 @@ def api_application_patch(app_id):
     try:
         from core.services.application_service import get_application_service
         svc = get_application_service()
-        app_row = svc.patch_state(app_id, state)
+        app_row = svc.patch_state(app_id, state, user_id=auth_service.current_user_id())
         return jsonify({"success": True, "application": app_row})
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
@@ -2085,7 +2676,7 @@ def api_application_apply(app_id):
         from core.services.application_service import get_application_service
         svc = get_application_service()
         # Capture snapshots if available (match/priority) — optional
-        app_row = svc.apply_application(app_id, application_method=data.get("application_method", "MANUAL"))
+        app_row = svc.apply_application(app_id, application_method=data.get("application_method", "MANUAL"), user_id=auth_service.current_user_id())
         return jsonify({"success": True, "application": app_row})
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
@@ -2103,7 +2694,7 @@ def api_application_outcome(app_id):
     try:
         from core.services.application_service import get_application_service
         svc = get_application_service()
-        app_row = svc.set_outcome(app_id, outcome, reason=data.get("reason"))
+        app_row = svc.set_outcome(app_id, outcome, reason=data.get("reason"), user_id=auth_service.current_user_id())
         return jsonify({"success": True, "application": app_row})
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
@@ -2121,7 +2712,7 @@ def api_application_events(app_id):
     try:
         from core.services.application_service import get_application_service
         svc = get_application_service()
-        ev = svc.add_event(app_id, event_type, actor=data.get("actor", "user"), payload=json.dumps(data.get("payload", {})) if data.get("payload") else None)
+        ev = svc.add_event(app_id, event_type, actor=data.get("actor", "user"), payload=json.dumps(data.get("payload", {})) if data.get("payload") else None, user_id=auth_service.current_user_id())
         return jsonify({"success": True, "event": ev}), 201
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
@@ -2135,7 +2726,7 @@ def api_application_timeline(app_id):
     try:
         from core.services.application_service import get_application_service
         svc = get_application_service()
-        timeline = svc.get_timeline(app_id)
+        timeline = svc.get_timeline(app_id, user_id=auth_service.current_user_id())
         return jsonify({"success": True, "timeline": timeline})
     except Exception as e:
         logger.error("Get timeline failed: %s", e, exc_info=True)
@@ -2151,7 +2742,7 @@ def api_application_studio(job_id):
             from core.services.studio_service import _safe_conn
             conn = _safe_conn()
             try:
-                with conn.cursor(cursor_factory=extras.RealDictCursor) as cur:
+                with conn.cursor(cursor_factory=RealDictCursor) as cur:
                     cur.execute("SELECT * FROM studio_runs WHERE job_id=%s ORDER BY created_at DESC LIMIT 1", (job_id,))
                     row = cur.fetchone()
                     if row:
@@ -2166,7 +2757,7 @@ def api_application_studio(job_id):
     try:
         from core.services.studio_service import get_studio_service
         svc = get_studio_service()
-        ctx = svc.build(job_id)
+        ctx = svc.build(job_id, user_id=auth_service.current_user_id())
         # Persist (bounded snapshots)
         try:
             sid = svc.persist(ctx)
@@ -2248,7 +2839,7 @@ def api_application_interview_prep(app_id):
     try:
         from core.services.interview_prep_service import get_interview_prep_service
         svc = get_interview_prep_service()
-        kit = svc.generate_for_application(app_id)
+        kit = svc.generate_for_application(app_id, requesting_user_id=auth_service.current_user_id())
         return jsonify({"success": True, "prep": kit})
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
@@ -2461,12 +3052,30 @@ def api_analytics():
         # dashboard always reflects what's actually in the DB. Every value is a
         # plain int (never None) — see FIX 2.
         with conn.cursor() as cur:
-            cur.execute("SELECT count(*) FROM jobs")
-            total = cur.fetchone()[0] or 0
+            # Phase 26: canonical library count (is_duplicate_of IS NULL) vs visible slice distinction
+            try:
+                cur.execute("SELECT count(*) FROM jobs WHERE is_duplicate_of IS NULL")
+                total = cur.fetchone()[0] or 0
+            except Exception:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                cur.execute("SELECT count(*) FROM jobs")
+                total = cur.fetchone()[0] or 0
             cur.execute("SELECT count(*) FROM jobs WHERE COALESCE(fit_score, 0) >= 70")
             strong_matches = cur.fetchone()[0] or 0
-            cur.execute("SELECT count(*) FROM jobs WHERE status IN ('sent','draft','ready')")
-            drafted = cur.fetchone()[0] or 0
+            # Phase 26: Ready to Send is existing application backlog, not jobs table draft
+            try:
+                cur.execute("SELECT count(*) FROM applications WHERE current_state = 'READY_TO_APPLY'")
+                drafted = cur.fetchone()[0] or 0
+            except Exception:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                cur.execute("SELECT count(*) FROM jobs WHERE status IN ('sent','draft','ready')")
+                drafted = cur.fetchone()[0] or 0
             cur.execute("SELECT count(*) FROM jobs WHERE status = 'sent'")
             submitted = cur.fetchone()[0] or 0
             cur.execute("SELECT count(*) FROM recruiters")
@@ -2553,7 +3162,7 @@ def api_analytics_overview():
     try:
         from core.services.outcome_analytics_service import get_outcome_analytics_service
         svc = get_outcome_analytics_service()
-        return jsonify({"success": True, "funnel": svc.funnel(), "time": svc.time_metrics()})
+        return jsonify({"success": True, "funnel": svc.funnel(user_id=auth_service.current_user_id()), "time": svc.time_metrics(user_id=auth_service.current_user_id())})
     except Exception as e:
         logger.error("Analytics overview failed: %s", e, exc_info=True)
         return jsonify({"error": "Internal server error"}), 500
@@ -2562,7 +3171,7 @@ def api_analytics_overview():
 def api_analytics_funnel():
     try:
         from core.services.outcome_analytics_service import get_outcome_analytics_service
-        return jsonify({"success": True, "funnel": get_outcome_analytics_service().funnel()})
+        return jsonify({"success": True, "funnel": get_outcome_analytics_service().funnel(user_id=auth_service.current_user_id())})
     except Exception as e:
         logger.error("Funnel failed: %s", e, exc_info=True)
         return jsonify({"error": "Internal server error"}), 500
@@ -2571,7 +3180,7 @@ def api_analytics_funnel():
 def api_analytics_sources():
     try:
         from core.services.outcome_analytics_service import get_outcome_analytics_service
-        return jsonify({"success": True, "sources": get_outcome_analytics_service().source_performance()})
+        return jsonify({"success": True, "sources": get_outcome_analytics_service().source_performance(user_id=auth_service.current_user_id())})
     except Exception as e:
         logger.error("Sources failed: %s", e, exc_info=True)
         return jsonify({"error": "Internal server error"}), 500
@@ -2580,7 +3189,7 @@ def api_analytics_sources():
 def api_analytics_priority():
     try:
         from core.services.outcome_analytics_service import get_outcome_analytics_service
-        return jsonify({"success": True, "priority": get_outcome_analytics_service().priority_insights()})
+        return jsonify({"success": True, "priority": get_outcome_analytics_service().priority_insights(user_id=auth_service.current_user_id())})
     except Exception as e:
         logger.error("Priority analytics failed: %s", e, exc_info=True)
         return jsonify({"error": "Internal server error"}), 500
@@ -2589,7 +3198,7 @@ def api_analytics_priority():
 def api_analytics_insights():
     try:
         from core.services.outcome_analytics_service import get_outcome_analytics_service
-        return jsonify({"success": True, "insights": get_outcome_analytics_service().insights()})
+        return jsonify({"success": True, "insights": get_outcome_analytics_service().insights(user_id=auth_service.current_user_id())})
     except Exception as e:
         logger.error("Insights failed: %s", e, exc_info=True)
         return jsonify({"error": "Internal server error"}), 500
@@ -2761,7 +3370,7 @@ def api_candidate_intelligence():
     try:
         from core.services.candidate_intelligence_service import get_candidate_intelligence_service
         svc = get_candidate_intelligence_service()
-        canonical_profile = svc.build_candidate_intelligence()
+        canonical_profile = svc.build_candidate_intelligence(user_id=auth_service.current_user_id())
         return jsonify({"success": True, "intelligence": canonical_profile.dict()})
     except Exception as e:
         logger.error(f"[app] Candidate Intelligence error: {e}", exc_info=True)
@@ -3172,3 +3781,4 @@ if __name__ == "__main__":
         port=port,
         threaded=True,  # serve the SSE stream + UI polls + background run concurrently
     )
+

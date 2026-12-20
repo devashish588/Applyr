@@ -23,46 +23,84 @@ def _rate(n: int, d: int):
     return round(n/d, 4)
 
 class OutcomeAnalyticsService:
-    def funnel(self) -> Dict[str, Any]:
+    def funnel(self, user_id: Optional[int] = None) -> Dict[str, Any]:
         conn=_conn()
         try:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                cur.execute("SELECT count(*) FROM applications")
+                # Every query below scopes to this user's own applications —
+                # application_events/application_outcomes/interviews have no
+                # user_id of their own, so they're scoped via application_id
+                # IN (this user's applications) instead of a direct filter.
+                cur.execute("SELECT count(*) FROM applications WHERE user_id IS NOT DISTINCT FROM %s", (user_id,))
                 started = cur.fetchone()["count"] or 0
-                cur.execute("SELECT count(*) FROM applications WHERE current_state IN ('APPLIED','SCREENING','INTERVIEW','FINAL','OFFER','CLOSED') AND submitted_at IS NOT NULL")
+                cur.execute(
+                    "SELECT count(*) FROM applications WHERE user_id IS NOT DISTINCT FROM %s AND current_state IN ('APPLIED','SCREENING','INTERVIEW','FINAL','OFFER','CLOSED') AND submitted_at IS NOT NULL",
+                    (user_id,),
+                )
                 submitted = cur.fetchone()["count"] or 0
-                cur.execute("SELECT count(*) FROM applications WHERE current_state IN ('SCREENING','INTERVIEW','FINAL','OFFER','CLOSED')")
+                cur.execute(
+                    "SELECT count(*) FROM applications WHERE user_id IS NOT DISTINCT FROM %s AND current_state IN ('SCREENING','INTERVIEW','FINAL','OFFER','CLOSED')",
+                    (user_id,),
+                )
                 screening = cur.fetchone()["count"] or 0
-                # interview_count from interviews table + state
-                cur.execute("SELECT count(*) FROM applications WHERE current_state IN ('INTERVIEW','FINAL','OFFER','CLOSED') AND id IN (SELECT application_id FROM application_events WHERE event_type IN ('interview_scheduled','interview_completed','screening'))")
-                # Simpler: count distinct applications that have interview event
-                cur.execute("SELECT count(DISTINCT application_id) FROM application_events WHERE event_type IN ('interview_scheduled','interview_completed','interview')")
+                # Simpler: count distinct applications (this user's own) that have an interview event
+                cur.execute(
+                    "SELECT count(DISTINCT ae.application_id) FROM application_events ae "
+                    "JOIN applications a ON a.id = ae.application_id "
+                    "WHERE a.user_id IS NOT DISTINCT FROM %s AND ae.event_type IN ('interview_scheduled','interview_completed','interview')",
+                    (user_id,),
+                )
                 interview_ev = cur.fetchone()["count"] or 0
-                cur.execute("SELECT count(*) FROM applications WHERE current_state IN ('INTERVIEW','FINAL','OFFER','CLOSED')")
                 # Use interviews table as source for interview count
-                cur.execute("SELECT count(DISTINCT application_id) FROM interviews")
+                cur.execute(
+                    "SELECT count(DISTINCT i.application_id) FROM interviews i "
+                    "JOIN applications a ON a.id = i.application_id "
+                    "WHERE a.user_id IS NOT DISTINCT FROM %s",
+                    (user_id,),
+                )
                 interview = cur.fetchone()["count"] or 0
-                # Fallback to state if interviews empty
+                # Fallback to interview-event proxy if interviews table is empty for this user
                 if interview==0:
-                    cur.execute("SELECT count(*) FROM applications WHERE current_state IN ('INTERVIEW','FINAL','OFFER','CLOSED')")
-                    # This overcounts, but we use interview_ev as proxy
                     interview = interview_ev
                 # final_count: applications that reached FINAL
-                # Authoritative: current_state IN ('FINAL','OFFER') implies FINAL was reached
-                # CLOSED may have reached FINAL too — check events for evidence
-                cur.execute("SELECT count(*) FROM applications WHERE current_state IN ('FINAL','OFFER')")
+                cur.execute(
+                    "SELECT count(*) FROM applications WHERE user_id IS NOT DISTINCT FROM %s AND current_state IN ('FINAL','OFFER')",
+                    (user_id,),
+                )
                 final_from_state = cur.fetchone()["count"] or 0
-                cur.execute("SELECT count(DISTINCT application_id) FROM application_events WHERE event_type IN ('final_stage_reached','final') AND application_id NOT IN (SELECT id FROM applications WHERE current_state IN ('FINAL','OFFER'))")
+                cur.execute(
+                    "SELECT count(DISTINCT ae.application_id) FROM application_events ae "
+                    "JOIN applications a ON a.id = ae.application_id "
+                    "WHERE a.user_id IS NOT DISTINCT FROM %s AND ae.event_type IN ('final_stage_reached','final') "
+                    "AND a.current_state NOT IN ('FINAL','OFFER')",
+                    (user_id,),
+                )
                 final_from_events = cur.fetchone()["count"] or 0
                 final = final_from_state + final_from_events
-                cur.execute("SELECT count(*) FROM applications WHERE current_state='OFFER'")
+                cur.execute(
+                    "SELECT count(*) FROM applications WHERE user_id IS NOT DISTINCT FROM %s AND current_state='OFFER'",
+                    (user_id,),
+                )
                 offer = cur.fetchone()["count"] or 0
                 if offer==0:
-                    cur.execute("SELECT count(DISTINCT application_id) FROM application_events WHERE event_type='offer_received'")
+                    cur.execute(
+                        "SELECT count(DISTINCT ae.application_id) FROM application_events ae "
+                        "JOIN applications a ON a.id = ae.application_id "
+                        "WHERE a.user_id IS NOT DISTINCT FROM %s AND ae.event_type='offer_received'",
+                        (user_id,),
+                    )
                     offer = cur.fetchone()["count"] or 0
-                cur.execute("SELECT count(*) FROM application_outcomes WHERE outcome='ACCEPTED'")
+                cur.execute(
+                    "SELECT count(*) FROM application_outcomes o JOIN applications a ON a.id = o.application_id "
+                    "WHERE a.user_id IS NOT DISTINCT FROM %s AND o.outcome='ACCEPTED'",
+                    (user_id,),
+                )
                 accepted = cur.fetchone()["count"] or 0
-                cur.execute("SELECT count(*) FROM application_outcomes WHERE outcome='REJECTED'")
+                cur.execute(
+                    "SELECT count(*) FROM application_outcomes o JOIN applications a ON a.id = o.application_id "
+                    "WHERE a.user_id IS NOT DISTINCT FROM %s AND o.outcome='REJECTED'",
+                    (user_id,),
+                )
                 rejected = cur.fetchone()["count"] or 0
         finally:
             conn.close()
@@ -83,12 +121,18 @@ class OutcomeAnalyticsService:
             "application_to_offer_rate": _rate(offer, submitted),
         }
 
-    def time_metrics(self) -> Dict[str, Any]:
+    def time_metrics(self, user_id: Optional[int] = None) -> Dict[str, Any]:
         conn=_conn()
         try:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                # Fetch events ordered
-                cur.execute("SELECT application_id, event_type, timestamp FROM application_events ORDER BY application_id, timestamp")
+                # Fetch events ordered, scoped to this user's own applications
+                cur.execute(
+                    "SELECT ae.application_id, ae.event_type, ae.timestamp FROM application_events ae "
+                    "JOIN applications a ON a.id = ae.application_id "
+                    "WHERE a.user_id IS NOT DISTINCT FROM %s "
+                    "ORDER BY ae.application_id, ae.timestamp",
+                    (user_id,),
+                )
                 rows = cur.fetchall()
         finally:
             conn.close()
@@ -120,7 +164,7 @@ class OutcomeAnalyticsService:
             "time_from_offer_to_outcome": None,
         }
 
-    def source_performance(self) -> List[Dict[str,Any]]:
+    def source_performance(self, user_id: Optional[int] = None) -> List[Dict[str,Any]]:
         conn=_conn()
         try:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
@@ -133,15 +177,20 @@ class OutcomeAnalyticsService:
                     FROM applications a
                     JOIN jobs j ON j.id=a.job_id
                     LEFT JOIN application_outcomes o ON o.application_id=a.id
+                    WHERE a.user_id IS NOT DISTINCT FROM %s
                     GROUP BY j.source
-                """)
+                """, (user_id,))
                 rows=[dict(r) for r in cur.fetchall()]
         except:
             # Fallback without FILTER
             rows=[]
             try:
                 with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                    cur.execute("SELECT j.source, count(*) as apps FROM applications a JOIN jobs j ON j.id=a.job_id GROUP BY j.source")
+                    cur.execute(
+                        "SELECT j.source, count(*) as apps FROM applications a JOIN jobs j ON j.id=a.job_id "
+                        "WHERE a.user_id IS NOT DISTINCT FROM %s GROUP BY j.source",
+                        (user_id,),
+                    )
                     rows=[dict(r) for r in cur.fetchall()]
                     for r in rows:
                         r["interviews"]=0; r["offers"]=0; r["accepted"]=0; r["rejected"]=0
@@ -167,7 +216,7 @@ class OutcomeAnalyticsService:
             })
         return out
 
-    def priority_insights(self) -> Dict[str,Any]:
+    def priority_insights(self, user_id: Optional[int] = None) -> Dict[str,Any]:
         # Need priority for each application -> job -> priority tier
         # We compute via ApplicationPriorityService for each app's job
         from core.services.application_priority_service import get_priority_service
@@ -179,12 +228,16 @@ class OutcomeAnalyticsService:
         conn=_conn()
         try:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                cur.execute("SELECT a.id as app_id, a.job_id, j.title, j.location, j.jd_text, j.source, j.url, j.scraped_at, j.match_details_json FROM applications a JOIN jobs j ON j.id=a.job_id")
+                cur.execute(
+                    "SELECT a.id as app_id, a.job_id, j.title, j.location, j.jd_text, j.source, j.url, j.scraped_at, j.match_details_json "
+                    "FROM applications a JOIN jobs j ON j.id=a.job_id WHERE a.user_id IS NOT DISTINCT FROM %s",
+                    (user_id,),
+                )
                 rows=[dict(r) for r in cur.fetchall()]
         finally:
             conn.close()
         pri_svc=get_priority_service()
-        cand_input=CandidateAdapter().adapt_safe()
+        cand_input=CandidateAdapter().adapt_safe(user_id=user_id)
         j_svc=get_job_intelligence_service()
         engine=MatchEngine2()
         from db.db_client import get_db
@@ -243,14 +296,14 @@ class OutcomeAnalyticsService:
             conn.close()
         return {"insights": insights, "status": "OBSERVED" if sum(len(v) for v in buckets.values())>=MIN_SAMPLE else "INSUFFICIENT_DATA"}
 
-    def insights(self) -> Dict[str,Any]:
-        funnel=self.funnel()
+    def insights(self, user_id: Optional[int] = None) -> Dict[str,Any]:
+        funnel=self.funnel(user_id=user_id)
         total=funnel["applications_submitted"] or funnel["applications_started"] or 0
         if total < MIN_SAMPLE:
             return {"status":"INSUFFICIENT_DATA","sample_size":total,"insights":[]}
         # Build simple insights from source and priority
-        src=self.source_performance()
-        pri=self.priority_insights()
+        src=self.source_performance(user_id=user_id)
+        pri=self.priority_insights(user_id=user_id)
         insights=[]
         for s in src:
             if s["status"]=="OBSERVED":

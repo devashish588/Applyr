@@ -1,9 +1,11 @@
-import { useState } from "react"
-import { Link } from "react-router-dom"
-import { Compass, Star, MapPin, ExternalLink } from "lucide-react"
+import { useEffect, useState } from "react"
+import { Link, useSearchParams } from "react-router-dom"
+import { Compass, MapPin, ExternalLink } from "lucide-react"
 import { motion, AnimatePresence } from "framer-motion"
 import { Topbar } from "@/components/layout/topbar"
-import { useJobs, useJobDetail } from "@/hooks/use-jobs"
+import { useJobDetail, useHideJob, useDiscoverJobs, DISCOVER_PAGE_SIZE } from "@/hooks/use-jobs"
+import { Pagination } from "@/components/ui/pagination"
+import { useDashboard } from "@/hooks/use-dashboard"
 import { runPipeline, pasteJD } from "@/api/pipeline"
 import { cn, sanitizeCompany, scoreColor, scoreBgColor, scoreLabel, statusLabel, statusColor, truncate } from "@/lib/utils"
 import { useQuery } from "@tanstack/react-query"
@@ -20,16 +22,89 @@ function derivePriority(score: number | null | undefined): string {
   return "COLD"
 }
 
+const EXPERIENCE_OPTIONS = [
+  { value: "all", label: "All experience levels" },
+  { value: "fresher", label: "Fresher / Entry (0-1 years)" },
+  { value: "intermediate", label: "Intermediate (2-4 years)" },
+  { value: "senior", label: "Senior (5+ years)" },
+  { value: "unspecified", label: "Not specified" },
+] as const
+
 export default function DiscoverJobsPage() {
-  const { data: jobs, isLoading } = useJobs()
-  const [filter, setFilter] = useState<"best" | "all">("best")
+  const [searchParams, setSearchParams] = useSearchParams()
+  const qParam = searchParams.get("q") || ""
+  const expParam = searchParams.get("experience") || "all"
+  const pageParam = Math.max(1, parseInt(searchParams.get("page") || "1", 10) || 1)
+  const { data: result, isLoading } = useDiscoverJobs({ q: qParam, experience: expParam, page: pageParam })
+  const jobs = result?.jobs
+  const filteredTotal = result?.filtered_total ?? 0
+  const totalPages = result?.total_pages ?? 0
+  const pageSize = result?.page_size || DISCOVER_PAGE_SIZE
+  const { analytics } = useDashboard()
+  const totalLibrary = (analytics as any)?.total_jobs || jobs?.length || 0
   const [selectedJobId, setSelectedJobId] = useState<number | null>(null)
   const { data: jobDetail } = useJobDetail(selectedJobId)
+  // Local input state; debounced into the URL (single backend request per pause).
+  const [qInput, setQInput] = useState(qParam)
+  useEffect(() => { setQInput(qParam) }, [qParam])
+  useEffect(() => {
+    if (qInput === qParam) return
+    const t = setTimeout(() => {
+      setSearchParams((prev) => {
+        const next = new URLSearchParams(prev)
+        if (qInput.trim()) next.set("q", qInput.trim())
+        else next.delete("q")
+        next.delete("page")
+        return next
+      })
+    }, 400)
+    return () => clearTimeout(t)
+  }, [qInput, qParam, setSearchParams])
+  const setPage = (p: number) => {
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev)
+      if (!p || p <= 1) next.delete("page")
+      else next.set("page", String(p))
+      return next
+    })
+  }
+  const setExperience = (value: string) => {
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev)
+      if (!value || value === "all") next.delete("experience")
+      else next.set("experience", value)
+      next.delete("page")
+      return next
+    })
+  }
+  const resetSearch = () => {
+    setQInput("")
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev)
+      next.delete("q")
+      next.delete("experience")
+      next.delete("page")
+      return next
+    })
+  }
+  const hasActiveSearch = Boolean(qParam) || (expParam && expParam !== "all")
+  // Clamp stale page numbers (filter change shrank the universe, or the last
+  // job on this page was hidden) to the last valid page — never strand the
+  // user on an empty page.
+  const effPages = totalPages > 0 ? totalPages : 1
+  useEffect(() => {
+    if (!isLoading && pageParam > effPages) setPage(effPages)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isLoading, pageParam, effPages])
 
-  const filteredByQuality = (jobs || []).filter((j: any) => j.source !== "test" && !j.is_duplicate && !j.is_duplicate_of)
-  const sorted = [...filteredByQuality].sort((a, b) => (b.fit_score || 0) - (a.fit_score || 0))
-  const filtered = filter === "best" ? sorted.filter((j) => (j.fit_score || 0) >= 70) : sorted
-  const displayJobs = filtered.slice(0, 30)
+  // Phase 47: Discover is a chronological library surface. The server page
+  // renders as-is — no client-side fit_score sorting, no "best" threshold,
+  // no frontend universe filtering — so displayed rows always equal the
+  // server-reported filtered_total. Scores remain visible as card metadata.
+  const displayJobs = jobs || []
+  const matchingCount = filteredTotal
+  const rangeStart = filteredTotal === 0 ? 0 : (pageParam - 1) * pageSize + 1
+  const rangeEnd = Math.min(filteredTotal, pageParam * pageSize)
 
   return (
     <>
@@ -39,29 +114,37 @@ export default function DiscoverJobsPage() {
         <div className="flex-1 overflow-y-auto p-6">
           <div className="mb-4 flex items-center justify-between">
             <div>
-              <h2 className="text-[15px] font-medium tracking-tight">Opportunity Feed</h2>
-              <p className="text-[12px] text-text-muted">Best matches based on your profile</p>
+              <h2 className="text-[15px] font-medium tracking-tight">Discover Jobs</h2>
+              <p className="text-[12px] text-text-muted">Browse jobs discovered for your profile</p>
+              <p className="text-[11px] text-text-faint">
+                {hasActiveSearch
+                  ? `Showing ${rangeStart}–${rangeEnd} of ${matchingCount} matching filters · ${totalLibrary} in library`
+                  : `Showing ${rangeStart}–${rangeEnd} of ${matchingCount} in library`}
+              </p>
             </div>
             <div className="flex items-center gap-2">
-              <span className="text-[11px] text-text-faint">{filtered.length} opportunities</span>
-              <button
-                onClick={() => setFilter("best")}
-                className={cn(
-                  "flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[12px] font-medium transition-colors",
-                  filter === "best" ? "border border-border bg-white/[0.03] text-text-primary" : "text-text-muted hover:bg-white/[0.02]"
-                )}
+              <input
+                value={qInput}
+                onChange={(e) => setQInput(e.target.value)}
+                placeholder="Search jobs, companies, skills…"
+                aria-label="Search jobs, companies, skills"
+                className="h-8 w-52 rounded-lg border border-border bg-white/[0.02] px-3 text-xs text-text-primary outline-none focus:border-accent/60 placeholder:text-text-faint"
+              />
+              <select
+                value={expParam}
+                onChange={(e) => setExperience(e.target.value)}
+                aria-label="Filter by experience level"
+                title="Filter by experience level (Not specified = posting states no explicit years)"
+                className="h-8 rounded-lg border border-border bg-white/[0.02] px-2 text-xs text-text-secondary outline-none focus:border-accent/60"
               >
-                <Star className="h-3 w-3" /> Best Matches
-              </button>
-              <button
-                onClick={() => setFilter("all")}
-                className={cn(
-                  "rounded-lg px-2.5 py-1.5 text-[12px] font-medium transition-colors",
-                  filter === "all" ? "border border-border bg-white/[0.03] text-text-primary" : "text-text-muted hover:bg-white/[0.02]"
-                )}
-              >
-                All
-              </button>
+                {EXPERIENCE_OPTIONS.map((o) => (
+                  <option key={o.value} value={o.value}>{o.label}</option>
+                ))}
+              </select>
+              {hasActiveSearch && (
+                <button onClick={resetSearch} className="rounded-lg border border-border px-2.5 py-1.5 text-[11px] text-text-faint transition-colors hover:text-text-secondary">Reset</button>
+              )}
+              <span className="text-[11px] text-text-faint">{matchingCount} opportunities</span>
             </div>
           </div>
 
@@ -88,6 +171,9 @@ export default function DiscoverJobsPage() {
                   />
                 ))}
               </AnimatePresence>
+              {matchingCount > 0 && (
+                <Pagination page={pageParam} pageSize={pageSize} total={matchingCount} onPageChange={setPage} />
+              )}
             </div>
           )}
         </div>
@@ -111,9 +197,30 @@ export default function DiscoverJobsPage() {
   )
 }
 
+function getApplicationBadge(app: any): { label: string; cls: string } {
+  if (!app || !app.state) return { label: "Not Applied", cls: "bg-white/[0.04] text-text-faint border border-border" }
+  const s = String(app.state)
+  const map: Record<string, { label: string; cls: string }> = {
+    PREPARING: { label: "Preparing", cls: "bg-amber/[0.08] text-amber border border-amber/20" },
+    READY_TO_APPLY: { label: "Ready to Apply", cls: "bg-accent/[0.08] text-accent-sub border border-accent/20" },
+    APPLIED: { label: "✓ Applied", cls: "bg-green/[0.08] text-green border border-green/20" },
+    SCREENING: { label: "Screening", cls: "bg-blue/[0.08] text-blue border border-blue/20" },
+    INTERVIEW: { label: "Interview", cls: "bg-purple/[0.08] text-purple border border-purple/20" },
+    FINAL: { label: "Final", cls: "bg-purple/[0.08] text-purple border border-purple/20" },
+    OFFER: { label: "Offer", cls: "bg-green/[0.12] text-green border border-green/30" },
+    CLOSED: { label: "Closed", cls: "bg-white/[0.04] text-text-faint border border-border" },
+    DISCOVERED: { label: "Discovered", cls: "bg-white/[0.04] text-text-faint border border-border" },
+  }
+  if (map[s]) return map[s]
+  // fallback for CLOSED with outcome
+  if (s === "CLOSED") return { label: "Closed", cls: "bg-white/[0.04] text-text-faint border border-border" }
+  return { label: s, cls: "bg-white/[0.04] text-text-muted border border-border" }
+}
+
 function JobCard({ job, index, isSelected, onSelect }: { job: Job; index: number; isSelected: boolean; onSelect: () => void }) {
   const score = job.fit_score || 0
   const isBest = score >= 70
+  const hideMut = useHideJob()
   let matchDetails: MatchDetails | null = null
   try { if (job.match_details_json) matchDetails = JSON.parse(job.match_details_json) } catch { /* ignore */ }
   const matchedSkills = matchDetails?.matched_skills || matchDetails?.skills_to_highlight || []
@@ -139,8 +246,11 @@ function JobCard({ job, index, isSelected, onSelect }: { job: Job; index: number
 
       {/* Body */}
       <div className="min-w-0 flex-1">
-        <div className="text-[11px] font-medium uppercase tracking-wider text-text-muted">
-          {sanitizeCompany(job.company)}
+        <div className="flex items-center gap-2">
+          <span className="text-[11px] font-medium uppercase tracking-wider text-text-muted">
+            {sanitizeCompany(job.company)}
+          </span>
+          {(() => { const b = getApplicationBadge((job as any).application_status); return <span className={`rounded-md px-1.5 py-0.5 text-[9px] font-medium ${b.cls}`}>{b.label}{ (job as any).application_status?.applied_at ? ` · ${new Date((job as any).application_status.applied_at).toLocaleDateString()}` : ""}</span> })()}
         </div>
         <div className="mt-0.5 text-[14px] font-medium text-text-primary">{job.title || "Role"}</div>
         <div className="mt-1.5 flex items-center gap-2 text-[11px] text-text-faint">
@@ -163,6 +273,7 @@ function JobCard({ job, index, isSelected, onSelect }: { job: Job; index: number
         <div className="mt-2 flex gap-1.5">
           <Link to={`/jobs/${job.id}`} onClick={e=>e.stopPropagation()} className="rounded-lg border border-border px-2.5 py-1 text-[10px] text-text-secondary transition-colors hover:bg-white/[0.03]">View details →</Link>
           <Link to={`/studio/${job.id}`} onClick={e=>e.stopPropagation()} className="rounded-lg bg-accent/90 px-2.5 py-1 text-[10px] font-medium text-white transition hover:bg-accent">Prepare</Link>
+          <button onClick={e=>{e.stopPropagation(); if (!hideMut.isPending) hideMut.mutate({ jobId: job.id, hide: true })}} disabled={hideMut.isPending} title="Hide job from active discovery (reversible)" className="rounded-lg border border-border px-2.5 py-1 text-[10px] text-text-faint transition-colors hover:bg-white/[0.03] hover:text-text-secondary disabled:opacity-40">{hideMut.isPending ? "Hiding…" : "Hide job"}</button>
         </div>
         {isBest && matchedSkills.length > 0 && (
           <div className="mt-2 flex flex-wrap gap-1">
@@ -185,6 +296,7 @@ function JobCard({ job, index, isSelected, onSelect }: { job: Job; index: number
 function JobDetailPanel({ job, match, onClose }: { job: Job; match: MatchDetails | null; onClose: () => void }) {
   const [generating, setGenerating] = useState(false)
   const [running, setRunning] = useState(false)
+  const hideMut = useHideJob()
   const [tab, setTab] = useState<'resume'|'cover'>('resume')
   const apiBase = (import.meta.env.VITE_API_URL || "").replace(/\/$/, "")
   const assetHref = (p?: string) => {
@@ -252,6 +364,7 @@ function JobDetailPanel({ job, match, onClose }: { job: Job; match: MatchDetails
             )}
           </div>
           <JobAttribution jobId={job.id} />
+          <button onClick={() => { if (!hideMut.isPending) hideMut.mutate({ jobId: job.id, hide: true }) }} disabled={hideMut.isPending} title="Hide job from active discovery (reversible)" className="mt-2 rounded-lg border border-border px-2.5 py-1 text-[11px] text-text-faint transition-colors hover:text-text-secondary disabled:opacity-40">{hideMut.isPending ? "Hiding…" : "Hide job"}</button>
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">

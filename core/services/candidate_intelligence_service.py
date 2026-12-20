@@ -115,13 +115,18 @@ class CandidateIntelligenceService:
         self,
         profile_data: Optional[Dict[str, Any]] = None,
         resume_data: Optional[Dict[str, Any]] = None,
+        user_id: Optional[int] = None,
     ) -> CanonicalCandidateProfile:
         """
         Build CanonicalCandidateProfile by merging profile.json & parsed resume data.
         Applies deterministic precedence: User Profile > Resume Evidence > Inferred.
+
+        user_id=None preserves legacy single-user behavior (active resume with
+        NULL user_id, legacy resume_data fallback). Pass the logged-in user's
+        id to scope to their own resume only.
         """
         profile = self._load_default_profile() if profile_data is None else profile_data
-        resume = self._load_default_resume_data() if resume_data is None else resume_data
+        resume = self._load_default_resume_data(user_id=user_id) if resume_data is None else resume_data
 
         pj = resume.get("parsed_json", {}) if resume else {}
         if isinstance(pj, str):
@@ -486,11 +491,11 @@ class CandidateIntelligenceService:
                 logger.warning(f"[candidate_service] Failed to read {profile_path}: {e}")
         return {}
 
-    def _load_default_resume_data(self) -> Dict[str, Any]:
+    def _load_default_resume_data(self, user_id: Optional[int] = None) -> Dict[str, Any]:
         """Load parsed resume from active master resume (TEST-aware), fallback to legacy."""
         try:
             from core.services.master_resume_service import get_master_resume_service
-            active = get_master_resume_service().get_active()
+            active = get_master_resume_service().get_active(user_id=user_id)
             if active and active.get("status") == "READY":
                 # Normalize to resume_data shape for existing pipeline (UNKNOWN preserved when absent)
                 return {
@@ -508,6 +513,10 @@ class CandidateIntelligenceService:
                 return {}
         except Exception as e:
             logger.warning(f"[candidate_service] Master resume lookup failed, falling back: {type(e).__name__}")
+        if user_id is not None:
+            # The resume_data table below is a single GLOBAL legacy row — it
+            # is never a valid fallback for a specific authenticated user.
+            return {}
         try:
             from db.db_client import get_db
             db = get_db()

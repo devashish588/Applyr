@@ -28,9 +28,18 @@ FAIL = {
     "RATE_LIMITED", "UNSUPPORTED", "NETWORK", "PROVIDER_ERROR", "FILTERED", "UNKNOWN",
 }
 
+# Hosts that serve a documented, public, keyless JSON API but return 401 on
+# arbitrary undefined paths (including /robots.txt itself) — e.g. Ashby's
+# posting-api gateway. Python's RobotFileParser treats a 401/403 on robots.txt
+# as "disallow everything", which would wrongly block the real, intentionally
+# public data endpoint (verified by direct request: 200 JSON, no auth needed).
+KNOWN_PUBLIC_API_HOSTS = {"api.ashbyhq.com"}
+
 def _robots_allowed(url: str) -> bool:
+    p = urlparse(url)
+    if p.netloc.lower() in KNOWN_PUBLIC_API_HOSTS:
+        return True
     try:
-        p = urlparse(url)
         robots_url = f"{p.scheme}://{p.netloc}/robots.txt"
         rp = RobotFileParser()
         rp.set_url(robots_url)
@@ -181,6 +190,18 @@ def rss_adapter(source) -> Tuple[list[dict], str, str | None, int]:
     except Exception as e:
         return [], "PARSER_ERROR", str(e)[:500], 0
 
+def _is_remoteok_notice(j: dict) -> bool:
+    """True when a RemoteOK feed element is the legal/attribution notice, not a job.
+
+    Evidence: RemoteOK's documented live shape is a JSON array whose element [0]
+    is `{"legal": ..., "last_updated": ...}` (confirmed via the publisher's API
+    note plus independent client implementations mirroring the keys exactly).
+    Detection mirrors that contract: "legal" present AND no job "id".
+    Scoped to remoteok.com at the call site; generic behavior for all other
+    hosts is unchanged.
+    """
+    return isinstance(j, dict) and "legal" in j and "id" not in j
+
 def json_adapter(source) -> Tuple[list[dict], str, str | None, int]:
     url = source.url
     status, text, cat = _http_get(url)
@@ -204,13 +225,25 @@ def json_adapter(source) -> Tuple[list[dict], str, str | None, int]:
         if not candidates:
             return [], "NO_RESULTS", "No job array in JSON", 0
         jobs = []
+        # Phase 18C: skip RemoteOK's legal-notice element so it never becomes an
+        # "Unknown Role" default job. Scoped to remoteok.com only.
+        skip_notices = (getattr(source, "host", "") or "").lower() == "remoteok.com"
         for j in candidates[:25]:
             if not isinstance(j, dict):
+                continue
+            if skip_notices and _is_remoteok_notice(j):
                 continue
             title = j.get("title") or j.get("name") or j.get("position") or "Unknown Role"
             company = j.get("company") or j.get("company_name") or j.get("organization") or source.name
             link = j.get("url") or j.get("absolute_url") or j.get("link") or j.get("apply_url") or url
-            loc = j.get("location") or j.get("city") or "Remote"
+            # Phase 18: resolve root-relative links (some public JSON feeds emit paths)
+            # against the feed endpoint so downstream canonical identity sees absolute URLs.
+            try:
+                if isinstance(link, str) and link.startswith("/") and not link.startswith("//"):
+                    link = urljoin(url, link)
+            except Exception:
+                pass
+            loc = j.get("location") or j.get("city") or j.get("candidate_required_location") or "Remote"
             desc = j.get("description") or j.get("content") or j.get("snippet") or j.get("jd_text") or ""
             if isinstance(desc, str):
                 desc = re.sub(r"<[^>]+>", " ", desc)[:1200]
@@ -233,17 +266,24 @@ def ats_adapter(source) -> Tuple[list[dict], str, str | None, int]:
     try:
         if "greenhouse.io" in low:
             # extract company slug
-            m = re.search(r"greenhouse\.io/(?:embed/job_board\?for=|boards/|v1/board/)([^/?&#]+)", low)
+            m = re.search(r"greenhouse\.io/(?:embed/job_board\?for=|v1/boards?/)([^/?&#]+)", low)
             company = m.group(1) if m else None
-            # try company from source name or host subdomain
             if not company:
-                # board.company.greenhouse.io -> company
-                hm = re.match(r"([^.]+)\.greenhouse\.io", urlparse(url).netloc.lower())
-                if hm:
-                    company = hm.group(1)
+                netloc = urlparse(url).netloc.lower()
+                if netloc in ("boards.greenhouse.io", "job-boards.greenhouse.io"):
+                    # https://(job-)boards.greenhouse.io/{company} — company is the path, not the host
+                    path_parts = [p for p in urlparse(url).path.split("/") if p]
+                    company = path_parts[0] if path_parts else None
+                else:
+                    # company.greenhouse.io -> company (rarer vanity-subdomain shape)
+                    hm = re.match(r"([^.]+)\.greenhouse\.io", netloc)
+                    if hm:
+                        company = hm.group(1)
             if not company:
                 return [], "UNSUPPORTED", "Could not extract Greenhouse company slug from URL", 0
-            api = f"https://boards-api.greenhouse.io/v1/board/{company}/jobs"
+            # Greenhouse migrated this endpoint from /v1/board/ (singular) to
+            # /v1/boards/ (plural) — the old path now 404s for every company.
+            api = f"https://boards-api.greenhouse.io/v1/boards/{company}/jobs"
             status, text, cat = _http_get(api)
             if cat:
                 return [], cat, f"Greenhouse API {status} {cat}" if status else cat, 0
@@ -288,10 +328,147 @@ def ats_adapter(source) -> Tuple[list[dict], str, str | None, int]:
             if not jobs:
                 return [], "NO_RESULTS", "Lever returned 0 jobs", 0
             return jobs, "SUCCESS", None, len((lst or [])[:25])
+        if "ashbyhq.com" in low:
+            # jobs.ashbyhq.com/company or jobs.ashbyhq.com/company/<job-id> -> path's first segment is the board name
+            path_parts = [p for p in urlparse(url).path.split("/") if p]
+            company = path_parts[0] if path_parts else None
+            if not company:
+                return [], "UNSUPPORTED", "Could not extract Ashby board name from URL", 0
+            api = f"https://api.ashbyhq.com/posting-api/job-board/{company}?includeCompensation=false"
+            status, text, cat = _http_get(api)
+            if cat:
+                return [], cat, f"Ashby API {status} {cat}" if status else cat, 0
+            data = json.loads(text)
+            jobs_raw = data.get("jobs", []) if isinstance(data, dict) else []
+            jobs = []
+            for j in jobs_raw[:25]:
+                title = j.get("title") or "Unknown Role"
+                loc = j.get("location") or (j.get("address") or {}).get("postalAddress", {}).get("addressLocality") or "Remote"
+                link = j.get("jobUrl") or j.get("applyUrl") or url
+                desc = j.get("descriptionHtml") or j.get("descriptionPlain") or ""
+                desc = re.sub(r"<[^>]+>", " ", desc)[:1200]
+                jobs.append(_to_job(title, source.name, link, source.host, snippet=desc, location=str(loc), jd_text=desc))
+            if not jobs:
+                return [], "NO_RESULTS", "Ashby returned 0 jobs", 0
+            return jobs, "SUCCESS", None, len(jobs_raw[:25])
         # generic ATS fallback: treat as JSON
         return json_adapter(source)
     except Exception as e:
         return [], "PARSER_ERROR", str(e)[:500], 0
+
+def scrapling_http_adapter(source, profile: dict | None = None, resume_data: dict | None = None) -> Tuple[list[dict], str, str | None, int]:
+    """Production Scrapling HTTP acquisition (builtin.com + ycombinator.com).
+
+    Reuses hardened fetch+extract implementations from scrapling_poc / yc_scrapling_poc
+    (single implementation per host — no duplicate extractor). Plain HTTP Fetcher only:
+    no browsers/stealth/proxies; robots/UA/timeout shared. For ycombinator.com the
+    bounded slice mechanism (Phase 27) aggregates baseline + up to 8 sidebar links
+    exposed by the baseline page. Returns standard 4-tuple; provider_raw is
+    extracted candidate count on SUCCESS.
+    """
+    _ = profile
+    _ = resume_data
+    host = (getattr(source, "host", "") or "").lower()
+    url = getattr(source, "url", "") or ""
+    if host not in ("builtin.com", "ycombinator.com", "www.ycombinator.com"):
+        return [], "UNSUPPORTED", "ScraplingHTTPAdapter supports builtin.com and ycombinator.com only", 0
+    if host == "www.ycombinator.com":
+        host = "ycombinator.com"
+    if not url:
+        return [], "UNSUPPORTED", "missing source URL", 0
+    # --- ycombinator.com bounded slicing (Phase 27) ---
+    if host == "ycombinator.com":
+        try:
+            from core.services import yc_scrapling_poc as _ypoc
+        except Exception as e:
+            return [], "UNSUPPORTED", f"yc scrapling POC unavailable: {e}"[:500], 0
+        try:
+            fetched = _ypoc.fetch_page(url)
+        except Exception as e:
+            return [], "UNKNOWN", f"yc fetch failed: {e}"[:500], 0
+        if not fetched.get("ok"):
+            return [], fetched.get("category") or "UNKNOWN", (fetched.get("error") or "")[:500], 0
+        try:
+            jobs, _info = _ypoc.parse_yc_page(fetched.get("html") or "", url, host)
+        except Exception as e:
+            return [], "PARSER_ERROR", f"yc parse failed: {e}"[:500], 0
+        if not jobs:
+            return [], "NO_RESULTS", "strategies found 0 candidates", 0
+        # Bounded slice enumeration (max 8 additional, total max 9)
+        try:
+            slice_links = _ypoc.extract_yc_sidebar_links(fetched.get("html") or "", url)
+        except Exception:
+            slice_links = []
+        if slice_links and len(slice_links) > 8:
+            logger.warning("[scrapling] ycombinator sidebarLinks %d exceeds bound 8, truncating to 8", len(slice_links))
+            slice_links = slice_links[:8]
+        # Aggregate with URL dedup
+        seen = {j.get("url") for j in jobs if j.get("url")}
+        aggregated = list(jobs)
+        for _title, href in slice_links[:8]:
+            try:
+                # Policy gate already inside fetch_page, but double-check
+                ok, _ = _ypoc.check_policy(href)
+                if not ok:
+                    continue
+                f2 = _ypoc.fetch_page(href)
+                if not f2.get("ok"):
+                    continue
+                more, _ = _ypoc.parse_yc_page(f2.get("html") or "", href, host)
+                for mj in more:
+                    u = mj.get("url")
+                    if u and u not in seen:
+                        seen.add(u)
+                        aggregated.append(mj)
+            except Exception:
+                continue
+        if not aggregated:
+            return [], "NO_RESULTS", "strategies found 0 candidates", 0
+        return aggregated, "SUCCESS", None, len(aggregated)
+    # --- builtin.com (Phase 21) ---
+    try:
+        from core.services import scrapling_poc as _poc
+    except Exception as e:
+        return [], "UNSUPPORTED", f"scrapling POC module unavailable: {e}"[:500], 0
+    try:
+        fetched = _poc.fetch_page(url)
+    except Exception as e:
+        return [], "UNKNOWN", f"scrapling fetch failed: {e}"[:500], 0
+    if not fetched.get("ok"):
+        return [], fetched.get("category") or "UNKNOWN", (fetched.get("error") or "")[:500], 0
+    try:
+        jobs, _info = _poc.parse_page("builtin.com", fetched.get("html") or "", url)
+    except Exception as e:
+        return [], "PARSER_ERROR", f"scrapling parse failed: {e}"[:500], 0
+    if not jobs:
+        return [], "NO_RESULTS", "strategies found 0 candidates", 0
+    return jobs, "SUCCESS", None, len(jobs)
+
+def _looks_like_empty_json(text: str) -> bool:
+    """True when text is structurally valid JSON denoting zero jobs ([] or {"jobs": []}).
+
+    Used only to distinguish a legitimate empty extraction (NO_RESULTS) from
+    unparseable model output (PARSER_ERROR). Mirrors the fence handling of the
+    canonical parser without duplicating it.
+    """
+    t = (text or "").strip()
+    if "```" in t:
+        m = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", t)
+        if m:
+            t = m.group(1).strip()
+    try:
+        data = json.loads(t)
+    except Exception:
+        return False
+    if isinstance(data, list):
+        return len(data) == 0
+    if isinstance(data, dict):
+        lists = [v for v in data.values() if isinstance(v, list)]
+        if lists:
+            return all(len(v) == 0 for v in lists)
+        return True
+    return False
+
 
 # SearchAdapter wraps existing web_research_agent per-source site-filtered Tavily call
 def search_adapter(source, profile: dict, resume_data: dict | None) -> Tuple[list[dict], str, str | None, int]:
@@ -322,46 +499,8 @@ def search_adapter(source, profile: dict, resume_data: dict | None) -> Tuple[lis
     loc = (prefs.get("target_locations") or ["Remote"])[0]
     query = f"({role_str}) {skill_str} {loc} jobs hiring now (site:{host})"
     try:
-        from agents.web_research_agent import _run_tavily
+        from agents.web_research_agent import _run_tavily, _parse_json_safely
         from utils.llm_client import get_llm
-        import json as _json
-        import re as _re
-        import ast as _ast
-        def _local_parse(text: str):
-            t = text.strip()
-            if "```" in t:
-                m = _re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", t)
-                if m:
-                    t = m.group(1).strip()
-            # try JSON
-            try:
-                data = _json.loads(t)
-                if isinstance(data, list):
-                    return data
-                if isinstance(data, dict):
-                    for v in data.values():
-                        if isinstance(v, list):
-                            return v
-                    return [data]
-            except Exception:
-                pass
-            # try array extract
-            m = _re.search(r"\[\s*\{[\s\S]*\}\s*\]", t)
-            if m:
-                try:
-                    return _json.loads(m.group(0))
-                except Exception:
-                    pass
-            # try ast literal_eval for Python repr (tests)
-            try:
-                data = _ast.literal_eval(t)
-                if isinstance(data, list):
-                    return data
-                if isinstance(data, dict):
-                    return [data]
-            except Exception:
-                pass
-            return []
         # Respect missing key -> UNSUPPORTED
         import os
         if not os.getenv("TAVILY_API_KEY"):
@@ -406,9 +545,15 @@ Return ONLY the JSON array, no other text."""
             response = llm.invoke(messages)
         raw_json = getattr(response, "content", str(response)).strip() if hasattr(response, "content") else str(response).strip()
         provider_attempts = getattr(response, "provider_attempts", [])
-        listings = _local_parse(raw_json)
+        if not raw_json:
+            logger.warning("[search_adapter] empty model response from %s (%d raw results)", host, provider_raw)
+            return [], "PROVIDER_ERROR", "Empty model response", provider_raw, provider_attempts
+        listings = _parse_json_safely(raw_json)
         if not listings:
-            return [], "NO_RESULTS", "LLM extracted 0 jobs", provider_raw, provider_attempts
+            if _looks_like_empty_json(raw_json):
+                return [], "NO_RESULTS", "LLM extracted 0 jobs", provider_raw, provider_attempts
+            logger.warning("[search_adapter] unparseable model output from %s: %d chars", host, len(raw_json))
+            return [], "PARSER_ERROR", "LLM output could not be parsed", provider_raw, provider_attempts
         # normalize to standard shape
         out = []
         for j in listings[:15]:
@@ -502,6 +647,8 @@ def dispatch(source, profile: dict | None = None, resume_data: dict | None = Non
     adapter = (source.adapter or "").lower()
     if "search" in adapter:
         return _norm(search_adapter(source, profile or {}, resume_data))
+    if "scrapling" in adapter:
+        return _norm(scrapling_http_adapter(source, profile or {}, resume_data))
     if "rss" in adapter:
         return _norm(rss_adapter(source))
     if "json" in adapter:
@@ -520,6 +667,8 @@ def dispatch(source, profile: dict | None = None, resume_data: dict | None = Non
         return _norm(ats_adapter(source))
     if st == "search":
         return _norm(search_adapter(source, profile or {}, resume_data))
+    if st == "scrapling":
+        return _norm(scrapling_http_adapter(source, profile or {}, resume_data))
     return _norm(generic_html_adapter(source))
 
 def _mode_to_adapter(mode: str) -> str:
@@ -534,6 +683,8 @@ def _mode_to_adapter(mode: str) -> str:
         return "ATSAdapter"
     if m == "SEARCH":
         return "SearchAdapter"
+    if m == "SCRAPLING_HTTP":
+        return "ScraplingHTTPAdapter"
     if m == "PLAYWRIGHT":
         return "PlaywrightAdapter"
     return "GenericHTMLAdapter"
@@ -619,7 +770,7 @@ def dispatch_with_policy(source, profile: dict | None = None, resume_data: dict 
         if cat in ("PARSER_ERROR","HTTP_ERROR","BLOCKED","ROBOTS_DISALLOWED","TIMEOUT","NETWORK","UNKNOWN","UNSUPPORTED","AUTH","PAYMENT_REQUIRED","PROVIDER_ERROR"):
             should_fallback = True
         # Also fallback if SUCCESS but 0 jobs and primary was HTML with search allowed? But NO_RESULTS is not failure, don't fallback
-        if should_fallback and search_allowed and primary in ("HTML","RSS","JSON","ATS","PLAYWRIGHT") and cat != "NO_RESULTS":
+        if should_fallback and search_allowed and primary in ("HTML","RSS","JSON","ATS","SCRAPLING_HTTP","PLAYWRIGHT") and cat != "NO_RESULTS":
             # Wellfound direct false already handled, so here direct was allowed but failed
             # Try SEARCH as fallback
             primary_failure = cat

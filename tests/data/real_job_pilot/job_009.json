@@ -1,0 +1,22 @@
+{
+  "job_id": 147,
+  "company": "Example Corp",
+  "title": "ML Engineer",
+  "source": "cross-attr-test.example.com",
+  "url": "https://cross-attr-test.example.com/job1",
+  "location": "Bangalore",
+  "job_type": "fulltime",
+  "scraped_at": "2026-09-08T15:27:35.395002",
+  "freshness": "NEW",
+  "canonical_id": "11dedba3ccb51daa",
+  "is_duplicate": false,
+  "match_score": 65.0,
+  "application_priority": "REVIEW",
+  "shortlisting_strictness": "UNKNOWN",
+  "background_fit_sensitivity": "UNKNOWN",
+  "competition_intensity": "MODERATE",
+  "decision": null,
+  "decision_reason": "no human decision recorded during automated pilot pass",
+  "discovery_quality": "UNCERTAIN",
+  "competition_signal_available": true
+}

@@ -35,15 +35,19 @@ export const usePipelineStore = create<PipelineState>((set) => ({
       error: null,
     }),
 
-  addEvent: (event) =>
-    set((state) => ({
+  addEvent: (event) => {
+    const rawPct = (event as any).pct
+    const n = Number(rawPct ?? 0)
+    const safePct = Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : 0
+    return set((state) => ({
       events: [...state.events, event],
       currentStep: event.step,
-      currentPct: event.pct,
+      currentPct: safePct,
       currentMsg: event.msg,
-      isRunning: !["done", "error", "blocked"].includes(event.step),
+      isRunning: !["done", "error", "blocked", "timeout"].includes(event.step),
       error: event.step === "error" ? event.msg : state.error,
-    })),
+    }))
+  },
 
   reset: () =>
     set({

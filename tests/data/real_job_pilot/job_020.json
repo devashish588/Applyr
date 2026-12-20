@@ -1,0 +1,22 @@
+{
+  "job_id": 17,
+  "company": "May Mobility",
+  "title": "Junior Machine Learning Engineer",
+  "source": "remoterocketship",
+  "url": "https://www.remoterocketship.com/us/jobs/junior-machine-learning-engineer",
+  "location": "Remote",
+  "job_type": "fulltime",
+  "scraped_at": "2026-06-27T17:14:25.519407",
+  "freshness": "STALE",
+  "canonical_id": null,
+  "is_duplicate": false,
+  "match_score": 62.0,
+  "application_priority": "REVIEW",
+  "shortlisting_strictness": "UNKNOWN",
+  "background_fit_sensitivity": "UNKNOWN",
+  "competition_intensity": "MODERATE",
+  "decision": null,
+  "decision_reason": "no human decision recorded during automated pilot pass",
+  "discovery_quality": "UNCERTAIN",
+  "competition_signal_available": true
+}
