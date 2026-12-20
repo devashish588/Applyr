@@ -91,7 +91,7 @@ jobs:
       # when TEST_DATABASE_URL == DATABASE_URL (it's meant to stop tests
       # from ever running against a real production database) - so CI needs
       # two distinct, equally disposable databases, not one reused twice.
-      TEST_DATABASE_URL: postgresql://applyr:applyr@localhost:5432/applyr_ci_test
+      TEST_DATABASE_URL: postgresql://applyr:applyr@localhost:5432/applyr_test
       DATABASE_URL: postgresql://applyr:applyr@localhost:5432/applyr_ci
       SECRET_KEY: ci-test-secret-key-not-for-production
       REQUIRE_AUTH: "false"
@@ -102,18 +102,30 @@ jobs:
           python-version: "3.13"
       - run: pip install -r requirements.txt
       - name: Create second disposable database
-        run: PGPASSWORD=applyr psql -h localhost -U applyr -d applyr_ci -v ON_ERROR_STOP=1 -c "CREATE DATABASE applyr_ci_test"
+        run: PGPASSWORD=applyr psql -h localhost -U applyr -d applyr_ci -v ON_ERROR_STOP=1 -c "CREATE DATABASE applyr_test"
       - name: Bootstrap base schema (both databases)
         run: |
           python -c "from db.db_client import get_db; get_db()"
           DATABASE_URL="$TEST_DATABASE_URL" python -c "from db.db_client import get_db; get_db()"
       - name: Apply migrations (both databases)
         run: |
-          for db in applyr_ci applyr_ci_test; do
+          for db in applyr_ci applyr_test; do
             for f in $(ls db/migrations/*.sql | sort); do
               PGPASSWORD=applyr psql -h localhost -U applyr -d "$db" -v ON_ERROR_STOP=1 -f "$f"
             done
           done
+      # Several pipeline tests (test_reliability_hardening.py etc.) assume a
+      # legacy active master resume already exists - in a real dev DB that's
+      # true because *something* uploaded one at some point; other test
+      # files create one too, but only incidentally and order-dependently.
+      # Seed one explicitly so the suite doesn't depend on file collection
+      # order to pass.
+      - name: Seed baseline legacy resume
+        run: |
+          PGPASSWORD=applyr psql -h localhost -U applyr -d applyr_test -v ON_ERROR_STOP=1 -c "
+            INSERT INTO resumes (filename, stored_path, file_size, mime_type, status, active, uploaded_at, parsed_json, version)
+            VALUES ('master_resume.pdf', 'resume/master_resume.pdf', 1024, 'application/pdf', 'parsed', true, now(), '{}', 1)
+          "
       - name: Run tests
         run: >
           pytest -q
