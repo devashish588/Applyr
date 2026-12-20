@@ -5,6 +5,18 @@ export interface ApiResponse<T = unknown> {
   data?: T
 }
 
+export interface AuthUser {
+  id: number
+  email: string
+  name: string | null
+  llm_provider: string | null
+}
+
+export interface AuthStatus {
+  authenticated: boolean
+  user?: AuthUser
+}
+
 export interface Job {
   id: number
   title: string | null

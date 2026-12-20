@@ -1,7 +1,9 @@
-import { UserPlus, MailPlus, Search, Loader2, FileText, Command } from "lucide-react"
+import { UserPlus, MailPlus, Search, Loader2, FileText, LogOut } from "lucide-react"
 import { useNavigate } from "react-router-dom"
 import { usePipeline } from "@/hooks/use-pipeline"
 import { useLayoutStore } from "@/store/layout-store"
+import { useAuth, useLogout } from "@/hooks/use-auth"
+import { loginUrl } from "@/api/auth"
 
 interface TopbarProps {
   title: string
@@ -12,6 +14,8 @@ export function Topbar({ title, icon }: TopbarProps) {
   const navigate = useNavigate()
   const { isRunning, start } = usePipeline()
   const setCommandOpen = useLayoutStore((s) => s.setCommandOpen)
+  const { data: auth } = useAuth()
+  const logoutMutation = useLogout()
 
   return (
     <div className="sticky top-0 z-10 flex items-center justify-between border-b border-border bg-bg/80 px-6 py-2.5 backdrop-blur-xl">
@@ -67,6 +71,32 @@ export function Topbar({ title, icon }: TopbarProps) {
             </>
           )}
         </button>
+        <div className="mx-1 h-4 w-px bg-border" />
+        {auth?.authenticated ? (
+          <div className="flex items-center gap-1.5">
+            <span
+              className="max-w-[140px] truncate text-[11px] text-text-muted"
+              title={auth.user?.email}
+            >
+              {auth.user?.name || auth.user?.email}
+            </span>
+            <button
+              onClick={() => logoutMutation.mutate()}
+              disabled={logoutMutation.isPending}
+              className="rounded-lg p-2 text-text-muted transition-colors hover:bg-white/[0.03] hover:text-text-secondary disabled:opacity-40"
+              title="Sign out"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        ) : (
+          <a
+            href={loginUrl()}
+            className="flex items-center gap-1.5 rounded-lg border border-border bg-white/[0.02] px-3 py-1.5 text-[11px] font-medium text-text-secondary transition-colors hover:border-border-hover hover:text-text-primary"
+          >
+            Sign in with Google
+          </a>
+        )}
       </div>
     </div>
   )
