@@ -23,3 +23,16 @@ services:
     depends_on:
       - backend
     restart: unless-stopped
+
+  # One-shot discovery run, for local parity with the hosted Cron Job
+  # (Render Cron Job in production — see render.yaml). Not started
+  # automatically; run with `docker-compose run --rm worker`.
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    command: ["python", "scripts/run_scheduled_discovery.py"]
+    env_file:
+      - .env
+    profiles:
+      - worker

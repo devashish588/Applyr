@@ -21,6 +21,7 @@ from functools import wraps
 from typing import Optional
 
 import psycopg2
+from psycopg2.extras import RealDictCursor
 from flask import jsonify, redirect, request, session, url_for
 from google_auth_oauthlib.flow import Flow
 from google.oauth2 import id_token as google_id_token
@@ -124,6 +125,44 @@ def upsert_user(conn, google_sub: str, email: str, name: Optional[str]) -> int:
         )
         row = cur.fetchone()
         return row[0] if not isinstance(row, dict) else row["id"]
+
+
+# ── Data export / account deletion (privacy) ────────────────────────────────────
+# Every per-user table from migration 022, keyed by user_id. Excludes
+# `users` itself (returned separately, minus the encrypted API key) and
+# `jobs`/`job_sources` (the shared discovery pool — not this user's data).
+_USER_DATA_TABLES = (
+    "resumes", "applications", "studio_runs", "interviews",
+    "follow_ups", "feedback", "human_decisions",
+)
+
+
+def export_user_data(user_id: int) -> dict:
+    """Return everything this user owns, for a self-service data export.
+    Never includes the encrypted_llm_api_key — a user can see that a key is
+    set (via /api/user/api-key) but never its value or ciphertext."""
+    with db_conn() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                "SELECT id, email, name, llm_provider, created_at, last_login_at "
+                "FROM users WHERE id = %s",
+                (user_id,),
+            )
+            user_row = cur.fetchone()
+            data = {"user": dict(user_row) if user_row else None}
+            for table in _USER_DATA_TABLES:
+                cur.execute(f"SELECT * FROM {table} WHERE user_id = %s", (user_id,))
+                data[table] = [dict(r) for r in cur.fetchall()]
+            return data
+
+
+def delete_user(user_id: int) -> None:
+    """Permanently delete a user and everything they own (cascades via the
+    ON DELETE CASCADE foreign keys added in migration 022)."""
+    with db_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM users WHERE id = %s", (user_id,))
+        conn.commit()
 
 
 # ── BYOK API key encryption (Fernet, key derived from SECRET_KEY) ──────────────
