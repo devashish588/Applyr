@@ -1,126 +1,124 @@
 {
   "name": "Devashish Bose",
-  "email": null,
-  "phone": "910264397",
+  "email": "bosedevashish7@gmail.com",
+  "phone": "+91 91092 6439",
   "location": "",
-  "linkedin": null,
-  "github": null,
+  "linkedin": "https://linkedin.com/in/devashish-bose-bb044223a",
+  "github": "https://github.com/devashish588",
   "portfolio": "",
   "skills": [
     "Python",
+    "SQL",
     "Java",
     "JavaScript",
     "R",
-    "SQL",
-    "C++",
-    "Bash",
-    "React",
-    "Vite",
-    "Node.js",
+    "TypeScript",
+    "PostgreSQL",
+    "SQLite",
+    "Pandas",
+    "NumPy",
+    "Power BI",
+    "LLM",
+    "LangChain",
+    "Lua",
     "FastAPI",
     "Flask",
-    "Django",
-    "Go",
+    "Node.js",
     "Express",
     "REST",
     "REST API",
-    "PostgreSQL",
-    "MySQL",
-    "MongoDB",
-    "LLM",
-    "LangChain",
-    "HuggingFace",
-    "Pandas",
-    "NumPy",
-    "Scikit-learn",
+    "JWT",
+    "React",
     "DevOps",
+    "Scikit-learn",
     "Git",
+    "GitHub",
+    "GitHub Actions",
     "Docker",
-    "Jupyter"
+    "Prometheus"
   ],
   "skills_categorized": {
     "languages": [
       "Python",
+      "SQL",
       "Java",
       "JavaScript",
       "R",
-      "SQL",
-      "Bash",
-      "Go"
+      "TypeScript",
+      "Lua"
     ],
     "frameworks": [
-      "React",
-      "Node.js",
       "FastAPI",
       "Flask",
-      "Django",
-      "Express"
+      "Node.js",
+      "Express",
+      "React"
     ],
     "databases": [
       "PostgreSQL",
-      "MySQL",
-      "MongoDB"
+      "SQLite"
     ],
     "ml_ai": [
       "LLM",
       "LangChain",
-      "HuggingFace",
       "Scikit-learn"
     ],
     "cloud": [
+      "GitHub",
+      "GitHub Actions",
       "Docker"
     ],
     "tools": [
+      "Power BI",
       "REST",
       "REST API",
-      "Git"
+      "Git",
+      "Prometheus"
     ]
   },
   "projects": [
     {
-      "name": "Applyr \u2014 AI Job Application Agent | LangGraph \u00b7 Groq \u00b7 Llama-4 \u00b7 Flask",
-      "description": "2026 \u2013 Built a multi-agent LangGraph pipeline for resume parsing, job matching, and LLM-powered outreach with confidence gating. \u2013 Shipped a real-time Flask dashboard with SSE, JD/resume uploads, email integrations, and pipeline monitoring.",
-      "tech_stack": [
-        "Flask",
-        "LLM",
-        "R"
-      ],
-      "technologies": [
-        "Flask",
-        "LLM",
-        "R"
-      ],
-      "github": "",
-      "deployment": ""
-    },
-    {
-      "name": "RAG Document Search Engine | FastAPI \u00b7 LangChain \u00b7 HuggingFace \u00b7 ChromaDB",
-      "description": "2026 \u2013 Engineered a hybrid RAG pipeline using dense retrieval, BM25, RRF, and reranking with citations and confidence scoring. \u2013 Added grounding evaluation, Prometheus monitoring, rate limiting, and Dockerized FastAPI deployment. Enterprise Document Processing & OCR Platform | FastAPI \u00b7 OCR \u00b7 OpenCV",
+      "name": "RAG Document Search Engine | FastAPI, LangChain, ChromaDB, Docker",
+      "description": "2026 \u2022 Built hybrid retrieval fusing dense search (ChromaDB) and BM25 via weighted RRF, plus cross-encoder reranking. \u2022 Added citation verification (embedding + lexical overlap) with confidence scoring that abstains on weak evidence. \u2022 Built a retrieval evaluation harness (Recall@k, MRR, NDCG) on a ",
       "tech_stack": [
         "Docker",
         "FastAPI",
-        "HuggingFace",
+        "Flask",
+        "Git",
+        "GitHub",
+        "Go",
         "JWT",
+        "LLM",
         "LangChain",
         "Lua",
-        "Prometheus",
+        "Oracle",
+        "PostgreSQL",
         "R",
         "REST",
-        "REST API",
-        "React"
+        "React",
+        "SQL",
+        "SQLite",
+        "Scikit-learn"
       ],
       "technologies": [
         "Docker",
         "FastAPI",
-        "HuggingFace",
+        "Flask",
+        "Git",
+        "GitHub",
+        "Go",
         "JWT",
+        "LLM",
         "LangChain",
         "Lua",
-        "Prometheus",
+        "Oracle",
+        "PostgreSQL",
         "R",
         "REST",
-        "REST API",
-        "React"
+        "React",
+        "SQL",
+        "SQLite",
+        "Scikit-learn"
       ],
       "github": "",
       "deployment": ""
@@ -128,24 +126,38 @@
   ],
   "experience": [
     {
-      "company": "",
+      "company": "MedaVida (Remote)",
       "role": "",
-      "title": "LLM Post-Training Intern",
+      "title": "AI SDE Intern",
       "start_date": "",
       "end_date": null,
-      "description": "Mar",
+      "description": "Nov",
       "technologies_used": [
-        "LLM",
         "R"
       ]
     },
     {
       "company": "",
       "role": "",
-      "title": "2026",
+      "title": "2026 \u2013 Present",
       "start_date": "",
       "end_date": null,
-      "description": "Ethara AI (Remote) \u2013 Evaluated 100+ LLM prompts daily across RLHF and SFT pipelines, diagnosing recurring failure modes in instruction-following, hallucination, and constraint adherence insights that directly shaped dataset curation priorities. Full Stack Developer Intern Jan",
+      "description": "\u2022 Working on a healthcare platform (Django + React) with practice, supplier, credentialing and admin portals. \u2022 Researched payment-gateway integration and authored the team briefing: US vs. India gateways, tokenized card handling, webhook confirmation, and a staged rollout plan. \u2022 Resolving Jira tickets via Claude Code, with PRs moving through code review and QA on staging to production. AI Research and Implementation Intern | Praroh Foundation (Remote) Nov",
+      "technologies_used": [
+        "Django",
+        "Go",
+        "Jira",
+        "R",
+        "React"
+      ]
+    },
+    {
+      "company": "",
+      "role": "",
+      "title": "2026 \u2013 Present",
+      "start_date": "",
+      "end_date": null,
+      "description": "\u2022 Working on Dear MiTaWa, an AI mentor helping Grades 9\u201312 and first-year students reason through textbooks. \u2022 On the AI/LLM Model & Training track: evaluating the prototype against its design principles (textbook-grounded answers, built-in safety, guiding questions over direct answers) and defining student problem statements. LLM Post-Trainer Intern | Ethara AI (Remote) Feb",
       "technologies_used": [
         "LLM",
         "Lua",
@@ -158,117 +170,105 @@
       "title": "2026",
       "start_date": "",
       "end_date": null,
-      "description": "Bluestock Fintech (Remote) \u2013 Shipped Taskerzz end-to-end JWT authentication, RBAC for Admin/Tasker separation, task assignment, deadline tracking, and an overdue-monitoring dashboard deployed live at taskerzzz-production.up.railway.app. Data Analyst Intern Jun",
+      "description": "\u2022 Evaluated 100+ LLM outputs daily for RLHF/SFT, flagging hallucinations and instruction-following failures. \u2022 Wrote and refined prompts and annotated model responses to build post-training data. Full Stack Developer Intern | Bluestock Fintech (Remote) Jan",
       "technologies_used": [
-        "JWT",
+        "LLM",
+        "Lua",
         "R"
       ]
     },
     {
       "company": "",
       "role": "",
-      "title": "2025",
+      "title": "2026",
       "start_date": "",
       "end_date": null,
-      "description": "Elevate Labs (Remote) \u2013 Processed large-scale datasets with Python (Pandas, NumPy) to extract actionable business insights and built Power BI dashboards for stakeholder KPI tracking recognized as Best Performer of the internship cohort.",
+      "description": "\u2022 Built Taskerzz features with React, Node.js/Express, PostgreSQL, and Prisma: JWT auth, role-based permissions, task/deadline workflows, dashboards; integrated APIs, debugged issues, supported deployment. Data Analyst Intern | Elevate Labs (Remote) Jul",
       "technologies_used": [
-        "NumPy",
-        "Pandas",
-        "Power BI",
-        "Python",
-        "R"
+        "Express",
+        "JWT",
+        "Node.js",
+        "PostgreSQL",
+        "R",
+        "React",
+        "SQL"
       ]
     }
   ],
-  "education": [
-    {
-      "institution": "Madhav Institute of Technology and Science, Gwalior",
-      "degree": "2022 \u2013 2026",
-      "field": "B.Tech in Internet of Things \u2014 CGPA: 7.5",
-      "cgpa": "7.5",
-      "start_year": "20",
-      "end_year": "20"
-    }
-  ],
-  "certifications": [
-    "Oracle Agentic AI Foundations Associate \u2014 Oracle University",
-    "Jun 2026",
-    "AWS Cloud Practitioner Essentials \u2014 AWS Skill Builder",
-    "Jun 2026",
-    "GitHub Foundations Certification \u2014 GitHub Education",
-    "Jun 2026"
-  ],
+  "education": [],
+  "certifications": [],
   "target_roles": [
     "backend engineer",
     "full stack engineer",
     "software engineer",
-    "frontend engineer",
+    "data analyst",
     "data scientist"
   ],
   "scored_roles": [
     {
       "role": "backend engineer",
-      "score": 98.6
+      "score": 88.6
     },
     {
       "role": "full stack engineer",
-      "score": 90.0
+      "score": 83.3
     },
     {
       "role": "software engineer",
       "score": 72.9
     },
     {
-      "role": "frontend engineer",
-      "score": 53.3
+      "role": "data analyst",
+      "score": 46.0
     },
     {
       "role": "data scientist",
       "score": 44.6
     }
   ],
-  "quality_score": 76.0,
+  "quality_score": 72.0,
   "quality_breakdown": {
     "name": 10,
-    "email": 0,
+    "email": 10,
     "phone": 5,
-    "links": 0,
+    "links": 4,
     "skills": 20,
     "experience": 20,
-    "education": 10,
-    "projects": 6,
-    "certifications": 5
+    "education": 0,
+    "projects": 3,
+    "certifications": 0
   },
-  "confidence": 90.0,
-  "parsed_at": "2026-12-20T13:26:54.367077",
-  "source_path": "resume\\master_resume.pdf",
+  "confidence": 85.0,
+  "parsed_at": "2026-12-20T15:17:20.940429",
+  "source_path": "D:\\Ai course\\Projects\\Applyr\\resume\\dadc121489664679ae0ad9fa43018528_Devashish_Nov_Dec_2026.pdf",
   "total_pages": 1,
   "sections_detected": [
     "preamble",
     "summary",
-    "experience",
-    "projects",
     "skills",
-    "education",
-    "certifications"
+    "experience",
+    "projects"
   ],
-  "sections_missing": [],
+  "sections_missing": [
+    "education"
+  ],
   "extraction_stats": {
     "engine_used": null,
-    "chars_extracted": 3192,
+    "chars_extracted": 4715,
     "pages": 1,
-    "confidence": 90
+    "confidence": 85
   },
   "parse_log": [
-    "Starting parse: ./resume/master_resume.pdf",
-    "File size: 98720 bytes",
-    "PDF extraction: PyMuPDF succeeded (3193 chars)",
-    "Level 1: Extracted 3192 chars, 1 page(s)",
-    "Level 2: Detected sections: ['preamble', 'summary', 'experience', 'projects', 'skills', 'education', 'certifications']",
-    "Level 3: Extracted name=Devashish Bose, skills=30, experience=4",
-    "Confidence breakdown: 90 -> 90% (skills=30, exp=4, edu=1, proj=2)",
-    "Level 4: Confidence=90%",
-    "Level 5: Roles=['backend engineer', 'full stack engineer', 'software engineer', 'frontend engineer', 'data scientist']",
-    "Parse complete in 2.4s -- confidence 90%"
+    "Starting parse: D:\\Ai course\\Projects\\Applyr\\resume\\dadc121489664679ae0ad9fa43018528_Devashish_Nov_Dec_2026.pdf",
+    "File size: 174724 bytes",
+    "PDF extraction: PyMuPDF succeeded (4716 chars)",
+    "Level 1: Extracted 4715 chars, 1 page(s)",
+    "Level 2: Detected sections: ['preamble', 'summary', 'skills', 'experience', 'projects']",
+    "Level 2: Missing sections: ['education']",
+    "Level 3: Extracted name=Devashish Bose, skills=29, experience=5",
+    "Confidence breakdown: 85 -> 85% (skills=29, exp=5, edu=0, proj=1)",
+    "Level 4: Confidence=85%",
+    "Level 5: Roles=['backend engineer', 'full stack engineer', 'software engineer', 'data analyst', 'data scientist']",
+    "Parse complete in 3.2s -- confidence 85%"
   ]
 }
