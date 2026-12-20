@@ -87,7 +87,11 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     env:
-      TEST_DATABASE_URL: postgresql://applyr:applyr@localhost:5432/applyr_ci
+      # A guard in application_service.py/conftest.py refuses to run tests
+      # when TEST_DATABASE_URL == DATABASE_URL (it's meant to stop tests
+      # from ever running against a real production database) - so CI needs
+      # two distinct, equally disposable databases, not one reused twice.
+      TEST_DATABASE_URL: postgresql://applyr:applyr@localhost:5432/applyr_ci_test
       DATABASE_URL: postgresql://applyr:applyr@localhost:5432/applyr_ci
       SECRET_KEY: ci-test-secret-key-not-for-production
       REQUIRE_AUTH: "false"
@@ -97,12 +101,18 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install -r requirements.txt
-      - name: Bootstrap base schema
-        run: python -c "from db.db_client import get_db; get_db()"
-      - name: Apply migrations
+      - name: Create second disposable database
+        run: PGPASSWORD=applyr psql -h localhost -U applyr -d applyr_ci -v ON_ERROR_STOP=1 -c "CREATE DATABASE applyr_ci_test"
+      - name: Bootstrap base schema (both databases)
         run: |
-          for f in $(ls db/migrations/*.sql | sort); do
-            PGPASSWORD=applyr psql -h localhost -U applyr -d applyr_ci -v ON_ERROR_STOP=1 -f "$f"
+          python -c "from db.db_client import get_db; get_db()"
+          DATABASE_URL="$TEST_DATABASE_URL" python -c "from db.db_client import get_db; get_db()"
+      - name: Apply migrations (both databases)
+        run: |
+          for db in applyr_ci applyr_ci_test; do
+            for f in $(ls db/migrations/*.sql | sort); do
+              PGPASSWORD=applyr psql -h localhost -U applyr -d "$db" -v ON_ERROR_STOP=1 -f "$f"
+            done
           done
       - name: Run tests
         run: >
