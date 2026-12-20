@@ -40,8 +40,19 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+    env:
+      DATABASE_URL: postgresql://applyr:applyr@localhost:5432/applyr_ci
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements.txt
+      # db/migrations/*.sql assumes the base schema (jobs, run_log, etc.)
+      # already exists — in every real environment that's created by
+      # DBClient._init_schema() on first connect, not by a migration file.
+      - name: Bootstrap base schema
+        run: python -c "from db.db_client import get_db; get_db()"
       - name: Apply migrations in order
         run: |
           for f in $(ls db/migrations/*.sql | sort); do
@@ -86,6 +97,8 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install -r requirements.txt
+      - name: Bootstrap base schema
+        run: python -c "from db.db_client import get_db; get_db()"
       - name: Apply migrations
         run: |
           for f in $(ls db/migrations/*.sql | sort); do
