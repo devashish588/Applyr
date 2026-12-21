@@ -32,7 +32,6 @@ class OpenRouterProvider(BaseAIProvider):
 
     def __init__(self):
         super().__init__(name="openrouter")
-        self.api_key = os.getenv("OPENROUTER_API_KEY", "")
         self.model = os.getenv("OPENROUTER_MODEL", "openai/gpt-4o")
         self.base_url = os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1").rstrip("/")
 

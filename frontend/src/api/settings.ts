@@ -16,7 +16,17 @@ export async function fetchProfile(): Promise<Profile> {
   return data.profile
 }
 
-export async function updateProfile(updates: Partial<Profile>): Promise<Profile> {
+/** Fields PUT /api/profile accepts (flat, not the nested Profile shape). */
+export interface ProfileUpdate {
+  personal?: Partial<Profile["personal"]>
+  target_roles?: string[]
+  target_locations?: string[]
+  remote_ok?: boolean
+  fulltime_only?: boolean
+  experience_level?: "entry" | "mid" | "senior"
+}
+
+export async function updateProfile(updates: ProfileUpdate): Promise<Profile> {
   const { data } = await client.put("/api/profile", updates)
   return data.profile
 }

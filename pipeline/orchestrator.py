@@ -425,10 +425,28 @@ class Orchestrator:
             except Exception as e:
                 logger.warning(f"[orchestrator] source new/dup reconciliation failed: {_sanitize_error(str(e))}")
 
-            # STEP 3: process each job
+            # STEP 3: process each job — best matches first, and at most
+            # MAX_JOBS_SCORED_PER_RUN AI fit-score calls per run. Jobs past the
+            # cap aren't saved, so the next run picks them up.
             applied_count = 0
             rejected = 0
+            max_scored = int(os.getenv("MAX_JOBS_SCORED_PER_RUN", "150"))
+            try:
+                from core.services.relevance import prioritise
+                from db.db_client import get_db as _gdb
+                try:
+                    _rd = _gdb().get_resume_data()
+                except Exception:
+                    _rd = None
+                new_listings = prioritise(new_listings, self.profile, _rd)
+            except Exception as e:
+                logger.warning(f"[orchestrator] prioritise failed, keeping source order: {_sanitize_error(str(e))}")
             for job in new_listings:
+                if applied_count + rejected >= max_scored:
+                    logger.info(f"[orchestrator] Hit MAX_JOBS_SCORED_PER_RUN={max_scored}; "
+                                f"{len(new_listings) - max_scored} new jobs left for the next run")
+                    self.results["jobs_deferred"] = len(new_listings) - max_scored
+                    break
                 if applied_count >= self.max_per_run:
                     logger.info(f"[orchestrator] Hit MAX_EMAILS_PER_RUN={self.max_per_run}")
                     break

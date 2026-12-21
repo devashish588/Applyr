@@ -50,6 +50,8 @@ _HOST_MAP = {
     "ashbyhq.com": ("ats", "ATSAdapter"),
     "workable.com": ("ats", "ATSAdapter"),
     "bamboohr.com": ("ats", "ATSAdapter"),
+    "raw.githubusercontent.com": ("github_list", "GitHubListAdapter"),
+    "cdn.fresherflow.in": ("fresherflow", "FresherFlowAdapter"),
     "rss": ("rss", "RSSAdapter"),
     "feed": ("rss", "RSSAdapter"),
     "api": ("json", "JSONAdapter"),
@@ -63,7 +65,7 @@ VALID_FAILURE_CATEGORIES = {
 
 # Source policy vocabulary (single enum)
 SOURCE_ROLES = {"EMPLOYER","JOB_BOARD","AGGREGATOR","ATS","FEED","SEARCH","CUSTOM","UNKNOWN"}
-SOURCE_MODES = {"HTML","RSS","JSON","ATS","SEARCH","SCRAPLING_HTTP","PLAYWRIGHT","UNSUPPORTED","AUTO"}
+SOURCE_MODES = {"HTML","RSS","JSON","ATS","SEARCH","SCRAPLING_HTTP","PLAYWRIGHT","GITHUB_LIST","FRESHERFLOW","JOBSPY","UNSUPPORTED","AUTO"}
 
 # Minimal built-in host → policy (source_role, primary_mode, direct_fetch_allowed, search_discovery_allowed)
 # Wellfound and boards → JOB_BOARD SEARCH direct false (must not direct crawl)
@@ -91,10 +93,24 @@ _BUILTIN_POLICY = {
     "myworkdayjobs.com": ("ATS","ATS", True, True),
     "workable.com": ("ATS","ATS", True, True),
     "bamboohr.com": ("ATS","ATS", True, True),
+    # Community job lists (SimplifyJobs etc.): a README of direct apply links.
+    "raw.githubusercontent.com": ("FEED","GITHUB_LIST", True, False),
+    # FresherFlow's public catalog of Indian fresher jobs (one JSON file).
+    "cdn.fresherflow.in": ("FEED","FRESHERFLOW", True, False),
+}
+
+# Source types whose mode never depends on host or role: a board read through
+# JobSpy keeps its board's host (naukri.com) but must not fall back to SEARCH.
+_FIXED_TYPE_POLICY = {
+    "github_list": ("FEED", "GITHUB_LIST", True, False),
+    "fresherflow": ("FEED", "FRESHERFLOW", True, False),
+    "jobspy": ("JOB_BOARD", "JOBSPY", True, False),
 }
 
 def _policy_for_host(host: str, source_type: str, explicit_role: str | None = None) -> tuple[str, str, bool, bool]:
     h = (host or "").lower()
+    if (source_type or "").lower() in _FIXED_TYPE_POLICY:
+        return _FIXED_TYPE_POLICY[(source_type or "").lower()]
     # Explicit role overrides
     if explicit_role and explicit_role.upper() in SOURCE_ROLES:
         r = explicit_role.upper()
@@ -152,6 +168,12 @@ def _classify_url(url: str, explicit_type: str | None = None) -> tuple[str, str]
             return "ats", "ATSAdapter"
         if t == "search":
             return "search", "SearchAdapter"
+        if t == "jobspy":
+            return "jobspy", "JobSpyAdapter"
+        if t == "fresherflow":
+            return "fresherflow", "FresherFlowAdapter"
+        if t == "github_list":
+            return "github_list", "GitHubListAdapter"
     low = url.lower()
     for k, v in _HOST_MAP.items():
         if k in low:

@@ -8,6 +8,7 @@ Run:
     → http://localhost:5000/api/...
 """
 
+import contextvars
 import json
 import logging
 import os
@@ -45,6 +46,7 @@ from core.models import Profile, Resume, SeniorityLevel, MatchAnalysis
 from core.services.gmail_service import GmailService, get_gmail_service
 from core.services.startup_service import StartupDiscoveryService
 from core.services import auth_service
+from core.ai import keys as ai_keys
 
 app = Flask(__name__)
 _CORS_ORIGINS = ["http://localhost:3000", "http://127.0.0.1:3000", "http://localhost:5173", "http://127.0.0.1:5173"]
@@ -108,6 +110,24 @@ def _require_login():
     if auth_service.current_user_id() is None:
         return jsonify({"error": "Authentication required"}), 401
     return None
+
+
+@app.before_request
+def _bind_user_keys():
+    """AI calls made while serving this request use the signed-in user's own keys."""
+    from flask import g
+    g._key_user_token = ai_keys.set_current_user(auth_service.current_user_id())
+
+
+@app.teardown_request
+def _unbind_user_keys(_exc=None):
+    from flask import g
+    token = g.pop("_key_user_token", None)
+    if token is not None:
+        try:
+            ai_keys.reset_current_user(token)
+        except ValueError:
+            pass
 
 
 @app.route("/api/healthz")
@@ -193,51 +213,48 @@ def auth_me():
 @app.route("/api/user/api-key", methods=["GET"])
 @auth_service.login_required
 def get_user_api_key_status():
+    """Per provider: whose key is used (yours / the server's) and a masked preview of yours."""
     user_id = auth_service.current_user_id()
-    with auth_service.db_conn() as conn:
-        with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            cur.execute("SELECT encrypted_llm_api_key, llm_provider FROM users WHERE id=%s", (user_id,))
-            row = cur.fetchone()
-    if not row or not row["encrypted_llm_api_key"]:
-        return jsonify({"configured": False})
-    plaintext = auth_service.decrypt_api_key(row["encrypted_llm_api_key"])
-    return jsonify({
-        "configured": True,
-        "provider": row["llm_provider"],
-        "masked_key": auth_service.mask_api_key(plaintext) if plaintext else "****",
-    })
+    mine = ai_keys.stored_keys(user_id)
+    providers = {}
+    for prov, (env, _ph) in ai_keys.PROVIDERS.items():
+        _key, origin = ai_keys.resolve(prov)
+        providers[prov] = {
+            "configured": bool(origin),
+            "source": origin,  # "user" | "server" | None
+            "masked_key": auth_service.mask_api_key(mine[prov]) if prov in mine else None,
+            "env_var": env,
+        }
+    return jsonify({"configured": any(p["configured"] for p in providers.values()), "providers": providers})
 
 
 @app.route("/api/user/api-key", methods=["POST"])
 @auth_service.login_required
+@limiter.limit("20 per hour")
 def set_user_api_key():
     data = request.get_json(silent=True) or {}
     api_key = (data.get("api_key") or "").strip()
-    provider = (data.get("provider") or "groq").strip()
-    if not api_key:
-        return jsonify({"error": "api_key is required"}), 400
-
-    user_id = auth_service.current_user_id()
-    encrypted = auth_service.encrypt_api_key(api_key)
-    with auth_service.db_conn() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                "UPDATE users SET encrypted_llm_api_key=%s, llm_provider=%s WHERE id=%s",
-                (encrypted, provider, user_id),
-            )
-        conn.commit()
-    return jsonify({"status": "saved", "provider": provider, "masked_key": auth_service.mask_api_key(api_key)})
+    provider = (data.get("provider") or "groq").strip().lower()
+    if provider not in ai_keys.PROVIDERS:
+        return jsonify({"error": f"Unknown provider. Use one of: {', '.join(ai_keys.PROVIDERS)}"}), 400
+    if not api_key or len(api_key) < 8 or any(c.isspace() for c in api_key):
+        return jsonify({"error": "Paste the full API key"}), 400
+    ok, message = ai_keys.check_key(provider, api_key)
+    if not ok:
+        return jsonify({"error": message}), 400
+    ai_keys.save_key(auth_service.current_user_id(), provider, api_key)
+    return jsonify({"status": "saved", "provider": provider, "message": message,
+                    "masked_key": auth_service.mask_api_key(api_key)})
 
 
 @app.route("/api/user/api-key", methods=["DELETE"])
 @auth_service.login_required
 def revoke_user_api_key():
-    user_id = auth_service.current_user_id()
-    with auth_service.db_conn() as conn:
-        with conn.cursor() as cur:
-            cur.execute("UPDATE users SET encrypted_llm_api_key=NULL, llm_provider=NULL WHERE id=%s", (user_id,))
-        conn.commit()
-    return jsonify({"status": "revoked"})
+    provider = (request.args.get("provider") or "").strip().lower() or None
+    if provider and provider not in ai_keys.PROVIDERS:
+        return jsonify({"error": "Unknown provider"}), 400
+    ai_keys.remove_key(auth_service.current_user_id(), provider)
+    return jsonify({"status": "revoked", "provider": provider})
 
 
 @app.route("/api/user/export", methods=["GET"])
@@ -733,7 +750,9 @@ def _run_pipeline_thread(run_id: str, job_text: str = None, job_file: str = None
                 _release_pipeline_lock()
             except: pass
 
-    threading.Thread(target=_run, daemon=True).start()
+    # Copy the request's context so the run keeps using the starting user's keys.
+    _ctx = contextvars.copy_context()
+    threading.Thread(target=_ctx.run, args=(_run,), daemon=True).start()
 
 
 # ── Dashboard ─────────────────────────────────────────────────────────────────
@@ -747,14 +766,15 @@ def dashboard():
 
 @app.route("/api/status")
 def api_status():
-    groq_key       = os.getenv("GROQ_API_KEY", "")
+    groq_key       = ai_keys.get_key("groq")
     tavily_key     = os.getenv("TAVILY_API_KEY", "")
     resume_path    = os.getenv("MASTER_RESUME_PDF", str(ROOT / "resume/master_resume.pdf"))
     apollo_key     = os.getenv("APOLLO_API_KEY", "")
     hunter_key     = os.getenv("HUNTER_API_KEY", "")
     clearbit_key   = os.getenv("CLEARBIT_API_KEY", "")
     scrapingbee_key = os.getenv("SCRAPINGBEE_API_KEY", "")
-    gemini_key     = os.getenv("GEMINI_API_KEY", "")
+    gemini_key     = ai_keys.get_key("gemini")
+    openrouter_key = ai_keys.get_key("openrouter")
 
     db = get_db()
     conn = None
@@ -788,6 +808,7 @@ def api_status():
                 "GROQ_API_KEY":        bool(groq_key   and groq_key   != "gsk_xxxxxxxxxxxxx"),
                 "TAVILY_API_KEY":      bool(tavily_key and tavily_key != "tvly_xxxxxxxxxxxxx"),
                 "GEMINI_API_KEY":      bool(gemini_key),
+                "OPENROUTER_API_KEY":  bool(openrouter_key),
                 "SCRAPINGBEE_API_KEY": bool(scrapingbee_key),
                 "APOLLO_API_KEY":      bool(apollo_key),
                 "CLEARBIT_API_KEY":    bool(clearbit_key),
@@ -1309,7 +1330,11 @@ def api_profile_update():
     if "target_locations" in data:
         profile.setdefault("job_preferences", {})["target_locations"] = data["target_locations"]
     if "remote_ok" in data:
-        profile.setdefault("job_preferences", {})["remote_ok"] = data["remote_ok"]
+        profile.setdefault("job_preferences", {})["remote_ok"] = bool(data["remote_ok"])
+    if "fulltime_only" in data:
+        profile.setdefault("job_preferences", {})["fulltime_only"] = bool(data["fulltime_only"])
+    if data.get("experience_level") in ("entry", "mid", "senior"):
+        profile.setdefault("job_preferences", {})["experience_level"] = data["experience_level"]
     if "personal" in data:
         profile["personal"] = {**profile.get("personal", {}), **data["personal"]}
 
@@ -1575,7 +1600,7 @@ def api_job_sources_test(source_id):
         duration = int((time.time() - t0) * 1000)
         status = "success" if cat in ("SUCCESS", "NO_RESULTS", "FILTERED") else "failed"
         # Truthful terminology mapping
-        mode_label = {"SEARCH":"Search discovery","HTML":"Direct source","RSS":"RSS feed","JSON":"JSON/API","ATS":"ATS/API","SCRAPLING_HTTP":"Scraping HTTP"}.get(actual_mode, actual_mode)
+        mode_label = {"SEARCH":"Search discovery","HTML":"Direct source","RSS":"RSS feed","JSON":"JSON/API","ATS":"ATS/API","SCRAPLING_HTTP":"Scraping HTTP","GITHUB_LIST":"GitHub job list","FRESHERFLOW":"FresherFlow feed","JOBSPY":"JobSpy board"}.get(actual_mode, actual_mode)
         # Site-mismatch for this dry-run (observability only, do not drop)
         site_mismatch_count = 0
         site_mismatch_examples: list[dict] = []
@@ -1999,7 +2024,17 @@ def api_jobs():
             return jsonify({"success": False, "error": "page must be >= 1"}), 400
         if page_size < 1 or page_size > 100:
             return jsonify({"success": False, "error": "page_size must be 1..100"}), 400
-        pg = get_db().get_jobs_page(q=q, experience=experience, page=page, page_size=page_size)
+        # Discover filters; unknown values are ignored by job_filters (whitelisted).
+        filters = {
+            "job_type": request.args.get("job_type") or None,
+            "posted_within": request.args.get("posted_within") or None,
+            "location": request.args.get("location") or None,
+            "category": request.args.get("category") or None,
+            "big_tech": request.args.get("big_tech") in ("1", "true"),
+        }
+        sort = request.args.get("sort") or None
+        pg = get_db().get_jobs_page(q=q, experience=experience, page=page, page_size=page_size,
+                                    filters=filters, sort=sort)
         jobs = pg["jobs"]
         # Enrich with freshness/quality additive fields (backward compatible)
         try:
@@ -3802,14 +3837,13 @@ def api_setup_status():
 
     resume_parsed = bool(resume_data and resume_data.get("parse_status") == "success")
 
-    groq_key = os.getenv("GROQ_API_KEY", "")
-    groq_ok = bool(groq_key and groq_key != "gsk_xxxxxxxxxxxxx")
+    # Any one AI provider key (yours from Settings, or the server's) is enough.
+    groq_ok = any(ai_keys.get_key(p) for p in ai_keys.PROVIDERS)
 
     tavily_key = os.getenv("TAVILY_API_KEY", "")
     tavily_ok = bool(tavily_key and tavily_key != "tvly_xxxxxxxxxxxxx")
 
-    gemini_key = os.getenv("GEMINI_API_KEY", "")
-    gemini_ok = bool(gemini_key)
+    gemini_ok = bool(ai_keys.get_key("gemini"))
 
     try:
         from email_module.sender import EmailSender
@@ -3829,8 +3863,8 @@ def api_setup_status():
          "message": "Resume uploaded" if resume_uploaded else "No resume uploaded"},
         {"id": "resume_parsed", "label": "Resume Parsed", "ok": resume_parsed,
          "message": "Resume parsed successfully" if resume_parsed else "Resume not yet parsed"},
-        {"id": "groq", "label": "Groq Connected", "ok": groq_ok,
-         "message": "Groq API connected" if groq_ok else "Groq API key missing"},
+        {"id": "groq", "label": "AI Key Added", "ok": groq_ok,
+         "message": "AI provider key ready" if groq_ok else "Add a Groq, OpenRouter or Gemini key in Settings"},
         {"id": "tavily", "label": "Tavily Connected", "ok": tavily_ok,
          "message": "Tavily API connected" if tavily_ok else "Tavily API key missing"},
         {"id": "gemini", "label": "Gemini Backup", "ok": gemini_ok,

@@ -588,9 +588,11 @@ class SchedulerService:
         started_at = _now()
         self._write_run_record(run_id, triggered_by, "RUNNING", started_at=started_at)
 
+        # Copy the caller's context so a run started from the web keeps that user's AI keys.
+        import contextvars
         thread = threading.Thread(
-            target=self._execute_manual_run,
-            args=(run_id, triggered_by),
+            target=contextvars.copy_context().run,
+            args=(self._execute_manual_run, run_id, triggered_by),
             daemon=True,
         )
         thread.start()

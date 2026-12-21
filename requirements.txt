@@ -58,3 +58,8 @@ flask-limiter>=4.1.0
 
 # Testing (needed in CI, which installs only from this file)
 pytest>=9.0.0
+
+# Job boards (Indeed, Naukri, LinkedIn) through JobSpy. Optional: it pulls in
+# pandas and numpy (~100 MB). Leave it out on a small host and the JobSpy
+# sources just report UNSUPPORTED; everything else keeps working.
+python-jobspy>=1.5.0

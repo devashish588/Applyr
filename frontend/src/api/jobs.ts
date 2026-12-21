@@ -6,7 +6,17 @@ export interface JobListParams {
   experience?: string
   page?: number
   page_size?: number
+  // Discover filters (see core/services/job_filters.py for allowed values)
+  job_type?: string
+  posted_within?: string
+  location?: string
+  category?: string
+  big_tech?: boolean
+  sort?: string
 }
+
+/** Filter keys stored in the Discover URL (and remembered between visits). */
+export const DISCOVER_FILTER_KEYS = ["experience", "job_type", "posted_within", "location", "category", "big_tech", "sort"] as const
 
 export interface JobListResult {
   jobs: Job[]
@@ -27,6 +37,11 @@ function jobListQuery(params?: JobListParams): string {
   if (params?.experience && params.experience !== "all") sp.set("experience", params.experience)
   if (params?.page && params.page > 1) sp.set("page", String(params.page))
   if (params?.page_size && params.page_size !== 100) sp.set("page_size", String(params.page_size))
+  for (const key of ["job_type", "posted_within", "location", "category", "sort"] as const) {
+    const v = params?.[key]
+    if (v && v !== "all") sp.set(key, v)
+  }
+  if (params?.big_tech) sp.set("big_tech", "1")
   const qs = sp.toString()
   return qs ? `/api/jobs?${qs}` : "/api/jobs"
 }

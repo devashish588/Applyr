@@ -16,6 +16,12 @@ class BaseAIProvider(ABC):
     def __init__(self, name: str):
         self.name = name
 
+    @property
+    def api_key(self) -> str:
+        """Resolved on every call: the user's own key (BYOK) first, then the server's env."""
+        from core.ai.keys import get_key
+        return get_key(self.name)
+
     @abstractmethod
     def generate(self, request: AIRequest) -> AIResponse:
         """Send request to provider API and return normalized AIResponse."""

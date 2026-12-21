@@ -11,6 +11,8 @@ import { useState, useRef } from "react"
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query"
 import { fetchJobSources, createJobSource, updateJobSource, deleteJobSource, testJobSource, fetchJobSourcesHealth } from "@/api/job_sources"
 import { fetchMasterResume, uploadMasterResume, removeMasterResume, resumeFileUrl } from "@/api/resume"
+import { AIKeysCard } from "@/components/settings/ai-keys-card"
+import { JobPreferencesCard } from "@/components/settings/job-preferences-card"
 
 export default function SettingsPage() {
   const { data: config } = useConfig()
@@ -51,6 +53,11 @@ export default function SettingsPage() {
           </div>
 
           <MasterResumeCard />
+
+          <div className="mb-6 grid grid-cols-1 gap-6 md:grid-cols-2">
+            <AIKeysCard />
+            <JobPreferencesCard />
+          </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
 

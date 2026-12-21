@@ -32,7 +32,6 @@ class GeminiProvider(BaseAIProvider):
 
     def __init__(self):
         super().__init__(name="gemini")
-        self.api_key = os.getenv("GEMINI_API_KEY", "")
         self.model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
         self.base_url = os.getenv("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta").rstrip("/")
 
@@ -75,12 +74,13 @@ class GeminiProvider(BaseAIProvider):
 
         timeout = int(os.getenv("REQUEST_TIMEOUT", "60"))
         start_time = time.time()
-        url = f"{self.base_url}/models/{model_name}:generateContent?key={self.api_key}"
+        url = f"{self.base_url}/models/{model_name}:generateContent"
 
         try:
             resp = requests.post(
                 url,
-                headers={"Content-Type": "application/json"},
+                # Key in a header, not the URL, so it never lands in logs or tracebacks.
+                headers={"Content-Type": "application/json", "x-goog-api-key": self.api_key},
                 json=payload,
                 timeout=timeout,
             )

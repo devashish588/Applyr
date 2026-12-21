@@ -30,6 +30,7 @@ export interface Job {
   fit_score: number | null
   status: string | null
   scraped_at: string | null
+  posted_at?: string | null
   applied_at: string | null
   cover_letter_path: string | null
   tailored_resume_path: string | null
@@ -264,6 +265,7 @@ export interface Profile {
     min_salary: number
     remote_ok: boolean
     fulltime_only: boolean
+    experience_level?: "entry" | "mid" | "senior"
     interested_industries: string[]
   }
   experience_summary: string

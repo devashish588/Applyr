@@ -656,6 +656,11 @@ class DBClient:
                     exp_min_new,
                     exp_max_new,
                 ))
+                # Real posting date when the source gives one (migration 026).
+                if job.get("posted_at") and job.get("url") and \
+                        self.jobs_date_col() != "scraped_at":
+                    cur.execute("UPDATE jobs SET posted_at = %s WHERE url = %s AND posted_at IS NULL",
+                                (job["posted_at"], job["url"]))
             conn.commit()
         except Exception as e:
             conn.rollback()
@@ -766,7 +771,8 @@ class DBClient:
     @staticmethod
     def _active_jobs_where(q: str | None = None, experience: str | None = None,
                            include_hidden: bool = True, canonical_only: bool = False,
-                           company: str | None = None):
+                           company: str | None = None, filters: dict | None = None,
+                           date_col: str = "scraped_at"):
         """Shared WHERE builder for active job retrieval (Phase 43/44).
 
         Single source for the hidden / canonical / search / experience /
@@ -800,7 +806,15 @@ class DBClient:
         if _exp_clause:
             _where.append(_exp_clause)
             _params.extend(_exp_params)
-        return (" AND ".join(_where), _params, bool(_q) or _band != "all" or bool(_company))
+        # Discover filters (job type, date posted, location, category, big tech).
+        _f_clauses: list = []
+        if filters:
+            from core.services.job_filters import clauses as _filter_clauses
+            _f_clauses, _f_params = _filter_clauses(date_col=date_col, **filters)
+            _where.extend(_f_clauses)
+            _params.extend(_f_params)
+        return (" AND ".join(_where), _params,
+                bool(_q) or _band != "all" or bool(_company) or bool(_f_clauses))
 
     def get_all_jobs(self, limit: int = 100, conn=None, include_hidden: bool = True,
                        q: str | None = None, experience: str | None = None) -> list[dict]:
@@ -858,8 +872,27 @@ class DBClient:
         finally:
             self._put_conn(conn)
 
+    def jobs_date_col(self) -> str:
+        """COALESCE(posted_at, scraped_at) once migration 026 has added posted_at."""
+        if getattr(self, "_posted_at_col", None) is None:
+            has = False
+            try:
+                conn = self._conn()
+                try:
+                    with conn.cursor() as cur:
+                        cur.execute("SELECT 1 FROM information_schema.columns "
+                                    "WHERE table_name = 'jobs' AND column_name = 'posted_at'")
+                        has = cur.fetchone() is not None
+                finally:
+                    self._put_conn(conn)
+            except Exception:
+                return "scraped_at"  # retry detection next call
+            self._posted_at_col = has
+        return "COALESCE(posted_at, scraped_at)" if self._posted_at_col else "scraped_at"
+
     def get_jobs_page(self, q: str | None = None, experience: str | None = None,
-                      page: int = 1, page_size: int = 100) -> dict:
+                      page: int = 1, page_size: int = 100,
+                      filters: dict | None = None, sort: str | None = None) -> dict:
         """Server-side active-library page (Phase 43).
 
         Flow: canonical + visible base -> search -> experience -> exact COUNT
@@ -870,8 +903,11 @@ class DBClient:
         """
         _page = max(1, int(page))
         _size = max(1, min(100, int(page_size)))
+        from core.services.job_filters import order_by
+        _date = self.jobs_date_col()
         _where, _params, _filtered = self._active_jobs_where(
-            q, experience, include_hidden=False, canonical_only=True)
+            q, experience, include_hidden=False, canonical_only=True,
+            filters=filters, date_col=_date)
         _ = _filtered
         _base = f"FROM jobs WHERE {_where}" if _where else "FROM jobs"
         conn = self._conn()
@@ -880,7 +916,7 @@ class DBClient:
                 cur.execute(f"SELECT COUNT(*) AS n {_base}", tuple(_params))
                 total = int(cur.fetchone()["n"] or 0)
                 cur.execute(
-                    f"SELECT * {_base} ORDER BY scraped_at DESC, id DESC LIMIT %s OFFSET %s",
+                    f"SELECT * {_base} ORDER BY {order_by(sort, _date)} LIMIT %s OFFSET %s",
                     tuple(_params) + (_size, (_page - 1) * _size),
                 )
                 rows = [dict(r) for r in cur.fetchall()]

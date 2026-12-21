@@ -32,13 +32,19 @@ class OpenRouterClient:
         model: Optional[str] = None,
         base_url: Optional[str] = None,
     ):
-        self.api_key = api_key or os.getenv("OPENROUTER_API_KEY", "")
+        self._explicit_key = api_key
         self.model = model or os.getenv("OPENROUTER_MODEL", "openai/gpt-4o")
-        self._available = bool(self.api_key)
+
+    @property
+    def api_key(self) -> str:
+        from core.ai.keys import get_key
+        return self._explicit_key or get_key(self._provider)
+
+    _provider = "openrouter"
 
     @property
     def available(self) -> bool:
-        return self._available
+        return bool(self.api_key)
 
     def invoke(self, prompt: Any, **kwargs) -> _LLMResponse:
         messages = self._normalize_messages(prompt)
@@ -88,10 +94,9 @@ class _GroqFallbackClient(OpenRouterClient):
     """Backward-compatible Groq delegate pointing to AIGateway."""
 
     def __init__(self):
-        super().__init__(
-            api_key=os.getenv("GROQ_API_KEY", ""),
-            model=os.getenv("GROQ_MODEL", "llama-3.1-8b-instant"),
-        )
+        super().__init__(model=os.getenv("GROQ_MODEL", "llama-3.1-8b-instant"))
+
+    _provider = "groq"
 
     def invoke(self, prompt: Any, **kwargs) -> _LLMResponse:
         messages = self._normalize_messages(prompt)

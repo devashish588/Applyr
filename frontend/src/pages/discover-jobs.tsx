@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 import { Link, useSearchParams } from "react-router-dom"
-import { Compass, MapPin, ExternalLink } from "lucide-react"
+import { Compass, MapPin, ExternalLink, Building2, X } from "lucide-react"
 import { motion, AnimatePresence } from "framer-motion"
 import { Topbar } from "@/components/layout/topbar"
 import { useJobDetail, useHideJob, useDiscoverJobs, DISCOVER_PAGE_SIZE } from "@/hooks/use-jobs"
@@ -10,6 +10,7 @@ import { runPipeline, pasteJD } from "@/api/pipeline"
 import { cn, sanitizeCompany, scoreColor, scoreBgColor, scoreLabel, statusLabel, statusColor, truncate } from "@/lib/utils"
 import { useQuery } from "@tanstack/react-query"
 import { fetchJobSourcesForJob } from "@/api/job_sources"
+import { DISCOVER_FILTER_KEYS } from "@/api/jobs"
 import { PriorityBadge } from "@/components/ui/priority-badge"
 import { MatchScore } from "@/components/ui/match-score"
 import type { Job, MatchDetails } from "@/types/api"
@@ -23,19 +24,93 @@ function derivePriority(score: number | null | undefined): string {
 }
 
 const EXPERIENCE_OPTIONS = [
-  { value: "all", label: "All experience levels" },
-  { value: "fresher", label: "Fresher / Entry (0-1 years)" },
-  { value: "intermediate", label: "Intermediate (2-4 years)" },
-  { value: "senior", label: "Senior (5+ years)" },
+  { value: "all", label: "Any experience" },
+  { value: "fresher", label: "Entry (0–1 yrs)" },
+  { value: "intermediate", label: "Mid (2–4 yrs)" },
+  { value: "senior", label: "Senior (5+ yrs)" },
   { value: "unspecified", label: "Not specified" },
 ] as const
+
+// Values must match core/services/job_filters.py (the server whitelists them).
+const JOB_TYPE_OPTIONS = [
+  { value: "all", label: "Any job type" },
+  { value: "fulltime", label: "Full-time" },
+  { value: "newgrad", label: "New grad" },
+  { value: "internship", label: "Internship" },
+] as const
+const POSTED_OPTIONS = [
+  { value: "all", label: "Any time" },
+  { value: "1", label: "Past 24 hours" },
+  { value: "3", label: "Past 3 days" },
+  { value: "7", label: "Past week" },
+  { value: "14", label: "Past 2 weeks" },
+  { value: "30", label: "Past month" },
+] as const
+const LOCATION_OPTIONS = [
+  { value: "all", label: "Anywhere" },
+  { value: "remote", label: "Remote" },
+  { value: "india", label: "India" },
+  { value: "us", label: "United States" },
+  { value: "canada", label: "Canada" },
+  { value: "uk", label: "United Kingdom" },
+  { value: "europe", label: "Europe" },
+] as const
+const CATEGORY_OPTIONS = [
+  { value: "all", label: "All roles" },
+  { value: "software", label: "Software" },
+  { value: "data_ai", label: "Data / ML / AI" },
+  { value: "devops", label: "DevOps / SRE" },
+  { value: "security", label: "Security" },
+  { value: "hardware", label: "Hardware" },
+  { value: "product_design", label: "Product / Design" },
+  { value: "research", label: "Research" },
+  { value: "finance", label: "Finance / Quant" },
+] as const
+const SORT_OPTIONS = [
+  { value: "newest", label: "Newest first" },
+  { value: "oldest", label: "Oldest first" },
+  { value: "company_az", label: "Company A–Z" },
+  { value: "company_za", label: "Company Z–A" },
+] as const
+
+const FILTERS_STORAGE_KEY = "applyr.discover.filters"
+const selectCls = "h-8 rounded-lg border border-border bg-white/[0.02] px-2 text-xs text-text-secondary outline-none transition-colors hover:border-border-hover focus:border-accent/60"
+
+// Same rule as the server's job_type filter: the source's tag, else the title.
+function jobKind(job: Pick<Job, "type" | "title">): "internship" | "newgrad" | null {
+  const t = (job.title || "").toLowerCase()
+  if (job.type === "internship" || /\b(intern|interns|internship|co-?op)\b/.test(t)) return "internship"
+  if (job.type === "newgrad" || /\b(new grad|new graduate|graduate|university grad|early career|entry[- ]level|campus)\b/.test(t)) return "newgrad"
+  return null
+}
+
+function postedAgo(iso: string | null | undefined, now = Date.now()): string | null {
+  if (!iso) return null
+  const t = Date.parse(iso)
+  if (Number.isNaN(t)) return null
+  const days = Math.floor((now - t) / 86_400_000)
+  if (days <= 0) return "today"
+  if (days === 1) return "1d ago"
+  if (days < 30) return `${days}d ago`
+  const months = Math.floor(days / 30)
+  return `${months}mo ago`
+}
 
 export default function DiscoverJobsPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const qParam = searchParams.get("q") || ""
   const expParam = searchParams.get("experience") || "all"
   const pageParam = Math.max(1, parseInt(searchParams.get("page") || "1", 10) || 1)
-  const { data: result, isLoading } = useDiscoverJobs({ q: qParam, experience: expParam, page: pageParam })
+  const jobTypeParam = searchParams.get("job_type") || "all"
+  const postedParam = searchParams.get("posted_within") || "all"
+  const locationParam = searchParams.get("location") || "all"
+  const categoryParam = searchParams.get("category") || "all"
+  const bigTechParam = searchParams.get("big_tech") === "1"
+  const sortParam = searchParams.get("sort") || "newest"
+  const { data: result, isLoading } = useDiscoverJobs({
+    q: qParam, experience: expParam, page: pageParam, job_type: jobTypeParam, posted_within: postedParam,
+    location: locationParam, category: categoryParam, big_tech: bigTechParam, sort: sortParam === "newest" ? undefined : sortParam,
+  })
   const jobs = result?.jobs
   const filteredTotal = result?.filtered_total ?? 0
   const totalPages = result?.total_pages ?? 0
@@ -68,11 +143,12 @@ export default function DiscoverJobsPage() {
       return next
     })
   }
-  const setExperience = (value: string) => {
+  // One setter for every filter; "all"/defaults are removed from the URL.
+  const setFilter = (key: string, value: string) => {
     setSearchParams((prev) => {
       const next = new URLSearchParams(prev)
-      if (!value || value === "all") next.delete("experience")
-      else next.set("experience", value)
+      if (!value || value === "all" || (key === "sort" && value === "newest") || (key === "big_tech" && value !== "1")) next.delete(key)
+      else next.set(key, value)
       next.delete("page")
       return next
     })
@@ -82,12 +158,41 @@ export default function DiscoverJobsPage() {
     setSearchParams((prev) => {
       const next = new URLSearchParams(prev)
       next.delete("q")
-      next.delete("experience")
+      for (const k of DISCOVER_FILTER_KEYS) next.delete(k)
       next.delete("page")
       return next
     })
   }
-  const hasActiveSearch = Boolean(qParam) || (expParam && expParam !== "all")
+  // Remember filters between visits: restore them when /discover opens bare,
+  // and save whatever the URL holds after that.
+  const filterString = DISCOVER_FILTER_KEYS.map((k) => `${k}=${searchParams.get(k) || ""}`).join("&")
+  const [restored, setRestored] = useState(false)
+  useEffect(() => {
+    if (restored) return
+    setRestored(true)
+    if (DISCOVER_FILTER_KEYS.some((k) => searchParams.has(k))) return
+    try {
+      const saved = JSON.parse(localStorage.getItem(FILTERS_STORAGE_KEY) || "{}") as Record<string, string>
+      const keys = Object.keys(saved).filter((k) => (DISCOVER_FILTER_KEYS as readonly string[]).includes(k) && saved[k])
+      if (keys.length) {
+        setSearchParams((prev) => {
+          const next = new URLSearchParams(prev)
+          for (const k of keys) next.set(k, saved[k])
+          return next
+        }, { replace: true })
+      }
+    } catch { /* ignore bad storage */ }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  useEffect(() => {
+    if (!restored) return
+    const saved: Record<string, string> = {}
+    for (const k of DISCOVER_FILTER_KEYS) { const v = searchParams.get(k); if (v) saved[k] = v }
+    try { localStorage.setItem(FILTERS_STORAGE_KEY, JSON.stringify(saved)) } catch { /* storage full/blocked */ }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filterString, restored])
+  const activeFilterCount = DISCOVER_FILTER_KEYS.filter((k) => k !== "sort" && searchParams.has(k)).length
+  const hasActiveSearch = Boolean(qParam) || activeFilterCount > 0
   // Clamp stale page numbers (filter change shrank the universe, or the last
   // job on this page was hidden) to the last valid page — never strand the
   // user on an empty page.
@@ -131,21 +236,63 @@ export default function DiscoverJobsPage() {
                 className="h-8 w-52 rounded-lg border border-border bg-white/[0.02] px-3 text-xs text-text-primary outline-none focus:border-accent/60 placeholder:text-text-faint"
               />
               <select
-                value={expParam}
-                onChange={(e) => setExperience(e.target.value)}
-                aria-label="Filter by experience level"
-                title="Filter by experience level (Not specified = posting states no explicit years)"
-                className="h-8 rounded-lg border border-border bg-white/[0.02] px-2 text-xs text-text-secondary outline-none focus:border-accent/60"
+                value={sortParam}
+                onChange={(e) => setFilter("sort", e.target.value)}
+                aria-label="Sort jobs"
+                className={selectCls}
               >
-                {EXPERIENCE_OPTIONS.map((o) => (
-                  <option key={o.value} value={o.value}>{o.label}</option>
-                ))}
+                {SORT_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
               </select>
-              {hasActiveSearch && (
-                <button onClick={resetSearch} className="rounded-lg border border-border px-2.5 py-1.5 text-[11px] text-text-faint transition-colors hover:text-text-secondary">Reset</button>
-              )}
               <span className="text-[11px] text-text-faint">{matchingCount} opportunities</span>
             </div>
+          </div>
+
+          {/* Filter bar */}
+          <div className="mb-4 flex flex-wrap items-center gap-1.5" role="group" aria-label="Job filters">
+            <select value={jobTypeParam} onChange={(e) => setFilter("job_type", e.target.value)} aria-label="Filter by job type" className={selectCls}>
+              {JOB_TYPE_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
+            <select value={postedParam} onChange={(e) => setFilter("posted_within", e.target.value)} aria-label="Filter by date posted" className={selectCls}>
+              {POSTED_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
+            <select value={locationParam} onChange={(e) => setFilter("location", e.target.value)} aria-label="Filter by location" className={selectCls}>
+              {LOCATION_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
+            <select value={categoryParam} onChange={(e) => setFilter("category", e.target.value)} aria-label="Filter by role category" className={selectCls}>
+              {CATEGORY_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
+            <select
+              value={expParam}
+              onChange={(e) => setFilter("experience", e.target.value)}
+              aria-label="Filter by experience level"
+              title="Filter by experience level (Not specified = posting states no explicit years)"
+              className={selectCls}
+            >
+              {EXPERIENCE_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
+            <button
+              type="button"
+              aria-pressed={bigTechParam}
+              onClick={() => setFilter("big_tech", bigTechParam ? "" : "1")}
+              title="Only big tech companies (FAANG+, e.g. Google, Microsoft, Nvidia, OpenAI)"
+              className={cn(
+                "flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-all active:scale-[0.97]",
+                bigTechParam
+                  ? "border-accent/40 bg-accent/[0.08] text-accent-sub"
+                  : "border-border bg-white/[0.02] text-text-secondary hover:border-border-hover"
+              )}
+            >
+              <Building2 className="h-3.5 w-3.5" />Big tech
+            </button>
+            {hasActiveSearch && (
+              <button
+                type="button"
+                onClick={resetSearch}
+                className="flex h-8 items-center gap-1 rounded-lg px-2 text-[11px] text-text-faint transition-colors hover:text-text-secondary active:scale-[0.97]"
+              >
+                <X className="h-3 w-3" />Clear{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}
+              </button>
+            )}
           </div>
 
           {isLoading ? (
@@ -153,11 +300,19 @@ export default function DiscoverJobsPage() {
               {[1, 2, 3, 4].map((i) => <div key={i} className="h-24 animate-shimmer rounded-xl" />)}
             </div>
           ) : displayJobs.length === 0 ? (
-            <div className="flex flex-col items-center justify-center gap-2 py-16 text-text-muted">
-              <Compass className="h-8 w-8 opacity-15" />
-              <p className="text-[13px]">No opportunities yet</p>
-              <p className="text-[11px] text-text-faint">Click &quot;Run Discovery&quot; to find matching roles</p>
-            </div>
+            hasActiveSearch ? (
+              <div className="flex flex-col items-center justify-center gap-2 py-16 text-text-muted">
+                <Compass className="h-8 w-8 opacity-15" />
+                <p className="text-[13px]">No jobs match these filters</p>
+                <button onClick={resetSearch} className="text-[11px] text-accent-sub transition-colors hover:text-text-primary">Clear filters</button>
+              </div>
+            ) : (
+              <div className="flex flex-col items-center justify-center gap-2 py-16 text-text-muted">
+                <Compass className="h-8 w-8 opacity-15" />
+                <p className="text-[13px]">No opportunities yet</p>
+                <p className="text-[11px] text-text-faint">Click &quot;Run Discovery&quot; to find matching roles</p>
+              </div>
+            )
           ) : (
             <div className="space-y-2">
               <AnimatePresence>
@@ -255,10 +410,16 @@ function JobCard({ job, index, isSelected, onSelect }: { job: Job; index: number
           {(() => { const b = getApplicationBadge((job as any).application_status); return <span className={`rounded-md px-1.5 py-0.5 text-[9px] font-medium ${b.cls}`}>{b.label}{ (job as any).application_status?.applied_at ? ` · ${new Date((job as any).application_status.applied_at).toLocaleDateString()}` : ""}</span> })()}
         </div>
         <div className="mt-0.5 text-[14px] font-medium text-text-primary">{job.title || "Role"}</div>
-        <div className="mt-1.5 flex items-center gap-2 text-[11px] text-text-faint">
-          <span className="flex items-center gap-1"><MapPin className="h-2.5 w-2.5" />{job.location || "Remote"}</span>
+        <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 whitespace-nowrap text-[11px] text-text-faint">
+          <span className="flex min-w-0 max-w-[280px] items-center gap-1" title={job.location || "Remote"}><MapPin className="h-2.5 w-2.5 shrink-0" /><span className="truncate">{job.location || "Remote"}</span></span>
           <span>·</span>
           <span>{job.source || "web"}</span>
+          {(() => { const ago = postedAgo(job.posted_at || job.scraped_at); return ago ? <><span>·</span><span title={job.posted_at ? "Posted" : "Found by Applyr"}>{job.posted_at ? "posted " : "found "}{ago}</span></> : null })()}
+          {(() => { const kind = jobKind(job); return kind ? (
+            <span className={cn("rounded-md px-1.5 py-0.5 text-[9px] font-medium",
+              kind === "internship" ? "bg-amber/[0.08] text-amber" : "bg-green/[0.08] text-green")}>
+              {kind === "internship" ? "Internship" : "New grad"}
+            </span>) : null })()}
           {(job as any).freshness_state && (
             <span className={cn(
               "rounded-md px-1.5 py-0.5 text-[9px] font-medium",

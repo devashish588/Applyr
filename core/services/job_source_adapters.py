@@ -6,6 +6,7 @@ No fabricated jobs. No stealth/CAPTCHA bypass.
 """
 from __future__ import annotations
 
+import html as html_lib
 import json
 import logging
 import re
@@ -35,18 +36,37 @@ FAIL = {
 # public data endpoint (verified by direct request: 200 JSON, no auth needed).
 KNOWN_PUBLIC_API_HOSTS = {"api.ashbyhq.com"}
 
+_ROBOTS_CACHE: dict[str, tuple[float, RobotFileParser | None]] = {}
+_ROBOTS_TTL = 3600.0
+
+def _robots_for(origin: str) -> RobotFileParser | None:
+    """Parsed robots.txt for an origin, cached for an hour. None = no rules apply.
+
+    Fetched with Applyr's own user agent: CDNs such as Cloudflare answer 403 to
+    urllib's default agent, which RobotFileParser.read() would turn into
+    "disallow everything". Per RFC 9309, a 4xx robots.txt means no rules.
+    """
+    import time
+    hit = _ROBOTS_CACHE.get(origin)
+    if hit and time.monotonic() - hit[0] < _ROBOTS_TTL:
+        return hit[1]
+    rp = None
+    try:
+        r = requests.get(f"{origin}/robots.txt", headers={"User-Agent": UA}, timeout=TIMEOUT)
+        if 200 <= r.status_code < 300:
+            rp = RobotFileParser()
+            rp.parse(r.text.splitlines())
+    except Exception:
+        rp = None  # fail-open for availability
+    _ROBOTS_CACHE[origin] = (time.monotonic(), rp)
+    return rp
+
 def _robots_allowed(url: str) -> bool:
     p = urlparse(url)
     if p.netloc.lower() in KNOWN_PUBLIC_API_HOSTS:
         return True
-    try:
-        robots_url = f"{p.scheme}://{p.netloc}/robots.txt"
-        rp = RobotFileParser()
-        rp.set_url(robots_url)
-        rp.read()
-        return rp.can_fetch(UA, url)
-    except Exception:
-        return True  # fail-open for availability, but we still respect explicit disallow
+    rp = _robots_for(f"{p.scheme}://{p.netloc}")
+    return True if rp is None else rp.can_fetch(UA, url)
 
 def _http_get(url: str) -> Tuple[int, str, str | None]:
     """GET url, return (status, text, error_category)."""
@@ -362,7 +382,21 @@ def json_adapter(source) -> Tuple[list[dict], str, str | None, int]:
     except Exception as e:
         return [], "PARSER_ERROR", str(e)[:500], 0
 
-def ats_adapter(source, profile: dict | None = None) -> Tuple[list[dict], str, str | None, int]:
+def _pick(postings, profile, resume_data, board: str):
+    """Keep a board's best postings for this user; see core/services/relevance.py."""
+    from core.services.relevance import rank
+    picked, matched = rank(postings, profile, resume_data)
+    if not picked:
+        why = "matching your target roles" if postings else "listed"
+        return None, ([], "NO_RESULTS", f"{board}: none of {len(postings)} openings {why}", len(postings))
+    return picked, None
+
+def _dated(job: dict, posted: str) -> dict:
+    if posted:
+        job["posted_at"] = posted[:19]
+    return job
+
+def ats_adapter(source, profile: dict | None = None, resume_data: dict | None = None) -> Tuple[list[dict], str, str | None, int]:
     url = source.url
     # Greenhouse: https://boards.greenhouse.io/embed/job_board?for=company  or https://boards-api.greenhouse.io/v1/board/company/jobs
     # Lever: https://api.lever.co/v0/postings/company?mode=json
@@ -389,23 +423,31 @@ def ats_adapter(source, profile: dict | None = None) -> Tuple[list[dict], str, s
                 return [], "UNSUPPORTED", "Could not extract Greenhouse company slug from URL", 0
             # Greenhouse migrated this endpoint from /v1/board/ (singular) to
             # /v1/boards/ (plural) — the old path now 404s for every company.
-            api = f"https://boards-api.greenhouse.io/v1/boards/{company}/jobs"
+            # content=true includes each description (HTML-escaped); without it
+            # the fit scorer only ever saw the title.
+            api = f"https://boards-api.greenhouse.io/v1/boards/{company}/jobs?content=true"
             status, text, cat = _http_get(api)
             if cat:
                 return [], cat, f"Greenhouse API {status} {cat}" if status else cat, 0
             data = json.loads(text)
             jobs_raw = data.get("jobs", []) if isinstance(data, dict) else []
+            from core.services.relevance import Posting
+            postings = [Posting(title=j.get("title") or "",
+                                location=str((j.get("location") or {}).get("name") if isinstance(j.get("location"), dict) else j.get("location") or ""),
+                                posted=str(j.get("first_published") or j.get("updated_at") or ""), raw=j)
+                        for j in jobs_raw if j.get("title")]
+            picked, empty = _pick(postings, profile, resume_data, "Greenhouse")
+            if empty:
+                return empty
             jobs = []
-            for j in jobs_raw[:25]:
-                title = j.get("title") or "Unknown Role"
-                loc = (j.get("location") or {}).get("name") if isinstance(j.get("location"), dict) else j.get("location") or "Remote"
+            for p in picked:
+                j = p.raw
                 link = j.get("absolute_url") or url
-                desc = j.get("content") or ""
-                desc = re.sub(r"<[^>]+>", " ", desc)[:1200]
-                jobs.append(_to_job(title, source.name, link, source.host, snippet=desc, location=str(loc), jd_text=desc))
-            if not jobs:
-                return [], "NO_RESULTS", "Greenhouse returned 0 jobs", 0
-            return jobs, "SUCCESS", None, len(jobs_raw[:25])
+                desc = html_lib.unescape(j.get("content") or "")
+                desc = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", desc)).strip()[:4000]
+                jobs.append(_dated(_to_job(p.title, source.name, link, source.host, snippet=desc,
+                                           location=p.location or "Remote", jd_text=desc), p.posted))
+            return jobs, "SUCCESS", None, len(jobs_raw)
         if "lever.co" in low:
             m = re.search(r"lever\.co/([^/?&#]+)", low)
             company = m.group(1) if m else None
@@ -416,24 +458,37 @@ def ats_adapter(source, profile: dict | None = None) -> Tuple[list[dict], str, s
                     company = path_parts[0]
             if not company:
                 return [], "UNSUPPORTED", "Could not extract Lever company slug", 0
-            api = f"https://api.lever.co/v0/postings/{company}?mode=json&limit=25"
+            api = f"https://api.lever.co/v0/postings/{company}?mode=json"
             status, text, cat = _http_get(api)
             if cat:
                 return [], cat, f"Lever API {status} {cat}" if status else cat, 0
             data = json.loads(text)
             # Lever returns list
             lst = data if isinstance(data, list) else data.get("data") if isinstance(data, dict) else []
+            from core.services.relevance import Posting
+            from datetime import datetime as _dt, timezone as _tz
+            def _lever_date(ms):
+                try:
+                    return _dt.fromtimestamp(int(ms) / 1000, _tz.utc).replace(tzinfo=None).isoformat(timespec="seconds")
+                except (TypeError, ValueError, OSError):
+                    return ""
+            postings = [Posting(title=j.get("text") or j.get("title") or "",
+                                location=str((j.get("categories") or {}).get("location") or j.get("location") or ""),
+                                posted=_lever_date(j.get("createdAt")), raw=j)
+                        for j in (lst or []) if (j.get("text") or j.get("title"))]
+            picked, empty = _pick(postings, profile, resume_data, "Lever")
+            if empty:
+                return empty
             jobs = []
-            for j in (lst or [])[:25]:
-                title = j.get("text") or j.get("title") or "Unknown Role"
-                loc = j.get("categories", {}).get("location") or j.get("location") or "Remote"
+            for p in picked:
+                j = p.raw
                 link = j.get("hostedUrl") or j.get("applyUrl") or j.get("url") or url
-                desc = j.get("description") or j.get("descriptionPlain") or ""
-                desc = re.sub(r"<[^>]+>", " ", desc)[:1200]
-                jobs.append(_to_job(title, source.name, link, source.host, snippet=desc, location=str(loc), jd_text=desc))
-            if not jobs:
-                return [], "NO_RESULTS", "Lever returned 0 jobs", 0
-            return jobs, "SUCCESS", None, len((lst or [])[:25])
+                desc = j.get("descriptionPlain") or re.sub(r"<[^>]+>", " ", j.get("description") or "")
+                lists = " ".join(f"{l.get('text', '')}: {re.sub(r'<[^>]+>', ' ', l.get('content', ''))}" for l in j.get("lists") or [])
+                desc = re.sub(r"\s+", " ", f"{desc} {lists}").strip()[:4000]
+                jobs.append(_dated(_to_job(p.title, source.name, link, source.host, snippet=desc,
+                                           location=p.location or "Remote", jd_text=desc), p.posted))
+            return jobs, "SUCCESS", None, len(lst or [])
         if "ashbyhq.com" in low:
             # jobs.ashbyhq.com/company or jobs.ashbyhq.com/company/<job-id> -> path's first segment is the board name
             path_parts = [p for p in urlparse(url).path.split("/") if p]
@@ -446,21 +501,49 @@ def ats_adapter(source, profile: dict | None = None) -> Tuple[list[dict], str, s
                 return [], cat, f"Ashby API {status} {cat}" if status else cat, 0
             data = json.loads(text)
             jobs_raw = data.get("jobs", []) if isinstance(data, dict) else []
+            from core.services.relevance import Posting
+            def _ashby_loc(j):
+                main = j.get("location") or (j.get("address") or {}).get("postalAddress", {}).get("addressLocality") or ""
+                extra = [s.get("location") for s in j.get("secondaryLocations") or [] if isinstance(s, dict) and s.get("location")]
+                loc = ", ".join([str(main)] + extra[:3]) if main else ", ".join(extra[:3])
+                return f"Remote, {loc}" if j.get("isRemote") and "remote" not in loc.lower() else loc
+            postings = [Posting(title=j.get("title") or "", location=_ashby_loc(j),
+                                posted=str(j.get("publishedAt") or ""), raw=j)
+                        for j in jobs_raw if j.get("title") and j.get("isListed", True)]
+            picked, empty = _pick(postings, profile, resume_data, "Ashby")
+            if empty:
+                return empty
             jobs = []
-            for j in jobs_raw[:25]:
-                title = j.get("title") or "Unknown Role"
-                loc = j.get("location") or (j.get("address") or {}).get("postalAddress", {}).get("addressLocality") or "Remote"
+            for p in picked:
+                j = p.raw
                 link = j.get("jobUrl") or j.get("applyUrl") or url
-                desc = j.get("descriptionHtml") or j.get("descriptionPlain") or ""
-                desc = re.sub(r"<[^>]+>", " ", desc)[:1200]
-                jobs.append(_to_job(title, source.name, link, source.host, snippet=desc, location=str(loc), jd_text=desc))
-            if not jobs:
-                return [], "NO_RESULTS", "Ashby returned 0 jobs", 0
-            return jobs, "SUCCESS", None, len(jobs_raw[:25])
+                desc = j.get("descriptionPlain") or re.sub(r"<[^>]+>", " ", j.get("descriptionHtml") or "")
+                desc = re.sub(r"\s+", " ", desc).strip()[:4000]
+                jobs.append(_dated(_to_job(p.title, source.name, link, source.host, snippet=desc,
+                                           location=p.location or "Remote", jd_text=desc), p.posted))
+            return jobs, "SUCCESS", None, len(jobs_raw)
         # generic ATS fallback: treat as JSON
         return json_adapter(source)
     except Exception as e:
         return [], "PARSER_ERROR", str(e)[:500], 0
+
+def github_list_adapter(source, profile: dict | None = None,
+                        resume_data: dict | None = None) -> Tuple[list[dict], str, str | None, int]:
+    """Community GitHub job lists (SimplifyJobs etc.) — see core/services/github_job_lists.py."""
+    from core.services.github_job_lists import fetch_jobs
+    return fetch_jobs(source, profile, _http_get, resume_data)
+
+def fresherflow_adapter(source, profile: dict | None = None,
+                        resume_data: dict | None = None) -> Tuple[list[dict], str, str | None, int]:
+    """FresherFlow's public catalog of Indian fresher jobs — see core/services/fresherflow_feed.py."""
+    from core.services.fresherflow_feed import fetch_jobs
+    return fetch_jobs(source, profile, _http_get, resume_data)
+
+def jobspy_adapter(source, profile: dict | None = None,
+                   resume_data: dict | None = None) -> Tuple[list[dict], str, str | None, int]:
+    """LinkedIn/Indeed/Naukri/... through JobSpy — see core/services/jobspy_source.py."""
+    from core.services.jobspy_source import fetch_jobs
+    return fetch_jobs(source, profile, resume_data)
 
 def scrapling_http_adapter(source, profile: dict | None = None, resume_data: dict | None = None) -> Tuple[list[dict], str, str | None, int]:
     """Production Scrapling HTTP acquisition (builtin.com + ycombinator.com).
@@ -751,6 +834,12 @@ def dispatch(source, profile: dict | None = None, resume_data: dict | None = Non
         # fallback
         return ([], "UNKNOWN", "Invalid adapter result", 0, [])
     adapter = (source.adapter or "").lower()
+    if "githublist" in adapter:
+        return _norm(github_list_adapter(source, profile, resume_data))
+    if "fresherflow" in adapter:
+        return _norm(fresherflow_adapter(source, profile, resume_data))
+    if "jobspy" in adapter:
+        return _norm(jobspy_adapter(source, profile, resume_data))
     if "search" in adapter:
         return _norm(search_adapter(source, profile or {}, resume_data))
     if "scrapling" in adapter:
@@ -760,7 +849,7 @@ def dispatch(source, profile: dict | None = None, resume_data: dict | None = Non
     if "json" in adapter:
         return _norm(json_adapter(source))
     if "ats" in adapter:
-        return _norm(ats_adapter(source, profile))
+        return _norm(ats_adapter(source, profile, resume_data))
     if "generic" in adapter or "html" in adapter:
         return _norm(generic_html_adapter(source))
     # fallback by source_type
@@ -770,7 +859,13 @@ def dispatch(source, profile: dict | None = None, resume_data: dict | None = Non
     if st == "json":
         return _norm(json_adapter(source))
     if st == "ats":
-        return _norm(ats_adapter(source, profile))
+        return _norm(ats_adapter(source, profile, resume_data))
+    if st in ("github_list", "githublist"):
+        return _norm(github_list_adapter(source, profile, resume_data))
+    if st == "fresherflow":
+        return _norm(fresherflow_adapter(source, profile, resume_data))
+    if st == "jobspy":
+        return _norm(jobspy_adapter(source, profile, resume_data))
     if st == "search":
         return _norm(search_adapter(source, profile or {}, resume_data))
     if st == "scrapling":
@@ -793,6 +888,12 @@ def _mode_to_adapter(mode: str) -> str:
         return "ScraplingHTTPAdapter"
     if m == "PLAYWRIGHT":
         return "PlaywrightAdapter"
+    if m == "GITHUB_LIST":
+        return "GitHubListAdapter"
+    if m == "FRESHERFLOW":
+        return "FresherFlowAdapter"
+    if m == "JOBSPY":
+        return "JobSpyAdapter"
     return "GenericHTMLAdapter"
 
 def dispatch_with_policy(source, profile: dict | None = None, resume_data: dict | None = None) -> tuple[list[dict], str, str | None, str, bool, str | None, int, list]:

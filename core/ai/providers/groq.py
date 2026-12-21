@@ -32,7 +32,6 @@ class GroqProvider(BaseAIProvider):
 
     def __init__(self):
         super().__init__(name="groq")
-        self.api_key = os.getenv("GROQ_API_KEY", "")
         self.model = os.getenv("GROQ_MODEL", "llama-3.1-8b-instant")
         base = os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")
         if base.endswith("/openai/v1"):

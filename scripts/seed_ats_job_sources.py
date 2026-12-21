@@ -15,12 +15,28 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from core.services.github_job_lists import GITHUB_LISTS
 from core.services.job_source_service import get_job_source_service
 
+# Boards were picked for AI/ML/software roles with openings in India; each
+# board is ranked against the user's roles (core/services/relevance.py), so
+# only matching postings are kept. Verified live 2026-12-21.
 GREENHOUSE_BOARDS = [
-    ("https://boards.greenhouse.io/thenewyorktimes", "The New York Times"),
-    ("https://boards.greenhouse.io/forbes", "Forbes"),
-    ("https://boards.greenhouse.io/sothebys", "Sotheby's"),
+    ("https://boards.greenhouse.io/databricks", "Databricks"),
+    ("https://boards.greenhouse.io/anthropic", "Anthropic"),
+    ("https://boards.greenhouse.io/rubrik", "Rubrik"),
+    ("https://boards.greenhouse.io/inmobi", "InMobi"),
+    ("https://boards.greenhouse.io/razorpaysoftwareprivatelimited", "Razorpay"),
+    ("https://boards.greenhouse.io/groww", "Groww"),
+    ("https://boards.greenhouse.io/druva", "Druva"),
+]
+
+# Media/auction boards from the first seed: no software or AI roles near the
+# user. Turned off (not deleted) so their history stays.
+RETIRED_BOARDS = [
+    "https://boards.greenhouse.io/thenewyorktimes",
+    "https://boards.greenhouse.io/forbes",
+    "https://boards.greenhouse.io/sothebys",
 ]
 
 LEVER_BOARDS = [
@@ -29,6 +45,11 @@ LEVER_BOARDS = [
     ("https://jobs.lever.co/thinkahead", "AHEAD"),
     ("https://jobs.lever.co/flowlife", "Flow"),
     ("https://jobs.lever.co/distro", "Distro"),
+    ("https://jobs.lever.co/paytm", "Paytm"),
+    ("https://jobs.lever.co/meesho", "Meesho"),
+    ("https://jobs.lever.co/zeta", "Zeta"),
+    ("https://jobs.lever.co/cred", "CRED"),
+    ("https://jobs.lever.co/fampay", "FamPay"),
 ]
 
 ASHBY_BOARDS = [
@@ -39,6 +60,23 @@ ASHBY_BOARDS = [
     ("https://jobs.ashbyhq.com/posthog", "PostHog"),
     ("https://jobs.ashbyhq.com/runway", "Runway"),
     ("https://jobs.ashbyhq.com/render", "Render"),
+    ("https://jobs.ashbyhq.com/sarvam", "Sarvam AI"),
+    ("https://jobs.ashbyhq.com/elevenlabs", "ElevenLabs"),
+    ("https://jobs.ashbyhq.com/atlan", "Atlan"),
+]
+
+# FresherFlow: verified fresher jobs from Indian company career portals.
+FEEDS = [
+    ("https://cdn.fresherflow.in/feeds/feed-index.json", "FresherFlow — India fresher jobs"),
+]
+
+# Job boards read through JobSpy (core/services/jobspy_source.py), searched by
+# the user's roles near their city. LinkedIn starts off: it blocks quickly
+# (HTTP 429); turn it on in Settings > Job sources if you want it.
+JOBSPY_BOARDS = [
+    ("https://in.indeed.com/jobspy", "Indeed (JobSpy)", True),
+    ("https://www.naukri.com/jobspy", "Naukri (JobSpy)", True),
+    ("https://www.linkedin.com/jobs/jobspy", "LinkedIn (JobSpy)", False),
 ]
 
 # Workday tenants: {tenant}.wd{N}.myworkdayjobs.com/{site}, read via the public
@@ -53,11 +91,27 @@ WORKDAY_BOARDS = [
 def main():
     svc = get_job_source_service()
     added = 0
-    for url, name in GREENHOUSE_BOARDS + LEVER_BOARDS + ASHBY_BOARDS + WORKDAY_BOARDS:
+    # Community GitHub job lists (SimplifyJobs etc.): internship/new-grad
+    # direct apply links, parsed by core/services/github_job_lists.py.
+    lists = [(url, name) for url, (name, _type) in GITHUB_LISTS.items()]
+    for url, name in GREENHOUSE_BOARDS + LEVER_BOARDS + ASHBY_BOARDS + WORKDAY_BOARDS + lists:
         s = svc.upsert(url, name=name, enabled=True)
         print(f"  {s.id:40s} {s.source_role:10s} {s.url}")
         added += 1
-    print(f"\nSeeded/updated {added} ATS job sources.")
+    for url, name in FEEDS:
+        s = svc.upsert(url, name=name, enabled=True)
+        print(f"  {s.id:40s} {s.source_role:10s} {s.url}")
+        added += 1
+    for url, name, enabled in JOBSPY_BOARDS:
+        s = svc.upsert(url, name=name, enabled=enabled, source_type="jobspy")
+        print(f"  {s.id:40s} {s.source_role:10s} {s.url}{'' if enabled else '  (off)'}")
+        added += 1
+    retired = 0
+    for s in svc.list_sources():
+        if s.url.rstrip("/") in RETIRED_BOARDS and s.enabled:
+            svc.set_enabled(s.id, False)
+            retired += 1
+    print(f"\nSeeded/updated {added} job sources; turned off {retired} retired boards.")
 
 
 if __name__ == "__main__":

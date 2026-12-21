@@ -15,9 +15,13 @@ export function useDiscoverJobs(params: JobListParams & { page?: number }) {
   const q = (params.q || "").trim()
   const experience = params.experience || "all"
   const page = Math.max(1, params.page || 1)
+  const filters = {
+    job_type: params.job_type, posted_within: params.posted_within, location: params.location,
+    category: params.category, big_tech: params.big_tech, sort: params.sort,
+  }
   return useQuery({
-    queryKey: ["jobs", "discover", q, experience, page],
-    queryFn: () => fetchJobsMeta({ q, experience, page, page_size: DISCOVER_PAGE_SIZE }),
+    queryKey: ["jobs", "discover", q, experience, page, filters],
+    queryFn: () => fetchJobsMeta({ q, experience, page, page_size: DISCOVER_PAGE_SIZE, ...filters }),
     placeholderData: (prev) => prev,
   })
 }
