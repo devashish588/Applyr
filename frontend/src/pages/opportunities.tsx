@@ -26,7 +26,7 @@ export default function OpportunitiesPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const companyParam = searchParams.get("company") || ""
   const pageParam = Math.max(1, parseInt(searchParams.get("page") || "1", 10) || 1)
-  const { data: jobs, isLoading } = useJobs()
+  const { data: jobs, isLoading, isError } = useJobs()
   const { data: prioritized } = usePrioritizedJobs(sortBy === "priority", { company: companyParam, page: pageParam })
   const updateCompany = useUpdateJobCompany()
   // Server-side company filter + pagination (Phase 44): the feed ranks the
@@ -128,6 +128,12 @@ export default function OpportunitiesPage() {
           <div className="flex h-full items-center justify-center text-text-muted">
             <Spinner label="Loading applications…" />
           </div>
+        ) : isError ? (
+          <EmptyState
+            icon={Briefcase}
+            title="Couldn't load applications"
+            description="Check your connection and try again."
+          />
         ) : jobs && jobs.length === 0 ? (
           <EmptyState
             icon={Briefcase}

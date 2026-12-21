@@ -230,6 +230,8 @@ function JobCard({ job, index, isSelected, onSelect }: { job: Job; index: number
       initial={{ opacity: 0, y: 4 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ delay: index * 0.015, duration: 0.2 }}
+      whileHover={{ y: -2 }}
+      whileTap={{ scale: 0.99 }}
       onClick={onSelect}
       className={cn(
         "flex cursor-pointer items-start gap-3.5 rounded-xl border p-4 transition-all duration-150",

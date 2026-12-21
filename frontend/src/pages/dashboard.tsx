@@ -13,7 +13,7 @@ import { PriorityBadge } from "@/components/ui/priority-badge"
 import { Link } from "react-router-dom"
 
 export default function DashboardPage() {
-  const { analytics, status, resume, email, isLoading } = useDashboard()
+  const { analytics, status, resume, email, isLoading, error } = useDashboard()
   const { start } = usePipeline()
   const navigate = useNavigate()
 
@@ -42,6 +42,18 @@ export default function DashboardPage() {
               <div key={i} className="h-20 w-full animate-shimmer rounded-xl" />
             ))}
           </div>
+        </div>
+      </>
+    )
+  }
+
+  if (error) {
+    return (
+      <>
+        <Topbar title="Home" icon={<Home className="h-4 w-4" />} />
+        <div className="p-12 max-w-md mx-auto text-center space-y-3">
+          <p className="text-sm text-text-primary">Couldn't load your dashboard.</p>
+          <p className="text-xs text-text-muted">Check your connection and try again.</p>
         </div>
       </>
     )

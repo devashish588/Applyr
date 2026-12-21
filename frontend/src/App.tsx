@@ -1,5 +1,6 @@
 import { BrowserRouter, Routes, Route } from "react-router-dom"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { ErrorBoundary } from "@/components/error-boundary"
 import { AppLayout } from "@/components/layout/app-layout"
 import DashboardPage from "@/pages/dashboard"
 import DiscoverJobsPage from "@/pages/discover-jobs"
@@ -30,6 +31,7 @@ const queryClient = new QueryClient({
 
 export default function App() {
   return (
+    <ErrorBoundary>
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
         <Routes>
@@ -54,6 +56,7 @@ export default function App() {
         </Routes>
       </BrowserRouter>
     </QueryClientProvider>
+    </ErrorBoundary>
   )
 }
 

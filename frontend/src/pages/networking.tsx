@@ -5,7 +5,7 @@ import { useRecruiters } from "@/hooks/use-recruiters"
 import { cn, sanitizeCompany } from "@/lib/utils"
 
 export default function NetworkingPage() {
-  const { data, isLoading } = useRecruiters()
+  const { data, isLoading, isError } = useRecruiters()
   const recruiters = data?.recruiters || []
 
   return (
@@ -25,6 +25,11 @@ export default function NetworkingPage() {
 
           {isLoading ? (
             <div className="space-y-3">{[1, 2, 3].map((i) => <div key={i} className="h-14 animate-pulse rounded-xl bg-white/[0.02]" />)}</div>
+          ) : isError ? (
+            <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-border/60 bg-bg-secondary py-16 text-center">
+              <p className="text-sm font-medium text-text-primary">Couldn't load recruiter contacts.</p>
+              <p className="text-xs text-text-muted">Check your connection and try again.</p>
+            </div>
           ) : recruiters.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-border/60 bg-bg-secondary py-16 text-center">
               <Users className="h-8 w-8 text-text-faint" />

@@ -1,5 +1,6 @@
 import { cn } from "@/lib/utils"
 import type { LucideIcon } from "lucide-react"
+import { AnimatedNumber } from "./animated-number"
 
 interface StatCardProps {
   label: string
@@ -21,8 +22,8 @@ export function StatCard({ label, value, sub, icon: Icon, className }: StatCardP
         {Icon && <Icon className="h-3.5 w-3.5 opacity-50" />}
         {label}
       </div>
-      <div className="text-[24px] font-semibold leading-tight tracking-tight text-text-primary">
-        {value}
+      <div className="text-[24px] font-semibold leading-tight tracking-tight text-text-primary tabular-nums">
+        <AnimatedNumber value={value} />
       </div>
       {sub && <div className="mt-1 text-[11px] text-text-faint">{sub}</div>}
     </div>
