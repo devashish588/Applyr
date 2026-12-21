@@ -76,6 +76,110 @@ def _http_get(url: str) -> Tuple[int, str, str | None]:
             return 0, "", "NETWORK"
         return 0, "", "NETWORK"
 
+def _http_json(method: str, url: str, body: dict | None = None, check_robots: bool = True) -> Tuple[int, dict | None, str | None]:
+    """JSON request (GET or POST) with the same robots/UA/error categories as _http_get.
+    Pass check_robots=False only when the caller already checked robots for this path."""
+    if check_robots and not _robots_allowed(url):
+        return 0, None, "ROBOTS_DISALLOWED"
+    try:
+        r = requests.request(method, url, json=body, timeout=TIMEOUT,
+                             headers={"User-Agent": UA, "Accept": "application/json", "Content-Type": "application/json"})
+    except Timeout:
+        return 0, None, "TIMEOUT"
+    except RequestException:
+        return 0, None, "NETWORK"
+    if r.status_code == 429:
+        return r.status_code, None, "RATE_LIMITED"
+    if r.status_code in (401, 403):
+        return r.status_code, None, "AUTH_REQUIRED"
+    if r.status_code >= 400:
+        return r.status_code, None, "HTTP_ERROR"
+    try:
+        return r.status_code, r.json(), None
+    except ValueError:
+        return r.status_code, None, "PARSER_ERROR"
+
+# Workday career sites: https://{tenant}.wd{N}.myworkdayjobs.com/[{locale}/]{site}[/job/...]
+# back their UI with an undocumented but public JSON API at /wday/cxs/{tenant}/{site}/.
+# The list endpoint rejects limit > 20 with HTTP 400, so it pages in 20s.
+WORKDAY_PAGE = 20
+WORKDAY_MAX_JOBS = 25
+_LOCALE_RE = re.compile(r"^[a-z]{2}-[A-Z]{2}$")
+
+def _workday_parts(url: str) -> tuple[str, str, str] | None:
+    """Return (base, tenant, site) from any Workday careers or cxs URL."""
+    p = urlparse(url)
+    hm = re.match(r"^([^.]+)\.wd\d+\.myworkdayjobs\.com$", p.netloc.lower())
+    if not hm:
+        return None
+    tenant = hm.group(1)
+    parts = [s for s in p.path.split("/") if s]
+    if len(parts) >= 3 and parts[0] == "wday" and parts[1] == "cxs":
+        return f"{p.scheme}://{p.netloc}", parts[2], parts[3] if len(parts) > 3 else ""
+    if parts and _LOCALE_RE.match(parts[0]):
+        parts = parts[1:]
+    if not parts:
+        return None
+    return f"{p.scheme}://{p.netloc}", tenant, parts[0]
+
+def _workday_search_terms(profile: dict | None) -> list[str]:
+    roles = ((profile or {}).get("job_preferences") or {}).get("target_roles") or []
+    names = [r.get("role", "") if isinstance(r, dict) else str(r) for r in roles]
+    return [n for n in names if n][:2]
+
+def _workday_fetch(source, profile: dict | None) -> Tuple[list[dict], str, str | None, int]:
+    parts = _workday_parts(source.url)
+    if not parts or not parts[2]:
+        return [], "UNSUPPORTED", "Could not extract Workday tenant/site from URL", 0
+    base, tenant, site = parts
+    cxs = f"{base}/wday/cxs/{tenant}/{site}"
+    # One robots.txt check for the whole tenant API instead of one per request.
+    if not _robots_allowed(f"{cxs}/jobs"):
+        return [], "ROBOTS_DISALLOWED", "ROBOTS_DISALLOWED", 0
+    postings: list[dict] = []
+    seen: set[str] = set()
+    # Search by the user's target roles first; fall back to the newest postings.
+    for term in _workday_search_terms(profile) + [""]:
+        offset = 0
+        while len(postings) < WORKDAY_MAX_JOBS:
+            status, data, cat = _http_json("POST", f"{cxs}/jobs", {
+                "appliedFacets": {}, "limit": WORKDAY_PAGE, "offset": offset, "searchText": term}, check_robots=False)
+            if cat:
+                if postings:
+                    break  # keep what we already have
+                return [], cat, f"Workday API {status} {cat}" if status else cat, 0
+            page = (data or {}).get("jobPostings") or []
+            for jp in page:
+                path = jp.get("externalPath")
+                if path and path not in seen:
+                    seen.add(path)
+                    postings.append(jp)
+            offset += WORKDAY_PAGE
+            if len(page) < WORKDAY_PAGE or offset >= ((data or {}).get("total") or 0):
+                break
+        if postings:
+            break
+    postings = postings[:WORKDAY_MAX_JOBS]
+    jobs = []
+    for jp in postings:
+        path = jp["externalPath"]
+        title = jp.get("title") or "Unknown Role"
+        loc = jp.get("locationsText") or "Remote"
+        link = f"{base}/{site}{path}"
+        desc = ""
+        _, detail, dcat = _http_json("GET", f"{cxs}{path}", check_robots=False)
+        if not dcat and detail:
+            info = detail.get("jobPostingInfo") or {}
+            link = info.get("externalUrl") or link
+            loc = info.get("location") or loc
+            desc = re.sub(r"<[^>]+>", " ", info.get("jobDescription") or "")
+            desc = re.sub(r"\s+", " ", desc).strip()[:1200]
+        jobs.append(_to_job(title, source.name, link, source.host, snippet=desc, location=str(loc), jd_text=desc))
+        time.sleep(0.15)  # be gentle: Workday tenants rate-limit bursts
+    if not jobs:
+        return [], "NO_RESULTS", "Workday returned 0 jobs", 0
+    return jobs, "SUCCESS", None, len(postings)
+
 def _to_job(title: str, company: str, url: str, source: str, snippet: str = "", location: str = "Remote", jd_text: str = "") -> dict:
     return {
         "title": (title or "Unknown Role").strip()[:200],
@@ -258,12 +362,14 @@ def json_adapter(source) -> Tuple[list[dict], str, str | None, int]:
     except Exception as e:
         return [], "PARSER_ERROR", str(e)[:500], 0
 
-def ats_adapter(source) -> Tuple[list[dict], str, str | None, int]:
+def ats_adapter(source, profile: dict | None = None) -> Tuple[list[dict], str, str | None, int]:
     url = source.url
     # Greenhouse: https://boards.greenhouse.io/embed/job_board?for=company  or https://boards-api.greenhouse.io/v1/board/company/jobs
     # Lever: https://api.lever.co/v0/postings/company?mode=json
     low = url.lower()
     try:
+        if "myworkdayjobs.com" in low:
+            return _workday_fetch(source, profile)
         if "greenhouse.io" in low:
             # extract company slug
             m = re.search(r"greenhouse\.io/(?:embed/job_board\?for=|v1/boards?/)([^/?&#]+)", low)
@@ -654,7 +760,7 @@ def dispatch(source, profile: dict | None = None, resume_data: dict | None = Non
     if "json" in adapter:
         return _norm(json_adapter(source))
     if "ats" in adapter:
-        return _norm(ats_adapter(source))
+        return _norm(ats_adapter(source, profile))
     if "generic" in adapter or "html" in adapter:
         return _norm(generic_html_adapter(source))
     # fallback by source_type
@@ -664,7 +770,7 @@ def dispatch(source, profile: dict | None = None, resume_data: dict | None = Non
     if st == "json":
         return _norm(json_adapter(source))
     if st == "ats":
-        return _norm(ats_adapter(source))
+        return _norm(ats_adapter(source, profile))
     if st == "search":
         return _norm(search_adapter(source, profile or {}, resume_data))
     if st == "scrapling":
