@@ -29,6 +29,8 @@ from dotenv import load_dotenv
 
 from flask import Flask, Response, jsonify, request, session, redirect, stream_with_context, render_template, send_from_directory
 from flask_cors import CORS
+from flask_limiter import Limiter
+from flask_limiter.util import get_remote_address
 from werkzeug.utils import secure_filename
 from psycopg2.extras import RealDictCursor
 
@@ -56,10 +58,29 @@ CORS(
 )
 app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024
 app.config["UPLOAD_FOLDER"]      = os.getenv("UPLOAD_DIR", str(ROOT / "uploads"))
-app.config["SECRET_KEY"]         = os.getenv("SECRET_KEY", "dev-secret-change-me")
+
+_DEV_SECRET_KEY = "dev-secret-change-me"
+_secret_key = os.getenv("SECRET_KEY", _DEV_SECRET_KEY)
+# REQUIRE_AUTH=true marks a real public deployment (see below) — the one case
+# where a forgeable session cookie / Fernet key actually matters. Fail loudly
+# rather than silently signing cookies and encrypting BYOK keys with a secret
+# that's checked into this repo.
+if os.getenv("REQUIRE_AUTH", "false").lower() == "true" and _secret_key == _DEV_SECRET_KEY:
+    raise RuntimeError(
+        "REQUIRE_AUTH is true but SECRET_KEY is unset (or still the dev default). "
+        "Set a real random SECRET_KEY before running with public signups enabled."
+    )
+app.config["SECRET_KEY"] = _secret_key
 # Cross-site cookie config for prod (separate frontend/backend hosts); dev proxy stays "Lax".
 app.config["SESSION_COOKIE_SAMESITE"] = os.getenv("SESSION_COOKIE_SAMESITE", "Lax")
 app.config["SESSION_COOKIE_SECURE"]   = os.getenv("SESSION_COOKIE_SECURE", "false").lower() == "true"
+
+limiter = Limiter(
+    get_remote_address,
+    app=app,
+    default_limits=["200 per hour"],
+    storage_uri="memory://",
+)
 
 # Routes that work without a logged-in session. Everything else under /api/*
 # requires auth (Phase 2: Google OAuth, no passwords). Non-API routes (static
@@ -90,11 +111,24 @@ def _require_login():
 
 
 @app.route("/api/healthz")
+@limiter.exempt
 def healthz():
+    try:
+        db = get_db()
+        conn = db._conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT 1")
+        finally:
+            db._put_conn(conn)
+    except Exception:
+        logger.exception("[healthz] DB connectivity check failed")
+        return jsonify({"status": "error", "detail": "database unreachable"}), 503
     return jsonify({"status": "ok"}), 200
 
 
 @app.route("/api/auth/login")
+@limiter.limit("20 per hour")
 def auth_login():
     flow = auth_service.build_auth_flow()
     authorization_url, state = flow.authorization_url(
@@ -106,6 +140,7 @@ def auth_login():
 
 
 @app.route("/api/auth/callback")
+@limiter.limit("20 per hour")
 def auth_callback():
     state = session.get("oauth_state")
     if not state or request.args.get("state") != state:
@@ -2760,6 +2795,7 @@ def api_application_timeline(app_id):
 
 
 @app.route("/api/applications/studio/<int:job_id>", methods=["POST", "GET"])
+@limiter.limit("30 per hour", methods=["POST"])
 def api_application_studio(job_id):
     """Application Studio — per-job preparation workspace (Phase 10). POST generates, GET returns latest."""
     if request.method == "GET":
@@ -2803,6 +2839,7 @@ def api_application_studio(job_id):
 
 
 @app.route("/api/applications/studio/<int:job_id>/chat", methods=["GET", "POST"])
+@limiter.limit("60 per hour", methods=["POST"])
 def api_studio_chat(job_id):
     """Chat-based refinement of a studio run's cover letter."""
     from core.services.studio_service import get_studio_service
@@ -3467,6 +3504,7 @@ def api_candidate_intelligence():
 
 
 @app.route("/api/copilot/chat", methods=["POST"])
+@limiter.limit("60 per hour")
 def api_copilot_chat():
     try:
         data = request.get_json(silent=True) or {}
@@ -3508,6 +3546,7 @@ def api_copilot_chat():
 
 
 @app.route("/api/interview/prep", methods=["POST"])
+@limiter.limit("30 per hour")
 def api_interview_prep():
     try:
         data = request.get_json(silent=True) or {}
@@ -3555,6 +3594,7 @@ def api_interview_prep():
 
 
 @app.route("/api/interview/evaluate", methods=["POST"])
+@limiter.limit("30 per hour")
 def api_interview_evaluate():
     try:
         data = request.get_json(silent=True) or {}

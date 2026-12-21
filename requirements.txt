@@ -53,5 +53,8 @@ tenacity>=8.2.3
 # PDF generation
 reportlab>=4.0.0
 
+# Rate limiting
+flask-limiter>=4.1.0
+
 # Testing (needed in CI, which installs only from this file)
 pytest>=9.0.0
