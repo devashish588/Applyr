@@ -258,14 +258,30 @@ class ResumeParserService:
         if sections_missing:
             self.log.append(f"Level 2: Missing sections: {sections_missing}")
 
-        # Level 3: LLM Structuring
-        structured = self._level3_llm_structure(raw_text, sections)
+        # Level 3: layout-aware structuring (fonts, dates, links), then the model only if needed
+        layout, layout_conf = self._layout_parse(path_obj)
+        if layout and layout_conf >= 75:
+            structured = layout
+            self.log.append(f"Level 3: layout parser used (confidence {layout_conf}%, coverage {layout.get('coverage')}%)")
+        else:
+            structured = self._level3_llm_structure(raw_text, sections)
+            for k, v in (layout or {}).items():
+                if v and not structured.get(k):
+                    structured[k] = v
+            if layout:
+                self.log.append(f"Level 3: layout parser confidence {layout_conf}% too low; model output used, gaps filled")
         self.log.append(f"Level 3: Extracted name={structured.get('name')}, "
                         f"skills={len(structured.get('skills', []))}, "
                         f"experience={len(structured.get('experience', []))}")
 
         # Level 4: Validation
         evidence, confidence = self._level4_validate(structured, sections)
+        if structured is layout:
+            confidence = layout_conf
+            for k in layout.get("sections_detected", []):
+                if k not in sections_detected:
+                    sections_detected.append(k)
+            sections_missing = [k for k in sections_missing if k not in sections_detected]
         self.extraction_stats["confidence"] = confidence
         self.log.append(f"Level 4: Confidence={confidence}%")
 
@@ -288,6 +304,17 @@ class ResumeParserService:
         self._save_resume_cache(resume, str(path_obj))
         
         return resume
+
+    def _layout_parse(self, path: Path) -> Tuple[Dict[str, Any], int]:
+        """Deterministic parse from the document's layout; ({}, 0) when it can't run."""
+        try:
+            from core.services import resume_layout
+            parsed = resume_layout.parse_file(str(path))
+            return parsed, resume_layout.confidence(parsed)
+        except Exception as e:
+            logger.warning("[resume_parser] layout parser failed: %s", e)
+            self.log.append(f"Layout parser failed: {type(e).__name__}")
+            return {}, 0
 
     def parse_file(self, path: str) -> Resume:
         """Alias for parse()."""
@@ -1083,12 +1110,12 @@ class ResumeParserService:
             all_text += sections["skills"] + " "
         all_text += " ".join(structured.get("skills", [])) + " "
         all_text += " ".join(
-            e.get("title", "") + " " + e.get("description", "")
-            for e in structured.get("experience", [])
+            (e.get("title") or "") + " " + (e.get("description") or "")
+            for e in structured.get("experience") or []
         )
         all_text += " ".join(
-            p.get("name", "") + " " + p.get("description", "")
-            for p in structured.get("projects", [])
+            (p.get("name") or "") + " " + (p.get("description") or "")
+            for p in structured.get("projects") or []
         )
         all_text_lower = all_text.lower()
 
@@ -1108,6 +1135,24 @@ class ResumeParserService:
                 raw = keyword_hits / len(keywords) * 100
                 bonus = (skill_hits / len(keywords)) * 20  # up to +20 for declared skills
                 roles_found[role] = min(100, raw + bonus)
+
+        # The roles a person writes under their name, and their latest titles, are the strongest signal.
+        stated = " ".join([structured.get("headline") or ""] +
+                          [e.get("title") or "" for e in (structured.get("experience") or [])[:2]]).lower()
+        for pattern, role in (
+            (r"\b(ai|llm|ml|machine learning|genai|generative ai)\b[^|]*\b(engineer|developer|sde)\b", "ml engineer"),
+            (r"\bai\s+sde\b|\bsde\b|software (engineer|developer)", "software engineer"),
+            (r"\bbackend\b", "backend engineer"),
+            (r"full[\s-]?stack", "full stack engineer"),
+            (r"\bfrontend\b|front[\s-]end", "frontend engineer"),
+            (r"data scientist", "data scientist"),
+            (r"data engineer", "data engineer"),
+            (r"data analyst", "data analyst"),
+            (r"devops|sre\b|site reliability", "devops engineer"),
+            (r"product manager", "product manager"),
+        ):
+            if re.search(pattern, stated):
+                roles_found[role] = max(roles_found.get(role, 0), 100)
 
         # Sort by score descending, keep roles above 25%, take top 5
         sorted_roles = sorted(roles_found.items(), key=lambda x: x[1], reverse=True)
@@ -1203,7 +1248,7 @@ class ResumeParserService:
     ) -> Resume:
         """Assemble the final Resume model from all parsed data."""
         skills = structured.get("skills", [])
-        skills_categorized = self.extract_skills_categorized(skills)
+        skills_categorized = structured.get("skills_categorized") or self.extract_skills_categorized(skills)
         quality_score, quality_breakdown = self._compute_quality_score(structured)
         scored_roles = getattr(self, '_scored_roles', [])
 
@@ -1214,6 +1259,10 @@ class ResumeParserService:
             linkedin=structured.get("linkedin"),
             github=structured.get("github"),
             portfolio=structured.get("portfolio"),
+            headline=structured.get("headline"),
+            summary=structured.get("summary"),
+            location=structured.get("location"),
+            links=structured.get("links") or [],
             skills=skills,
             skills_categorized=skills_categorized,
             experience=structured.get("experience", []),

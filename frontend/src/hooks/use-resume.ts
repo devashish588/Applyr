@@ -1,5 +1,5 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query"
-import { fetchResumeStatus, fetchParsedResume, fetchResumeSkills, fetchResumeRoles, fetchResumeExperience, fetchResumeEducation, fetchResumeHealth, uploadResume, updateResumeStructured } from "@/api/resume"
+import { fetchResumeStatus, fetchParsedResume, fetchResumeSkills, fetchResumeRoles, fetchResumeExperience, fetchResumeEducation, fetchResumeHealth, uploadResume, updateResumeStructured, reparseResume } from "@/api/resume"
 
 export function useResumeStatus() {
   return useQuery({ queryKey: ["resumeStatus"], queryFn: fetchResumeStatus })
@@ -54,6 +54,18 @@ export function useUploadResume() {
       queryClient.invalidateQueries({ queryKey: ["resumeSkills"] })
       queryClient.invalidateQueries({ queryKey: ["resumeRoles"] })
       queryClient.invalidateQueries({ queryKey: ["analytics"] })
+    },
+  })
+}
+
+export function useReparseResume() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: reparseResume,
+    onSuccess: () => {
+      for (const k of ["resumeStatus", "parsedResume", "resumeSkills", "resumeRoles", "resumeExperience", "resumeEducation", "resumeHealth", "analytics"]) {
+        queryClient.invalidateQueries({ queryKey: [k] })
+      }
     },
   })
 }

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Wand2, Upload, FileText, Shield, Zap, BookOpen, GraduationCap, Code, Sparkles, CheckCircle2 } from "lucide-react"
 import { motion } from "framer-motion"
 import { Topbar } from "@/components/layout/topbar"
-import { useResumeStatus, useParsedResume, useResumeSkills, useResumeExperience, useResumeEducation, useResumeHealth, useUploadResume, useSaveResume } from "@/hooks/use-resume"
+import { useResumeStatus, useParsedResume, useResumeSkills, useResumeExperience, useResumeEducation, useResumeHealth, useUploadResume, useSaveResume, useReparseResume } from "@/hooks/use-resume"
 import { useJobs } from "@/hooks/use-jobs"
 import { useAnalytics } from "@/hooks/use-dashboard"
 import { Button, Badge, Input } from "@/components/ui"
@@ -16,6 +16,7 @@ export default function ResumeStudioPage() {
   const { data: education } = useResumeEducation()
   const { data: health } = useResumeHealth()
   const uploadMutation = useUploadResume()
+  const reparse = useReparseResume()
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [isDragging, setIsDragging] = useState(false)
 
@@ -140,7 +141,13 @@ export default function ResumeStudioPage() {
                         <div className="text-base font-bold font-mono text-accent mt-0.5">{qualityScore}</div>
                       </div>
                     )}
+                    <div className="ml-auto self-end">
+                      <Button size="xs" variant="ghost" loading={reparse.isPending} onClick={() => reparse.mutate()}>
+                        Re-read resume
+                      </Button>
+                    </div>
                   </div>
+                  {reparse.isError && <p className="text-[11px] text-coral">Couldn't read the resume again. Try uploading it.</p>}
                 </div>
               ) : (
                 <p className="text-xs text-text-faint">Upload a resume document to generate your profile.</p>
@@ -225,10 +232,10 @@ export default function ResumeStudioPage() {
               </div>
               {experience && experience.length > 0 ? (
                 <div className="space-y-3 pt-1">
-                  {experience.slice(0, 4).map((exp, i) => (
+                  {experience.map((exp, i) => (
                     <div key={i} className="text-xs space-y-0.5 border-b border-border/40 pb-2 last:border-0 last:pb-0">
                       <div className="font-semibold text-text-primary">{(exp as any).title || (exp as any).role || "Role"}</div>
-                      <div className="text-[11px] text-text-muted">{(exp as any).company || ""} {(exp as any).duration ? `· ${(exp as any).duration}` : ""}</div>
+                      <div className="text-[11px] text-text-muted">{(exp as any).company || ""}{(exp as any).location ? ` (${(exp as any).location})` : ""} {((exp as any).duration || [(exp as any).start_date, (exp as any).end_date].filter(Boolean).join(" – ")) ? `· ${(exp as any).duration || [(exp as any).start_date, (exp as any).end_date].filter(Boolean).join(" – ")}` : ""}</div>
                     </div>
                   ))}
                 </div>

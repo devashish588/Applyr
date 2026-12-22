@@ -155,6 +155,10 @@ class Resume(BaseModel):
     linkedin: Optional[str] = None
     github: Optional[str] = None
     portfolio: Optional[str] = None
+    headline: Optional[str] = None
+    summary: Optional[str] = None
+    location: Optional[str] = None
+    links: List[str] = Field(default_factory=list)
     skills: List[str] = Field(default_factory=list)
     skills_categorized: Dict[str, List[str]] = Field(default_factory=dict)
     experience: List[Dict[str, Any]] = Field(default_factory=list)

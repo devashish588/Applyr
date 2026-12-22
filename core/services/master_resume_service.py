@@ -383,6 +383,27 @@ class MasterResumeService:
             except Exception:
                 pass
 
+    def reparse_active(self, user_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
+        """Parse the active resume's stored file again with the current parser."""
+        rec = self.get_active(user_id)
+        if not rec or not rec.get("stored_path") or not Path(rec["stored_path"]).exists():
+            return None
+        from agents.resume_parser_agent import ResumeParserAgent
+        parsed = ResumeParserAgent().parse_file(str(rec["stored_path"])).model_dump()
+        conn = _conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """UPDATE resumes SET status='READY', parsed_at=%s, parse_error=NULL,
+                       parsed_json=%s, skills_json=%s, roles_json=%s WHERE id=%s""",
+                    (_now(), json.dumps(parsed, default=str), json.dumps(parsed.get("skills") or []),
+                     json.dumps(parsed.get("roles") or []), rec["id"]),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+        return self.get_active(user_id)
+
     # ── Phase 41: structured manual editing (parser untouched) ──
 
     # Editable sections mirror the stored parsed_json shape exactly; unknown

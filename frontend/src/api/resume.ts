@@ -94,3 +94,8 @@ export function resumeFileUrl(id: number): string {
   const base = (import.meta.env.VITE_API_URL || "").replace(/\/$/, "")
   return `${base}/api/resume/file/${id}`
 }
+
+export async function reparseResume(): Promise<Record<string, unknown>> {
+  const { data } = await client.post("/api/resume/reparse", {}, { timeout: 120000 })
+  return data
+}

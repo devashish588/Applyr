@@ -8,7 +8,10 @@ export function StatusBar() {
   const { isRunning, currentPct, currentMsg, events, error } = usePipelineStore()
 
   const _pct = Number.isFinite(Number(currentPct)) ? Number(currentPct) : 0
+  const last = events[events.length - 1]
+  const blocked = !isRunning && !error && last?.step === "blocked"
   const status = error ? { icon: XCircle, color: "text-red/80", label: "Error" }
+    : blocked ? { icon: Activity, color: "text-amber", label: "Busy" }
     : isRunning ? { icon: Loader2, color: "text-accent-sub", label: "Running" }
     : _pct >= 100 || events.some((e) => e.step === "done") ? { icon: CheckCircle2, color: "text-green/80", label: "Done" }
     : { icon: Activity, color: "text-text-faint", label: "Idle" }
@@ -21,6 +24,9 @@ export function StatusBar() {
       <div className="flex min-w-0 flex-1 items-center gap-2">
         <StatusIcon className={cn("h-3 w-3 shrink-0", status.color, isRunning && "animate-spin")} />
         <span className={cn("shrink-0 font-medium", status.color)}>{status.label}</span>
+        {!isRunning && (error || blocked) && (
+          <span className="min-w-0 truncate text-text-muted" title={error || last?.msg}>{error || last?.msg}</span>
+        )}
         {isRunning && (
           <>
             <span className="h-[3px] w-24 shrink-0 overflow-hidden rounded-full bg-white/[0.04]">

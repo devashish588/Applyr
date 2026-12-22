@@ -490,7 +490,7 @@ def _load_profile_for_match() -> Profile:
 
     # Try to enhance with resume data
     try:
-        resume_data = get_db().get_resume_data()
+        resume_data = _active_resume_record() or get_db().get_resume_data()
         if resume_data:
             roles = resume_data.get("roles_json", [])
             if roles and not profile.inferred_roles:
@@ -516,7 +516,7 @@ def _build_match_service() -> MatchService:
     # Try to build Resume model from resume_data
     resume = None
     try:
-        resume_data = get_db().get_resume_data()
+        resume_data = _active_resume_record() or get_db().get_resume_data()
         if resume_data and resume_data.get("parsed_json"):
             parsed = resume_data["parsed_json"]
             if isinstance(parsed, dict):
@@ -938,7 +938,7 @@ def _build_search_query(roles: list[str], skills: list[str]) -> str:
 def api_resume_status():
     resume_dir = ROOT / "resume"
     # Check if resume is parsed in DB
-    data = get_db().get_resume_data()
+    data = _active_resume_record() or get_db().get_resume_data()
     parsed = data and data.get("parse_status") == "success"
     parsed_info = None
     if parsed:
@@ -971,7 +971,7 @@ def api_resume_status():
 @app.route("/api/resume/parsed")
 def api_resume_parsed():
     """Return full parsed resume data with consistent structure."""
-    data = get_db().get_resume_data()
+    data = _active_resume_record() or get_db().get_resume_data()
 
     # If DB has valid parsed data, return it
     if data and data.get("parse_status") == "success":
@@ -1040,9 +1040,23 @@ def api_resume_parsed():
     return jsonify({"success": False, "error": "No resume uploaded"}), 404
 
 
+def _active_resume_record():
+    """The signed-in user's active master resume as a resume_data-shaped dict, or None."""
+    try:
+        from core.services.master_resume_service import get_master_resume_service
+        rec = get_master_resume_service().get_active(user_id=auth_service.current_user_id())
+    except Exception:
+        return None
+    if not rec or not rec.get("parsed_json"):
+        return None
+    return {"parse_status": "success", "parsed_json": rec.get("parsed_json"), "skills_json": rec.get("skills_json"),
+            "roles_json": rec.get("roles_json"), "filename": rec.get("filename"), "file_size": rec.get("file_size"),
+            "uploaded_at": rec.get("uploaded_at"), "version": rec.get("version")}
+
+
 def _get_parsed_resume():
     """Helper: return (parsed_dict, skills_list, roles_list) or (None, [], [])."""
-    data = get_db().get_resume_data()
+    data = _active_resume_record() or get_db().get_resume_data()
     if data and data.get("parse_status") == "success":
         parsed_json = data.get("parsed_json") or {}
         skills = data.get("skills_json") or parsed_json.get("skills", [])
@@ -1106,7 +1120,7 @@ def api_resume_education():
 @app.route("/api/resume/health")
 def api_resume_health():
     """Return resume health checks."""
-    data = get_db().get_resume_data()
+    data = _active_resume_record() or get_db().get_resume_data()
     if data and data.get("health_json"):
         return jsonify({"success": True, "health": data["health_json"]})
 
@@ -1155,6 +1169,19 @@ def api_master_resume_get():
     except Exception as e:
         logger.error("[app] Master resume get failed: %s", type(e).__name__)
         return jsonify({"error": "Internal server error"}), 500
+
+
+@app.route("/api/resume/reparse", methods=["POST"])
+def api_master_resume_reparse():
+    try:
+        from core.services.master_resume_service import get_master_resume_service
+        rec = get_master_resume_service().reparse_active(user_id=auth_service.current_user_id())
+        if not rec:
+            return jsonify({"error": "No resume file to read. Upload your resume first."}), 404
+        return jsonify({"success": True, "resume": _sanitize_resume_response(rec), "status": rec.get("status")})
+    except Exception as e:
+        logger.error("[app] Resume re-parse failed: %s", e)
+        return jsonify({"error": "Couldn't read the resume again."}), 500
 
 
 @app.route("/api/resumes", methods=["GET"])
@@ -1567,7 +1594,7 @@ def api_job_sources_test(source_id):
             if os.path.exists(profile_path):
                 with open(profile_path) as f:
                     profile = json.load(f)
-            resume_data = get_db().get_resume_data()
+            resume_data = _active_resume_record() or get_db().get_resume_data()
         except Exception:
             pass
         t0 = time.time()
@@ -3555,7 +3582,7 @@ def api_copilot_chat():
                 profile = json.load(f)
 
         # Enhance with resume data
-        resume_data = get_db().get_resume_data()
+        resume_data = _active_resume_record() or get_db().get_resume_data()
         if resume_data and resume_data.get("parsed_json"):
             pj = resume_data["parsed_json"]
             profile["inferred_roles"] = resume_data.get("roles_json") or pj.get("roles", [])
@@ -3604,7 +3631,7 @@ def api_interview_prep():
 
         # Load candidate skills
         candidate_skills = []
-        resume_data = get_db().get_resume_data()
+        resume_data = _active_resume_record() or get_db().get_resume_data()
         if resume_data:
             candidate_skills = resume_data.get("skills_json") or []
             if isinstance(candidate_skills, dict):
@@ -3831,7 +3858,7 @@ def api_setup_status():
 
     resume_data = None
     try:
-        resume_data = get_db().get_resume_data()
+        resume_data = _active_resume_record() or get_db().get_resume_data()
     except Exception:
         pass
 
