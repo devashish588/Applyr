@@ -55,6 +55,7 @@ export function useHideJob() {
       queryClient.invalidateQueries({ queryKey: ["jobs"] })
       queryClient.invalidateQueries({ queryKey: ["jobs-prioritized"] })
       queryClient.invalidateQueries({ queryKey: ["job", vars.jobId] })
+      queryClient.invalidateQueries({ queryKey: ["today"] })
     },
   })
 }

@@ -91,6 +91,62 @@ STATE_EVENT_MAP = {
 TERMINAL_OUTCOMES = {"REJECTED", "WITHDRAWN", "EXPIRED", "ACCEPTED", "DECLINED"}
 
 
+# ── Applications board (PRD phase 3) ──────────────────────────────────────
+# Five columns over the existing states. Moves only go forward, through the
+# same transitions the state machine already allows.
+BOARD_COLUMNS = {
+    "saved": ("DISCOVERED", "PREPARING", "READY_TO_APPLY"),
+    "applied": ("APPLIED", "SCREENING"),
+    "interview": ("INTERVIEW", "FINAL"),
+    "offer": ("OFFER",),
+    "closed": ("CLOSED",),
+}
+BOARD_ORDER = ["saved", "applied", "interview", "offer", "closed"]
+
+
+def board_column(state: str) -> str:
+    for col, states in BOARD_COLUMNS.items():
+        if state in states:
+            return col
+    return "saved"
+
+
+def board_steps(state: str, column: str, outcome: Optional[str] = None) -> List[tuple]:
+    """The steps that move an application in `state` to board `column`.
+
+    Each step is ("state", NEW_STATE), ("apply",) or ("outcome", OUTCOME).
+    Raises ValueError for a move the lifecycle does not allow (backwards, or
+    closing without a final outcome)."""
+    if column not in BOARD_COLUMNS:
+        raise ValueError(f"Unknown column: {column}")
+    here = board_column(state)
+    if here == column:
+        return []
+    if here == "closed":
+        raise ValueError("A closed application can't be reopened; save the job again to start a new attempt")
+    if column == "closed":
+        if outcome not in TERMINAL_OUTCOMES:
+            raise ValueError("Choose how it ended: " + ", ".join(sorted(TERMINAL_OUTCOMES)))
+        return [("outcome", outcome)]
+    if BOARD_ORDER.index(column) < BOARD_ORDER.index(here):
+        raise ValueError("Applications only move forward; close it instead")
+    steps, cur = [], state
+    if here == "saved":
+        if cur == "DISCOVERED":
+            steps.append(("state", "PREPARING"))
+            cur = "PREPARING"
+        steps.append(("apply",))
+        cur = "APPLIED"
+    if column == "applied":
+        return steps
+    if board_column(cur) == "applied":
+        steps.append(("state", "INTERVIEW"))
+        cur = "INTERVIEW"
+    if column == "offer":
+        steps.append(("state", "OFFER"))
+    return steps
+
+
 def _conn():
     url = _resolve_database_url()
     if not url:
@@ -197,6 +253,45 @@ class ApplicationService:
                 return cur.fetchall()
         finally:
             conn.close()
+
+    def board(self, user_id: Optional[int] = None, limit: int = 500) -> Dict[str, Any]:
+        """This user's applications grouped into the five board columns."""
+        conn = _conn()
+        try:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute(
+                    "SELECT a.id, a.job_id, a.current_state, a.job_title_snapshot, a.company_snapshot, "
+                    "a.created_at, a.submitted_at, a.last_state_change_at, o.outcome, o.reason AS outcome_reason, "
+                    "j.location, j.url, j.closed_at AS job_closed_at "
+                    "FROM applications a LEFT JOIN application_outcomes o ON o.application_id = a.id "
+                    "LEFT JOIN jobs j ON j.id = a.job_id "
+                    "WHERE a.user_id IS NOT DISTINCT FROM %s ORDER BY a.last_state_change_at DESC NULLS LAST LIMIT %s",
+                    (user_id, limit),
+                )
+                rows = cur.fetchall()
+        finally:
+            conn.close()
+        cols: Dict[str, list] = {c: [] for c in BOARD_ORDER}
+        for r in rows:
+            d = {k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in dict(r).items()}
+            d["column"] = board_column(d["current_state"])
+            cols[d["column"]].append(d)
+        return {"columns": cols, "order": BOARD_ORDER, "total": len(rows)}
+
+    def move_to_column(self, app_id: int, column: str, outcome: Optional[str] = None,
+                       reason: Optional[str] = None, user_id: Optional[int] = None) -> Dict[str, Any]:
+        """Move an application to a board column, step by step through the lifecycle."""
+        app_row = self.get_application(app_id, user_id=user_id)
+        if not app_row:
+            raise ValueError("Application not found")
+        for step in board_steps(app_row["current_state"], column, outcome):
+            if step[0] == "state":
+                self.patch_state(app_id, step[1], user_id=user_id)
+            elif step[0] == "apply":
+                self.apply_application(app_id, user_id=user_id)
+            else:
+                self.set_outcome(app_id, step[1], reason=reason, user_id=user_id)
+        return self.get_application(app_id, user_id=user_id)  # type: ignore
 
     def get_timeline(self, app_id: int, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
         conn = _conn()

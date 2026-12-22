@@ -96,7 +96,7 @@ function postedAgo(iso: string | null | undefined, now = Date.now()): string | n
   return `${months}mo ago`
 }
 
-export default function DiscoverJobsPage() {
+export default function DiscoverJobsPage({ embedded = false }: { embedded?: boolean }) {
   const [searchParams, setSearchParams] = useSearchParams()
   const qParam = searchParams.get("q") || ""
   const expParam = searchParams.get("experience") || "all"
@@ -216,7 +216,7 @@ export default function DiscoverJobsPage() {
 
   return (
     <>
-      <Topbar title="Discover Jobs" icon={<Compass className="h-4 w-4" />} />
+      {!embedded && <Topbar title="Jobs" icon={<Compass className="h-4 w-4" />} />}
       <div className="flex flex-1 overflow-hidden">
         {/* Job list */}
         <div className="flex-1 overflow-y-auto p-6">

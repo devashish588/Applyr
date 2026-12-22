@@ -13,7 +13,7 @@ import { fetchInterviewPrep as fetchAppPrep } from "@/api/interviews"
 import type { InterviewPrepKit, InterviewEvaluation } from "@/types/api"
 import { cn } from "@/lib/utils"
 
-export default function InterviewPage() {
+export default function InterviewPage({ embedded = false }: { embedded?: boolean }) {
   const [searchParams] = useSearchParams()
   const appId = searchParams.get("appId")
   const [jobTitle, setJobTitle] = useState("Software Engineer")
@@ -92,7 +92,7 @@ export default function InterviewPage() {
 
   return (
     <>
-      <Topbar title="AI Interview Intelligence" icon={<GraduationCap className="h-4 w-4 text-text-muted" />} />
+      {!embedded && <Topbar parent={{ to: "/opportunities", label: "Applications" }} title="Interview prep" icon={<GraduationCap className="h-4 w-4 text-text-muted" />} />}
       <div className="flex-1 overflow-y-auto p-6 max-w-6xl mx-auto space-y-6">
 
         {appId && (

@@ -11,7 +11,7 @@ export default function NetworkingPage() {
 
   return (
     <>
-      <Topbar title="Network & Recruiter Intelligence" icon={<Users className="h-4 w-4 text-text-muted" />} />
+      <Topbar title="Contacts" icon={<Users className="h-4 w-4 text-text-muted" />} />
       <div className="flex-1 overflow-y-auto p-6 max-w-6xl mx-auto space-y-6">
         <ContactFinderPanel />
 

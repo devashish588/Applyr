@@ -69,7 +69,7 @@ export default function ResumeStudioPage() {
 
   return (
     <>
-      <Topbar title="Resume Intelligence Studio" icon={<Wand2 className="h-4 w-4 text-text-muted" />} />
+      <Topbar title="Resume" icon={<Wand2 className="h-4 w-4 text-text-muted" />} />
       <div className="flex-1 overflow-y-auto p-6 max-w-6xl mx-auto space-y-6">
         <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }}>
 

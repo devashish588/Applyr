@@ -32,7 +32,16 @@ from typing import Dict, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
-SCOPES = ["https://www.googleapis.com/auth/gmail.send"]
+SEND_SCOPE = "https://www.googleapis.com/auth/gmail.send"
+# Headers only (From/To/Subject/Date), never message bodies: lets the follow-up
+# tracker see that an outreach email was sent and whether the person replied.
+METADATA_SCOPE = "https://www.googleapis.com/auth/gmail.metadata"
+READ_SCOPES = (METADATA_SCOPE, "https://www.googleapis.com/auth/gmail.readonly",
+               "https://www.googleapis.com/auth/gmail.modify", "https://mail.google.com/")
+SCOPES = [SEND_SCOPE, METADATA_SCOPE]
+# Google may grant fewer scopes than asked (the user can untick header access) or
+# return earlier grants too; accept that instead of failing, and store what was granted.
+os.environ.setdefault("OAUTHLIB_RELAX_TOKEN_SCOPE", "1")
 ROOT = Path(__file__).resolve().parents[2]
 
 # State store for the OAuth handshake (in-memory — short-lived, single process).
@@ -95,7 +104,11 @@ class GmailService:
         from core.services.auth_service import encrypt_api_key
         conn = self._db_conn()
         try:
-            encrypted = encrypt_api_key(creds.to_json())
+            info = json.loads(creds.to_json())
+            granted = getattr(creds, "granted_scopes", None)
+            if granted:  # refresh must never ask for a scope the user did not grant
+                info["scopes"] = [g for g in granted if "gmail" in g or g == "https://mail.google.com/"] or info.get("scopes")
+            encrypted = encrypt_api_key(json.dumps(info))
             with conn.cursor() as cur:
                 if account_email:
                     cur.execute(
@@ -136,7 +149,10 @@ class GmailService:
             raw = decrypt_api_key(row["encrypted_gmail_token"])
             if not raw:
                 return None
-            return Credentials.from_authorized_user_info(json.loads(raw), SCOPES)
+            info = json.loads(raw)
+            # Use the scopes this token was granted (older tokens: send only);
+            # asking for more on refresh would make Google refuse the refresh.
+            return Credentials.from_authorized_user_info(info, info.get("scopes") or [SEND_SCOPE])
         except Exception as e:
             logger.error("[gmail] Failed to load token for user %s: %s", user_id, e)
             return None
@@ -182,9 +198,14 @@ class GmailService:
                     else:
                         status = "unauthorized"
 
+        can_read = False
+        if status == "connected":
+            creds = self._load_token(user_id)
+            can_read = bool(creds and any(sc in (creds.scopes or []) for sc in READ_SCOPES))
         return {
             "status": status,
             "configured": status == "connected",
+            "can_read_replies": can_read,
             "account": account,
             "has_credentials": self.has_credentials_file,
             "has_token": bool(account) or status in ("connected", "expired_token", "unauthorized", "invalid_token"),
@@ -383,6 +404,43 @@ class GmailService:
         except Exception as e:
             logger.error("[gmail] Send failed for user_id=%s: %s", user_id, e)
             return {"success": False, "error": str(e)}
+
+    def list_headers(self, user_id: Optional[int], label: str, since, limit: int = 400) -> list:
+        """Headers (no bodies) of messages with this label, newest first, back to `since`.
+
+        Gmail's search box can't be used with the headers-only permission, so
+        this pages through the label and stops at the first page that reaches
+        past `since`. Returns messages.get(format='metadata') dicts."""
+        service = self._ensure_service(user_id)
+        if not service:
+            raise RuntimeError("Gmail not connected or token expired — connect Gmail in Settings")
+        since_ms = int(since.timestamp() * 1000)
+        out, token = [], None
+        while len(out) < limit:
+            page = service.users().messages().list(userId="me", labelIds=[label], maxResults=100,
+                                                    pageToken=token).execute()
+            ids = [m["id"] for m in page.get("messages", [])]
+            if not ids:
+                break
+            got = []
+
+            def _keep(_rid, resp, err):
+                if err is None and resp:
+                    got.append(resp)
+
+            batch = service.new_batch_http_request(callback=_keep)
+            for mid in ids:
+                batch.add(service.users().messages().get(
+                    userId="me", id=mid, format="metadata",
+                    metadataHeaders=["From", "To", "Cc", "Subject", "Date", "X-Failed-Recipients"]))
+            batch.execute()
+            out += [m for m in got if int(m.get("internalDate", 0)) >= since_ms]
+            if any(int(m.get("internalDate", 0)) < since_ms for m in got):
+                break
+            token = page.get("nextPageToken")
+            if not token:
+                break
+        return out[:limit]
 
     def send_test(self, user_id: Optional[int] = None, to: Optional[str] = None) -> dict:
         """Send a test email to verify this user's Gmail connection is working."""

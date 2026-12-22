@@ -245,14 +245,14 @@ def test_hide_moves_feed_counts():
         _wipe(client, marker)
 
 
-# frontend contract: pager + company filter + URL state, no second pager
+# frontend contract (PRD phase 3): the ranked feed now feeds Today's shortlist;
+# the old feed-as-kanban page became the Applications board.
 def test_frontend_feed_contract():
     from pathlib import Path
     repo = Path(__file__).parent.parent
-    opp = (repo / "frontend" / "src" / "pages" / "opportunities.tsx").read_text(encoding="utf-8", errors="ignore")
-    assert "Pagination" in opp and "onPageChange" in opp
-    assert "Filter by company" in opp
-    assert "useSearchParams" in opp and 'delete("page")' in opp
+    assert not (repo / "frontend" / "src" / "pages" / "opportunities.tsx").exists()
+    board = (repo / "frontend" / "src" / "components" / "applications" / "applications-board.tsx").read_text(encoding="utf-8", errors="ignore")
+    assert "useMoveApplication" in board and '"saved"' in board and '"closed"' in board
     hooks = (repo / "frontend" / "src" / "hooks" / "use-jobs.ts").read_text(encoding="utf-8", errors="ignore")
     assert "jobs-prioritized" in hooks and "fetchPrioritizedMeta" in hooks
 
@@ -263,8 +263,8 @@ def test_frontend_feed_contract():
 def test_feed_copy_lock():
     from pathlib import Path
     repo = Path(__file__).parent.parent
-    opp = (repo / "frontend" / "src" / "pages" / "opportunities.tsx").read_text(encoding="utf-8", errors="ignore")
-    assert "Best matches based on your profile" not in opp
+    today = (repo / "frontend" / "src" / "components" / "today" / "today-shortlist.tsx").read_text(encoding="utf-8", errors="ignore")
+    assert "Best matches based on your profile" not in today
     discover = (repo / "frontend" / "src" / "pages" / "discover-jobs.tsx").read_text(encoding="utf-8", errors="ignore")
     assert "Best matches based on your profile" not in discover
     assert "Browse jobs discovered for your profile" in discover

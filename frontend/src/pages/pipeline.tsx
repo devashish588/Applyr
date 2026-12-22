@@ -26,7 +26,7 @@ const agentColors: Record<string, string> = {
 const logStateColor = (step: string) =>
   ["error", "blocked"].includes(step) ? "text-red font-medium" : "text-text-secondary"
 
-export default function PipelinePage() {
+export default function PipelinePage({ embedded = false }: { embedded?: boolean }) {
   const { events, isRunning, currentMsg, error, start } = usePipeline()
   const { data: jobs, isLoading: jobsLoading } = useJobs()
   const logRef = useRef<HTMLDivElement>(null)
@@ -68,7 +68,7 @@ export default function PipelinePage() {
 
   return (
     <>
-      <Topbar title="Pipeline Orchestration" icon={<Rocket className="h-4 w-4 text-text-muted" />} />
+      {!embedded && <Topbar parent={{ to: "/discover", label: "Jobs" }} title="Sources and runs" icon={<Rocket className="h-4 w-4 text-text-muted" />} />}
       <div className="flex-1 overflow-y-auto p-6 max-w-6xl mx-auto space-y-6">
         <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }}>
 

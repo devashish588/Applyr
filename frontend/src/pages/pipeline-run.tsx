@@ -82,7 +82,7 @@ export default function PipelineRunPage() {
 
   return (
     <>
-      <Topbar title="Pipeline Run" icon={<Rocket className="h-4 w-4 text-text-muted" />} />
+      <Topbar parent={{ to: "/discover?tab=sources", label: "Sources and runs" }} title="Run" icon={<Rocket className="h-4 w-4 text-text-muted" />} />
       <div className="flex-1 overflow-y-auto p-6 max-w-6xl mx-auto space-y-6">
         <div className="flex items-center gap-2 text-xs">
           <Link to="/" className="text-text-muted hover:text-text-primary">← Dashboard</Link>

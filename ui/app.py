@@ -23,7 +23,7 @@ if hasattr(sys.stdout, "reconfigure"):
 import threading
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -2459,6 +2459,148 @@ def api_job_match(job_id):
     return jsonify(resp)
 
 
+def _ranked_feed(company=None):
+    """Rank the full eligible job feed (Phase 44 semantics); returns (items, filtered_total).
+
+    Shared by /api/jobs/prioritized and the Today shortlist so both rank the same way."""
+    from core.services.application_priority_service import get_priority_service
+    from core.services.match_engine_adapters import CandidateAdapter, JobAdapter
+    from core.services.match_engine2 import MatchEngine2
+    from core.services.job_intelligence_service import get_job_intelligence_service
+    from core.models import MatchAnalysis as _MA
+    # Phase 44: full eligible universe (canonical + visible + company
+    # filter applied BEFORE ranking). Never a recency-capped subset.
+    jobs = get_db().get_feed_candidates(company=company)
+    filtered_total = len(jobs)
+    # Preload recruiters for tie-breaker
+    try:
+        recruiters = get_db().get_all_recruiters()
+        recruiter_job_ids = {r.get("job_id") for r in recruiters if r.get("job_id") and r.get("email")}
+    except Exception:
+        recruiter_job_ids = set()
+
+    cand_input = CandidateAdapter().adapt_safe()
+    j_service = get_job_intelligence_service()
+    engine = MatchEngine2()
+    pri_service = get_priority_service()
+
+    # Phase 45: active resume version once per request for the staleness guard.
+    _rv = _active_resume_version()
+
+    # Try baseline once for candidate
+    items = []
+    for job in jobs:
+        job_id = job.get("id")
+        # Baseline
+        baseline = None
+        if job.get("match_details_json"):
+            try:
+                d = json.loads(job["match_details_json"])
+                if "final_score" in d:
+                    baseline = d
+            except Exception:
+                pass
+        # Phase 45: baselines computed against an older resume version are
+        # stale — recompute once (re-marked on persist). On recompute
+        # failure the previous baseline is restored (never unscored).
+        _stale = None
+        if not _baseline_is_fresh(baseline, _rv):
+            _stale = baseline if isinstance(baseline, dict) else None
+            baseline = None
+        if baseline is None:
+            try:
+                svc = _build_match_service()
+                rs = job.get("required_skills", [])
+                if isinstance(rs, str):
+                    try:
+                        rs = json.loads(rs)
+                    except Exception:
+                        rs = [s.strip() for s in rs.split(",") if s.strip()]
+                elif not isinstance(rs, list):
+                    rs = []
+                analysis = svc.analyze(job_id=job_id, job_title=job.get("title",""), job_location=job.get("location",""), jd_text=job.get("jd_text",""), required_skills=rs)
+                baseline = _stamp_baseline(json.loads(svc.to_json(analysis)), _rv)
+                # Phase 44 write-through: persist freshly computed baselines
+                # (fill-if-absent only; never overwrites pipeline results)
+                # so later pages never rescore the same job.
+                try:
+                    get_db().update_job_match(job_id, json.dumps(baseline), fit_score=int(baseline.get("final_score", 0) or 0))
+                except Exception:
+                    pass
+            except Exception:
+                baseline = _stale if _stale is not None else {"final_score": job.get("fit_score",0) or 0}
+
+        # MatchResult
+        try:
+            job_profile = j_service.build_job_intelligence(job)
+            job_input = JobAdapter().adapt(job_profile)
+        except Exception:
+            job_input = JobAdapter().adapt_from_legacy(job_id=job_id, job_title=job.get("title",""), job_location=job.get("location",""))
+
+        try:
+            baseline_obj = _MA.model_validate(_model_baseline(baseline)) if isinstance(baseline, dict) and "final_score" in baseline else None
+        except Exception:
+            baseline_obj = None
+        try:
+            mr = engine.analyze(cand_input, job_input, baseline_analysis=baseline_obj)
+        except Exception:
+            continue
+
+        has_desc = bool(job.get("jd_text") and job.get("jd_text","").strip())
+        # Phase 6 contract: freshness age from original discovery (scraped_at), NOT last_seen_at
+        disc = job.get("scraped_at") or job.get("discovered_date") or job.get("discovered_at")
+        pri = pri_service.evaluate(
+            job_id=job_id,
+            match_result=mr,
+            discovered_date=disc,
+            has_description=has_desc,
+            source=job.get("source"),
+            application_url=job.get("url") or job.get("application_url"),
+            recruiter_email_exists=(job_id in recruiter_job_ids),
+        )
+        items.append((job_id, pri, job, baseline, mr))
+
+    # Sort via service rank (tier order + recruiter + timestamp). For tie-break timestamp we may use last_seen_at for "recently observed" ordering, but tier (freshness) already decided via scraped_at.
+    # Reuse service rank for ordering
+    # Build tuples for rank
+    rank_input = []
+    for job_id, pri, job, baseline, mr in items:
+        disc = job.get("scraped_at") or job.get("discovered_date") or job.get("scraped_at")
+        rank_input.append((job_id, mr, disc, bool(job.get("jd_text")), job.get("source"), job.get("url"), job_id in recruiter_job_ids))
+    ranked = pri_service.rank(rank_input)
+    # Map ranked order to jobs
+    order = {job_id: idx for idx, (job_id, _) in enumerate(ranked)}
+    items_sorted = sorted(items, key=lambda x: order.get(x[0], 999))
+
+    out = []
+    for job_id, pri, job, baseline, mr in items_sorted:
+        # Enrich job with Phase 9 additive fields
+        try:
+            from core.services.job_canonical_service import freshness_state, determine_source_reliability
+            job["freshness_state"] = freshness_state(job.get("scraped_at"), job.get("last_seen_at"))
+            job["source_reliability"] = job.get("source_reliability") or determine_source_reliability(job.get("source"), job.get("url"))
+            job["is_duplicate"] = bool(job.get("is_duplicate_of"))
+            job["canonical_job_id"] = job.get("is_duplicate_of")
+            job["canonical_id"] = job.get("canonical_id")
+            job["last_seen_at"] = job.get("last_seen_at") or job.get("scraped_at")
+        except Exception:
+            pass
+        out.append({
+            "job": job,
+            "baseline_analysis": baseline,
+            "match_result": {
+                "requirement_evaluations": [e.model_dump() for e in mr.requirement_evaluations],
+                "experience_evaluations": [e.model_dump() for e in mr.experience_evaluations],
+                "role_evaluations": [e.model_dump() for e in mr.role_evaluations],
+                "location_evaluations": [e.model_dump() for e in mr.location_evaluations],
+                "seniority_evaluations": [e.model_dump() for e in mr.seniority_evaluations],
+                "analysis_completeness": mr.analysis_completeness,
+            },
+            "priority": pri.model_dump(),
+        })
+    return out, filtered_total
+
+
 @app.route("/api/jobs/prioritized")
 def api_jobs_prioritized():
     """Return jobs sorted by Application Priority (HOT→WARM→COLD→REVIEW).
@@ -2470,11 +2612,6 @@ def api_jobs_prioritized():
     job. Ranking semantics (MatchEngine2 + priority rank) unchanged.
     """
     try:
-        from core.services.application_priority_service import get_priority_service
-        from core.services.match_engine_adapters import CandidateAdapter, JobAdapter
-        from core.services.match_engine2 import MatchEngine2
-        from core.services.job_intelligence_service import get_job_intelligence_service
-        from core.models import MatchAnalysis as _MA
 
         company = (request.args.get("company") or "").strip() or None
         try:
@@ -2487,136 +2624,7 @@ def api_jobs_prioritized():
         if page_size < 1 or page_size > 100:
             return jsonify({"success": False, "error": "page_size must be 1..100"}), 400
 
-        # Phase 44: full eligible universe (canonical + visible + company
-        # filter applied BEFORE ranking). Never a recency-capped subset.
-        jobs = get_db().get_feed_candidates(company=company)
-        filtered_total = len(jobs)
-        # Preload recruiters for tie-breaker
-        try:
-            recruiters = get_db().get_all_recruiters()
-            recruiter_job_ids = {r.get("job_id") for r in recruiters if r.get("job_id") and r.get("email")}
-        except Exception:
-            recruiter_job_ids = set()
-
-        cand_input = CandidateAdapter().adapt_safe()
-        j_service = get_job_intelligence_service()
-        engine = MatchEngine2()
-        pri_service = get_priority_service()
-
-        # Phase 45: active resume version once per request for the staleness guard.
-        _rv = _active_resume_version()
-
-        # Try baseline once for candidate
-        items = []
-        for job in jobs:
-            job_id = job.get("id")
-            # Baseline
-            baseline = None
-            if job.get("match_details_json"):
-                try:
-                    d = json.loads(job["match_details_json"])
-                    if "final_score" in d:
-                        baseline = d
-                except Exception:
-                    pass
-            # Phase 45: baselines computed against an older resume version are
-            # stale — recompute once (re-marked on persist). On recompute
-            # failure the previous baseline is restored (never unscored).
-            _stale = None
-            if not _baseline_is_fresh(baseline, _rv):
-                _stale = baseline if isinstance(baseline, dict) else None
-                baseline = None
-            if baseline is None:
-                try:
-                    svc = _build_match_service()
-                    rs = job.get("required_skills", [])
-                    if isinstance(rs, str):
-                        try:
-                            rs = json.loads(rs)
-                        except Exception:
-                            rs = [s.strip() for s in rs.split(",") if s.strip()]
-                    elif not isinstance(rs, list):
-                        rs = []
-                    analysis = svc.analyze(job_id=job_id, job_title=job.get("title",""), job_location=job.get("location",""), jd_text=job.get("jd_text",""), required_skills=rs)
-                    baseline = _stamp_baseline(json.loads(svc.to_json(analysis)), _rv)
-                    # Phase 44 write-through: persist freshly computed baselines
-                    # (fill-if-absent only; never overwrites pipeline results)
-                    # so later pages never rescore the same job.
-                    try:
-                        get_db().update_job_match(job_id, json.dumps(baseline), fit_score=int(baseline.get("final_score", 0) or 0))
-                    except Exception:
-                        pass
-                except Exception:
-                    baseline = _stale if _stale is not None else {"final_score": job.get("fit_score",0) or 0}
-
-            # MatchResult
-            try:
-                job_profile = j_service.build_job_intelligence(job)
-                job_input = JobAdapter().adapt(job_profile)
-            except Exception:
-                job_input = JobAdapter().adapt_from_legacy(job_id=job_id, job_title=job.get("title",""), job_location=job.get("location",""))
-
-            try:
-                baseline_obj = _MA.model_validate(_model_baseline(baseline)) if isinstance(baseline, dict) and "final_score" in baseline else None
-            except Exception:
-                baseline_obj = None
-            try:
-                mr = engine.analyze(cand_input, job_input, baseline_analysis=baseline_obj)
-            except Exception:
-                continue
-
-            has_desc = bool(job.get("jd_text") and job.get("jd_text","").strip())
-            # Phase 6 contract: freshness age from original discovery (scraped_at), NOT last_seen_at
-            disc = job.get("scraped_at") or job.get("discovered_date") or job.get("discovered_at")
-            pri = pri_service.evaluate(
-                job_id=job_id,
-                match_result=mr,
-                discovered_date=disc,
-                has_description=has_desc,
-                source=job.get("source"),
-                application_url=job.get("url") or job.get("application_url"),
-                recruiter_email_exists=(job_id in recruiter_job_ids),
-            )
-            items.append((job_id, pri, job, baseline, mr))
-
-        # Sort via service rank (tier order + recruiter + timestamp). For tie-break timestamp we may use last_seen_at for "recently observed" ordering, but tier (freshness) already decided via scraped_at.
-        # Reuse service rank for ordering
-        # Build tuples for rank
-        rank_input = []
-        for job_id, pri, job, baseline, mr in items:
-            disc = job.get("scraped_at") or job.get("discovered_date") or job.get("scraped_at")
-            rank_input.append((job_id, mr, disc, bool(job.get("jd_text")), job.get("source"), job.get("url"), job_id in recruiter_job_ids))
-        ranked = pri_service.rank(rank_input)
-        # Map ranked order to jobs
-        order = {job_id: idx for idx, (job_id, _) in enumerate(ranked)}
-        items_sorted = sorted(items, key=lambda x: order.get(x[0], 999))
-
-        out = []
-        for job_id, pri, job, baseline, mr in items_sorted:
-            # Enrich job with Phase 9 additive fields
-            try:
-                from core.services.job_canonical_service import freshness_state, determine_source_reliability
-                job["freshness_state"] = freshness_state(job.get("scraped_at"), job.get("last_seen_at"))
-                job["source_reliability"] = job.get("source_reliability") or determine_source_reliability(job.get("source"), job.get("url"))
-                job["is_duplicate"] = bool(job.get("is_duplicate_of"))
-                job["canonical_job_id"] = job.get("is_duplicate_of")
-                job["canonical_id"] = job.get("canonical_id")
-                job["last_seen_at"] = job.get("last_seen_at") or job.get("scraped_at")
-            except Exception:
-                pass
-            out.append({
-                "job": job,
-                "baseline_analysis": baseline,
-                "match_result": {
-                    "requirement_evaluations": [e.model_dump() for e in mr.requirement_evaluations],
-                    "experience_evaluations": [e.model_dump() for e in mr.experience_evaluations],
-                    "role_evaluations": [e.model_dump() for e in mr.role_evaluations],
-                    "location_evaluations": [e.model_dump() for e in mr.location_evaluations],
-                    "seniority_evaluations": [e.model_dump() for e in mr.seniority_evaluations],
-                    "analysis_completeness": mr.analysis_completeness,
-                },
-                "priority": pri.model_dump(),
-            })
+        out, filtered_total = _ranked_feed(company)
         # Phase 44: slice the GLOBALLY ranked list (never rank a page slice).
         total_pages = (filtered_total + page_size - 1) // page_size if filtered_total else 0
         page_items = out[(page - 1) * page_size:page * page_size]
@@ -2627,6 +2635,89 @@ def api_jobs_prioritized():
                         "has_previous": page > 1})
     except Exception as e:
         logger.error("Prioritized failed: %s", e, exc_info=True)
+        return jsonify({"error": "Internal server error"}), 500
+
+
+@app.route("/api/followups")
+def api_followups():
+    """Replies, follow-ups due and unsent drafts for Today (PRD phase 3)."""
+    try:
+        from core.services.reply_tracker import view
+        return jsonify({"success": True, **view(auth_service.current_user_id())})
+    except Exception as e:
+        logger.error("Follow-ups failed: %s", e, exc_info=True)
+        return jsonify({"error": "Internal server error"}), 500
+
+
+@app.route("/api/followups/sync", methods=["POST"])
+def api_followups_sync():
+    """Check Gmail headers now for sent emails, replies and bounces."""
+    try:
+        from core.services.reply_tracker import sync, view
+        uid = auth_service.current_user_id()
+        result = sync(uid)
+        return jsonify({"success": result.get("ok", False), "sync": result, **view(uid)})
+    except Exception as e:
+        logger.error("Reply sync failed: %s", e, exc_info=True)
+        return jsonify({"success": False, "error": "Could not check Gmail. Reconnect Gmail in Settings and try again."}), 502
+
+
+_TODAY_CACHE: dict = {}
+_TODAY_TTL = 600
+
+
+@app.route("/api/today")
+def api_today():
+    """Today's shortlist (PRD R9): 10 to 20 ranked jobs with why each fits."""
+    try:
+        from core.services.today_service import build_shortlist, DEFAULT_SIZE
+        try:
+            size = int(request.args.get("size", DEFAULT_SIZE))
+        except (TypeError, ValueError):
+            return jsonify({"success": False, "error": "size must be an integer"}), 400
+        # Ranking reads the database ~10 times (~5-10 s on Neon), so keep it for
+        # 10 minutes; applications are re-read on every call so an applied job drops at once.
+        refresh = request.args.get("refresh") == "1"
+        cached = _TODAY_CACHE.get("ranked")
+        if refresh or not cached or time.time() - cached[0] > _TODAY_TTL:
+            _TODAY_CACHE["ranked"] = cached = (time.time(), _ranked_feed()[0])
+        ranked = cached[1]
+        resume_skills = None
+        try:
+            from core.services.fit_rules import fit_context
+            _p, _resume, _m = fit_context()
+            parsed = _resume.get("parsed_json") or {}
+            if isinstance(parsed, str):
+                parsed = json.loads(parsed)
+            resume_skills = parsed.get("skills") or []
+        except Exception as e:
+            logger.warning("Today: could not read resume skills: %s", e)
+        applied = set()
+        try:
+            from core.services.application_service import get_application_service
+            apps = get_application_service().list_applications(limit=1000, user_id=auth_service.current_user_id())
+            applied = {a.get("job_id") for a in apps if a.get("job_id")}
+        except Exception as e:
+            logger.warning("Today: could not read applications: %s", e)
+        # Jobs hidden or found closed since the ranking was cached drop out too.
+        try:
+            ids = [(i.get("job") or {}).get("id") for i in ranked]
+            ids = [i for i in ids if i]
+            if ids:
+                conn = get_db()._conn()
+                try:
+                    with conn.cursor() as cur:
+                        cur.execute("SELECT id FROM jobs WHERE id = ANY(%s) AND (hidden_at IS NOT NULL OR closed_at IS NOT NULL)", (ids,))
+                        applied |= {r[0] for r in cur.fetchall()}
+                    conn.rollback()
+                finally:
+                    get_db()._put_conn(conn)
+        except Exception as e:
+            logger.warning("Today: could not re-check hidden jobs: %s", e)
+        out = build_shortlist(ranked, applied, size=size, resume_skills=resume_skills)
+        return jsonify({"success": True, "ranked_at": datetime.fromtimestamp(cached[0], timezone.utc).isoformat(), **out})
+    except Exception as e:
+        logger.error("Today shortlist failed: %s", e, exc_info=True)
         return jsonify({"error": "Internal server error"}), 500
 
 
@@ -2770,6 +2861,36 @@ def api_applications_create():
         return jsonify({"error": msg}), code
     except Exception as e:
         logger.error("Create application failed: %s", e, exc_info=True)
+        return jsonify({"error": "Internal server error"}), 500
+
+
+@app.route("/api/applications/board", methods=["GET"])
+def api_applications_board():
+    """Applications grouped into Saved, Applied, Interview, Offer and Closed (PRD phase 3)."""
+    try:
+        from core.services.application_service import get_application_service
+        return jsonify({"success": True, **get_application_service().board(user_id=auth_service.current_user_id())})
+    except Exception as e:
+        logger.error("Applications board failed: %s", e, exc_info=True)
+        return jsonify({"error": "Internal server error"}), 500
+
+
+@app.route("/api/applications/<int:app_id>/move", methods=["POST"])
+def api_application_move(app_id):
+    data = request.get_json(silent=True) or {}
+    column = data.get("column")
+    if not column:
+        return jsonify({"error": "column required"}), 400
+    try:
+        from core.services.application_service import get_application_service
+        app_row = get_application_service().move_to_column(
+            app_id, column, outcome=data.get("outcome"), reason=data.get("reason"),
+            user_id=auth_service.current_user_id())
+        return jsonify({"success": True, "application": app_row})
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    except Exception as e:
+        logger.error("Move application failed: %s", e, exc_info=True)
         return jsonify({"error": "Internal server error"}), 500
 
 

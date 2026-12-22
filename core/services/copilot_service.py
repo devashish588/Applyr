@@ -111,6 +111,11 @@ class CopilotService:
 
         if job_context:
             context_str += f"\nCurrent Job Context: {job_context.get('title', '')} at {job_context.get('company', '')}"
+            if job_context.get("location"):
+                context_str += f"\nJob Location: {job_context['location']}"
+            jd = (job_context.get("jd_text") or "").strip()
+            if jd:  # "Ask about this job" needs the posting itself, not just its title
+                context_str += "\nJob Description (answer from this; say so when it doesn't say):\n" + jd[:6000]
 
         history_str = ""
         if history:
@@ -137,7 +142,9 @@ class CopilotService:
             }
         except Exception as err:
             logger.error(f"[copilot] Fallback failed: {err}")
-            return self._heuristic_fallback(user_message)
+            out = self._heuristic_fallback(user_message)
+            out["offline"] = True  # a canned tip, not an answer: the page must say so
+            return out
 
     def _heuristic_fallback(self, query: str) -> Dict[str, Any]:
         """Deterministic offline fallback when LLM is unavailable."""

@@ -11,6 +11,8 @@ import { cn, sanitizeCompany } from "@/lib/utils"
 import { getNextActionForApplication } from "@/lib/next-action"
 import { PriorityBadge } from "@/components/ui/priority-badge"
 import { Link } from "react-router-dom"
+import { TodayShortlist } from "@/components/today/today-shortlist"
+import { FollowUpsCard } from "@/components/today/follow-ups-card"
 
 export default function DashboardPage() {
   const { analytics, status, resume, email, isLoading, error } = useDashboard()
@@ -35,7 +37,7 @@ export default function DashboardPage() {
   if (isLoading) {
     return (
       <>
-        <Topbar title="Home" icon={<Home className="h-4 w-4" />} />
+        <Topbar title="Today" icon={<Home className="h-4 w-4" />} links={[{ to: "/analytics", label: "Analytics" }, { to: "/copilot", label: "Career Copilot" }]} />
         <div className="flex-1 overflow-y-auto p-6">
           <div className="space-y-3">
             {[1, 2, 3].map((i) => (
@@ -50,7 +52,7 @@ export default function DashboardPage() {
   if (error) {
     return (
       <>
-        <Topbar title="Home" icon={<Home className="h-4 w-4" />} />
+        <Topbar title="Today" icon={<Home className="h-4 w-4" />} links={[{ to: "/analytics", label: "Analytics" }, { to: "/copilot", label: "Career Copilot" }]} />
         <div className="p-12 max-w-md mx-auto text-center space-y-3">
           <p className="text-sm text-text-primary">Couldn't load your dashboard.</p>
           <p className="text-xs text-text-muted">Check your connection and try again.</p>
@@ -73,7 +75,7 @@ export default function DashboardPage() {
 
     return (
       <>
-        <Topbar title="Home" icon={<Home className="h-4 w-4" />} />
+        <Topbar title="Today" icon={<Home className="h-4 w-4" />} links={[{ to: "/analytics", label: "Analytics" }, { to: "/copilot", label: "Career Copilot" }]} />
         <div className="flex-1 overflow-y-auto p-6">
           <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.35 }}>
             <h1 className="text-[18px] font-semibold tracking-tight">
@@ -166,7 +168,7 @@ export default function DashboardPage() {
 
   return (
     <>
-      <Topbar title="Home" icon={<Home className="h-4 w-4" />} />
+      <Topbar title="Today" icon={<Home className="h-4 w-4" />} links={[{ to: "/analytics", label: "Analytics" }, { to: "/copilot", label: "Career Copilot" }]} />
       <div className="flex-1 overflow-y-auto p-6">
         <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.35 }}>
           {/* Header */}
@@ -182,6 +184,12 @@ export default function DashboardPage() {
               Pipeline {status?.resume_parsed ? "Active" : "Needs Setup"}
             </div>
           </div>
+
+          {/* Today's shortlist (PRD R9) */}
+          <TodayShortlist />
+
+          {/* Follow-ups and replies, filled from Gmail headers (PRD phase 3) */}
+          <FollowUpsCard />
 
           {/* KPIs */}
           <div className="mb-6 grid grid-cols-4 gap-3">
@@ -253,44 +261,6 @@ export default function DashboardPage() {
           {/* ── Active Work (Phase 14) ── */}
           <ActiveWorkSection />
 
-          {/* Recent Activity */}
-          <div className="mb-2 text-[11px] font-medium uppercase tracking-wider text-text-faint">Recent Activity</div>
-          <div className="rounded-xl border border-border bg-surface p-5">
-            {totalJobs === 0 ? (
-              <p className="text-center text-[13px] text-text-muted">No activity yet — run a discovery to get started</p>
-            ) : (
-              <div className="space-y-2.5">
-                {resume?.parsed && (
-                  <div className="flex items-center gap-2.5">
-                    <div className="grid h-[18px] w-[18px] place-items-center rounded-full bg-green/[0.08] text-[8px] font-semibold text-green">✓</div>
-                    <span className="flex-1 text-[12px] text-text-secondary">Resume parsed with {analytics?.avg_score || 0}% quality score</span>
-                    <span className="text-[10px] text-text-faint">Today</span>
-                  </div>
-                )}
-                {totalJobs > 0 && (
-                  <div className="flex items-center gap-2.5">
-                    <div className="grid h-[18px] w-[18px] place-items-center rounded-full bg-green/[0.08] text-[8px] font-semibold text-green">✓</div>
-                    <span className="flex-1 text-[12px] text-text-secondary">Discovered {totalJobs} matching opportunities</span>
-                    <span className="text-[10px] text-text-faint">Today</span>
-                  </div>
-                )}
-                {recruiters > 0 && (
-                  <div className="flex items-center gap-2.5">
-                    <div className="grid h-[18px] w-[18px] place-items-center rounded-full bg-green/[0.08] text-[8px] font-semibold text-green">✓</div>
-                    <span className="flex-1 text-[12px] text-text-secondary">Found {recruiters} recruiters</span>
-                    <span className="text-[10px] text-text-faint">Today</span>
-                  </div>
-                )}
-                {drafted > 0 && (
-                  <div className="flex items-center gap-2.5">
-                    <div className="grid h-[18px] w-[18px] place-items-center rounded-full bg-green/[0.08] text-[8px] font-semibold text-green">✓</div>
-                    <span className="flex-1 text-[12px] text-text-secondary">{drafted} applications ready</span>
-                    <span className="text-[10px] text-text-faint">Today</span>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
         </motion.div>
       </div>
     </>

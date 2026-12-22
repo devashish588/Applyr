@@ -209,6 +209,15 @@ class SchedulerService:
                 replace_existing=True,
             )
 
+            # Follow-up tracker (PRD phase 3): read Gmail headers for replies, twice a day.
+            self._scheduler.add_job(
+                self._sync_replies,
+                trigger=CronTrigger(hour="8,17", minute=45, timezone="Asia/Kolkata"),
+                id="reply_sync",
+                name="Gmail reply check 08:45 and 17:45 IST",
+                replace_existing=True,
+            )
+
             self._scheduler.start()
             self._started = True
 
@@ -231,6 +240,23 @@ class SchedulerService:
             refresh_trust()
         except Exception as e:
             logger.error("Trust refresh failed: %s", _sanitize_error(str(e)))
+
+    def _sync_replies(self):
+        """Check Gmail headers for every user who allowed it (headers only, never bodies)."""
+        try:
+            from core.services.auth_service import db_conn
+            from core.services.reply_tracker import sync
+            with db_conn() as c, c.cursor() as cur:
+                cur.execute("SELECT DISTINCT o.user_id FROM outreach o JOIN users u ON u.id = o.user_id "
+                            "WHERE u.encrypted_gmail_token IS NOT NULL AND o.state IN ('draft','opened','sent')")
+                users = [r[0] for r in cur.fetchall()]
+            for uid in users:
+                try:
+                    sync(uid)
+                except Exception as e:
+                    logger.error("Reply check failed for user %s: %s", uid, _sanitize_error(str(e)))
+        except Exception as e:
+            logger.error("Reply check failed: %s", _sanitize_error(str(e)))
 
     def stop(self):
         """Stop the scheduler gracefully."""

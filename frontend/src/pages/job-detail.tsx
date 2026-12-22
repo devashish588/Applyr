@@ -2,7 +2,8 @@ import { useParams, useNavigate, Link } from "react-router-dom"
 import { useQuery } from "@tanstack/react-query"
 import { useJobDetail, useHideJob } from "@/hooks/use-jobs"
 import { fetchOpportunityIntelligence } from "@/api/opportunity"
-import { useApplications } from "@/hooks/use-applications"
+import { useApplications, useCreateApplication } from "@/hooks/use-applications"
+import { AskAboutJob } from "@/components/jobs/ask-about-job"
 import { Topbar } from "@/components/layout/topbar"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
@@ -36,11 +37,12 @@ export default function JobDetailPage() {
   const application = apps?.find((a: any) => a.job_id === id) || null
   const next = job ? getNextActionForJob(job, application) : null
   const hideMut = useHideJob()
+  const saveMut = useCreateApplication()
   const isHidden = Boolean((job as any)?.hidden_at)
 
   if (isLoading) return (
     <>
-      <Topbar title="Job Intelligence Detail" icon={<Target className="h-4 w-4 text-text-muted" />} />
+      <Topbar parent={{ to: "/discover", label: "Jobs" }} title="Job" icon={<Target className="h-4 w-4 text-text-muted" />} />
       <div className="p-6 max-w-4xl mx-auto space-y-4">
         <Skeleton className="h-8 w-1/3 rounded-lg" />
         <Skeleton className="h-48 w-full rounded-xl" />
@@ -50,7 +52,7 @@ export default function JobDetailPage() {
 
   if (isError || !job || !job.id) return (
     <>
-      <Topbar title="Job Intelligence Detail" icon={<Target className="h-4 w-4 text-text-muted" />} />
+      <Topbar parent={{ to: "/discover", label: "Jobs" }} title="Job" icon={<Target className="h-4 w-4 text-text-muted" />} />
       <div className="p-12 max-w-md mx-auto text-center space-y-3">
         <p className="text-sm text-text-primary">Job detail record unavailable.</p>
         <Button size="sm" variant="outline" onClick={() => navigate(-1)}>Back to Discover</Button>
@@ -70,7 +72,7 @@ export default function JobDetailPage() {
 
   return (
     <>
-      <Topbar title="Job Intelligence Detail" icon={<Target className="h-4 w-4 text-text-muted" />} />
+      <Topbar parent={{ to: "/discover", label: "Jobs" }} title="Job" icon={<Target className="h-4 w-4 text-text-muted" />} />
       <div className="flex-1 overflow-y-auto p-6 max-w-4xl mx-auto space-y-6">
 
         {/* Back Navigation & Main Card */}
@@ -131,6 +133,12 @@ export default function JobDetailPage() {
                   {hideMut.isPending ? "Hiding…" : "Hide job"}
                 </Button>
               )}
+              {!application && (
+                <Button variant="outline" size="sm" className="h-8 text-xs gap-1.5" disabled={saveMut.isPending || saveMut.isSuccess}
+                  onClick={() => { if (id) saveMut.mutate(id) }} title="Add to the Saved column of your Applications board">
+                  {saveMut.isSuccess ? "Saved to Applications" : saveMut.isPending ? "Saving…" : "Save to Applications"}
+                </Button>
+              )}
               {application && (
                 <Link to={`/applications/${application.id}`}>
                   <Button variant="secondary" size="sm" className="h-8 text-xs">
@@ -164,6 +172,8 @@ export default function JobDetailPage() {
           {appStatus?.state==="APPLIED" && <p className="mt-2 text-xs text-text-muted">You have already applied to this job. Opening the same canonical job again will keep this state.</p>}
           {appStatus?.state==="READY_TO_APPLY" && <p className="mt-2 text-xs text-text-muted">Ready to send — check Applications for the draft.</p>}
         </div>
+
+        <AskAboutJob jobId={job.id} />
 
         <JobContactCard jobId={job.id} company={sanitizeCompany(job.company)} />
 

@@ -44,7 +44,7 @@ export function StatusBar() {
       {/* Right: quick actions */}
       <div className="flex shrink-0 items-center gap-1">
         <button
-          onClick={() => navigate("/pipeline")}
+          onClick={() => navigate("/discover?tab=sources")}
           className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-text-faint transition-colors hover:bg-white/[0.03] hover:text-text-muted"
         >
           <MousePointerClick className="h-2.5 w-2.5" />

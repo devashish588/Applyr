@@ -1,47 +1,25 @@
-import { NavLink, useNavigate } from "react-router-dom"
-import {
-  Home, Compass, Briefcase, Wand2, Users, Mail, BarChart3, Settings,
-  Zap, Search, Rocket, PanelLeftClose, PanelLeft, ChevronRight, Bot, GraduationCap,
-} from "lucide-react"
+import { NavLink, useLocation, useNavigate } from "react-router-dom"
+import { Home, Compass, Briefcase, Wand2, Users, Settings, Search, PanelLeftClose, PanelLeft, ChevronRight } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { useSystemStatus } from "@/hooks/use-dashboard"
-import { useJobs } from "@/hooks/use-jobs"
 import { useLayoutStore } from "@/store/layout-store"
 import { Tooltip } from "@/components/ui/tooltip"
 import { ApplyrLogo } from "@/components/ui/logo"
 
-const navSections = [
-  {
-    label: "Hunt",
-    items: [
-      { path: "/discover", icon: Compass, label: "Discover Jobs" },
-      { path: "/opportunities", icon: Briefcase, label: "Applications", badge: true },
-      { path: "/resume", icon: Wand2, label: "Resume Studio" },
-      { path: "/pipeline", icon: Rocket, label: "Pipeline" },
-    ],
-  },
-  {
-    label: "AI Assist",
-    items: [
-      { path: "/copilot", icon: Bot, label: "Career Copilot" },
-      { path: "/interview", icon: GraduationCap, label: "Interview Prep" },
-    ],
-  },
-  {
-    label: "Network",
-    items: [
-      { path: "/network", icon: Users, label: "Networking" },
-      { path: "/inbox", icon: Mail, label: "Inbox" },
-    ],
-  },
-  {
-    label: "Insights",
-    items: [{ path: "/analytics", icon: BarChart3, label: "Analytics" }],
-  },
-  {
-    label: "System",
-    items: [{ path: "/settings", icon: Settings, label: "Settings" }],
-  },
+/**
+ * Six pages that follow the search in order (PRD R11): find, decide, apply,
+ * follow up. Merged pages keep their own address and light up their parent:
+ * Pipeline under Jobs; Inbox and Interview Prep under Applications; Studio
+ * under Resume. Analytics and Career Copilot stay reachable from Today and
+ * the command palette (Ctrl K).
+ */
+const navItems: { path: string; icon: React.ElementType; label: string; also?: string[] }[] = [
+  { path: "/", icon: Home, label: "Today" },
+  { path: "/discover", icon: Compass, label: "Jobs", also: ["/pipeline", "/jobs/"] },
+  { path: "/opportunities", icon: Briefcase, label: "Applications", also: ["/applications/", "/inbox", "/interview"] },
+  { path: "/network", icon: Users, label: "Contacts" },
+  { path: "/resume", icon: Wand2, label: "Resume", also: ["/studio/"] },
+  { path: "/settings", icon: Settings, label: "Settings" },
 ]
 
 
@@ -49,46 +27,45 @@ export function AppSidebar() {
   const navigate = useNavigate()
   const { collapsed, toggleSidebar } = useLayoutStore()
   const { data: status } = useSystemStatus()
-  const { data: jobs } = useJobs()
+  const location = useLocation()
   const isOnline = status?.status === "online"
-  const jobCount = jobs?.length || 0
 
   const goHome = () => navigate("/")
 
-  const renderLink = (item: { path: string; icon: React.ElementType; label: string; badge?: boolean }) => {
+  const isOn = (item: (typeof navItems)[number]) => {
+    const p = location.pathname
+    if (item.path === "/") return p === "/"
+    return p === item.path || p.startsWith(item.path + "/") || (item.also || []).some((a) => p === a || p.startsWith(a))
+  }
+
+  const renderLink = (item: (typeof navItems)[number]) => {
+    const on = isOn(item)
     const link = (
       <NavLink
         key={item.path}
         to={item.path}
-        className={({ isActive }) =>
+        end={item.path === "/"}
+        aria-current={on ? "page" : undefined}
+        className={() =>
           cn(
             "group relative flex items-center rounded-lg text-[13px] font-medium transition-all duration-150",
             collapsed ? "justify-center px-0 py-2.5" : "gap-2.5 px-3 py-[7px]",
-            isActive
+            on
               ? "bg-white/[0.04] text-text-primary"
               : "text-text-muted hover:bg-white/[0.03] hover:text-text-secondary"
           )
         }
       >
-        {({ isActive }) => (
+        {() => (
           <>
-            {isActive && (
+            {on && (
               <span className="absolute left-0 top-1/2 h-4 w-[2px] -translate-y-1/2 rounded-r bg-accent opacity-80" />
             )}
             <item.icon className={cn(
               "h-[16px] w-[16px] shrink-0 transition-colors",
-              isActive ? "text-text-primary" : "text-text-muted group-hover:text-text-secondary"
+              on ? "text-text-primary" : "text-text-muted group-hover:text-text-secondary"
             )} />
-            {!collapsed && (
-              <>
-                <span className="truncate">{item.label}</span>
-                {item.badge && jobCount > 0 && (
-                  <span className="ml-auto rounded-full bg-white/[0.06] px-[6px] py-[1px] text-[10px] font-medium text-text-secondary tabular-nums">
-                    {jobCount}
-                  </span>
-                )}
-              </>
-            )}
+            {!collapsed && <span className="truncate">{item.label}</span>}
           </>
         )}
       </NavLink>
@@ -140,39 +117,7 @@ export function AppSidebar() {
       {/* Navigation */}
       <nav className={cn("flex flex-1 flex-col gap-0.5 overflow-y-auto py-2.5", collapsed ? "px-1.5" : "px-2")}>
         <div className="space-y-0.5">
-          <NavLink
-            to="/"
-            className={({ isActive }) =>
-              cn(
-                "group relative flex items-center rounded-lg text-[13px] font-medium transition-all duration-150",
-                collapsed ? "justify-center px-0 py-2.5" : "gap-2.5 px-3 py-[7px]",
-                isActive
-                  ? "bg-white/[0.04] text-text-primary"
-                  : "text-text-muted hover:bg-white/[0.03] hover:text-text-secondary"
-              )
-            }
-          >
-            {({ isActive }) => (
-              <>
-                {isActive && <span className="absolute left-0 top-1/2 h-4 w-[2px] -translate-y-1/2 rounded-r bg-accent opacity-80" />}
-                <Home className={cn("h-[16px] w-[16px] shrink-0", isActive ? "text-text-primary" : "text-text-muted")} />
-                {!collapsed && <span>Home</span>}
-              </>
-            )}
-          </NavLink>
-
-          {navSections.map((section) => (
-            <div key={section.label} className="mt-4">
-              {!collapsed && (
-                <div className="px-3 pb-1.5 text-[10px] font-medium uppercase tracking-[0.06em] text-text-faint">
-                  {section.label}
-                </div>
-              )}
-              <div className="space-y-0.5">
-                {section.items.map((item) => renderLink(item))}
-              </div>
-            </div>
-          ))}
+          {navItems.map((item) => renderLink(item))}
         </div>
       </nav>
 

@@ -7,6 +7,9 @@ import {
   applyApplication,
   postOutcome,
   fetchApplicationTimeline,
+  fetchBoard,
+  moveApplication,
+  type BoardColumn,
 } from "@/api/applications"
 
 export function useApplications() {
@@ -38,6 +41,7 @@ export function useCreateApplication() {
     mutationFn: (jobId: number) => createApplication(jobId),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["applications"] })
+      qc.invalidateQueries({ queryKey: ["applications-board"] })
       qc.invalidateQueries({ queryKey: ["jobs"] })
     },
   })
@@ -77,6 +81,22 @@ export function usePostOutcome() {
       qc.invalidateQueries({ queryKey: ["application", vars.appId] })
       qc.invalidateQueries({ queryKey: ["application-timeline", vars.appId] })
       qc.invalidateQueries({ queryKey: ["outcome"] })
+    },
+  })
+}
+
+export function useBoard() {
+  return useQuery({ queryKey: ["applications-board"], queryFn: fetchBoard, staleTime: 30_000 })
+}
+
+export function useMoveApplication() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ appId, column, outcome }: { appId: number; column: BoardColumn; outcome?: string }) =>
+      moveApplication(appId, column, outcome),
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: ["applications-board"] })
+      qc.invalidateQueries({ queryKey: ["applications"] })
     },
   })
 }

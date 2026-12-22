@@ -89,7 +89,7 @@ export default function CopilotPage() {
 
   return (
     <>
-      <Topbar title="Career Copilot AI" icon={<Bot className="h-4 w-4 text-text-muted" />} />
+      <Topbar parent={{ to: "/", label: "Today" }} title="Career Copilot" icon={<Bot className="h-4 w-4 text-text-muted" />} />
       <div className="flex-1 flex flex-col p-6 max-w-5xl mx-auto w-full h-[calc(100vh-3.5rem)] space-y-4">
 
         {/* Main Chat Container */}

@@ -307,6 +307,8 @@ export interface CopilotResponse {
   suggestions?: string[]
   action_type?: string
   error?: string
+  /** True when the AI was unreachable and this is a canned tip, not an answer. */
+  offline?: boolean
 }
 
 export interface BehavioralQuestion {

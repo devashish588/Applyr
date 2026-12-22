@@ -41,16 +41,16 @@ export function CommandPalette() {
   const commands: Command[] = useMemo(() => {
     const go = (path: string) => () => { setCommandOpen(false); navigate(path) }
     return [
-      { label: "Home", group: "Navigate", icon: "home", path: "/", action: go("/") },
-      { label: "Discover Jobs", group: "Navigate", icon: "compass", path: "/discover", action: go("/discover") },
+      { label: "Today", group: "Navigate", icon: "home", path: "/", action: go("/") },
+      { label: "Jobs", group: "Navigate", icon: "compass", path: "/discover", action: go("/discover") },
       { label: "Applications", group: "Navigate", icon: "kanban", path: "/opportunities", action: go("/opportunities") },
-      { label: "Pipeline", group: "Navigate", icon: "rocket", path: "/pipeline", action: go("/pipeline") },
-      { label: "Resume Studio", group: "Navigate", icon: "wand", path: "/resume", action: go("/resume") },
+      { label: "Sources and runs", group: "Navigate", icon: "rocket", path: "/discover?tab=sources", action: go("/discover?tab=sources") },
+      { label: "Resume", group: "Navigate", icon: "wand", path: "/resume", action: go("/resume") },
       { label: "Career Copilot", group: "Navigate", icon: "bot", path: "/copilot", action: go("/copilot") },
-      { label: "Interview Prep", group: "Navigate", icon: "graduation", path: "/interview", action: go("/interview") },
+      { label: "Interview prep", group: "Navigate", icon: "graduation", path: "/opportunities?tab=interview", action: go("/opportunities?tab=interview") },
       { label: "Application Studio", group: "Navigate", icon: "wand", path: "/studio/1", action: go("/studio/1") },
-      { label: "Networking", group: "Navigate", icon: "users", path: "/network", action: go("/network") },
-      { label: "Inbox", group: "Navigate", icon: "mail", path: "/inbox", action: go("/inbox") },
+      { label: "Contacts", group: "Navigate", icon: "users", path: "/network", action: go("/network") },
+      { label: "Drafts and replies", group: "Navigate", icon: "mail", path: "/opportunities?tab=drafts", action: go("/opportunities?tab=drafts") },
       { label: "Analytics", group: "Navigate", icon: "analytics", path: "/analytics", action: go("/analytics") },
       { label: "Settings", group: "Navigate", icon: "settings", path: "/settings", action: go("/settings") },
     ]

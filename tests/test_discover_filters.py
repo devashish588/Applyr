@@ -286,6 +286,6 @@ def test_frontend_search_and_filter_contract():
     # 30. topbar command palette intact
     topbar = (repo / "frontend" / "src" / "components" / "layout" / "topbar.tsx").read_text(encoding="utf-8", errors="ignore")
     assert "⌘K" in topbar and "setCommandOpen" in topbar
-    # 31. opportunities company filter intact
-    opp = (repo / "frontend" / "src" / "pages" / "opportunities.tsx").read_text(encoding="utf-8", errors="ignore")
-    assert "Company name" in opp
+    # 31. Applications is now the board (PRD phase 3); the job list keeps its search
+    board = (repo / "frontend" / "src" / "components" / "applications" / "applications-board.tsx").read_text(encoding="utf-8", errors="ignore")
+    assert "Move to" in board

@@ -203,7 +203,7 @@ export default function ApplicationDetailPage() {
                 <div className="pt-4 border-t border-border/50 space-y-3">
                   <div className="text-[11px] font-medium uppercase tracking-wider text-text-muted flex items-center justify-between">
                     <span>Interview Preparation Kit</span>
-                    <Link to={`/interview?appId=${app.id}`}>
+                    <Link to={`/opportunities?tab=interview&appId=${app.id}`}>
                       <Button variant="ghost" size="sm" className="h-6 text-[11px] text-accent p-0 hover:bg-transparent">
                         Open Full Interactive Prep →
                       </Button>

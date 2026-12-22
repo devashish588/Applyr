@@ -8,7 +8,7 @@ import { useEmailStatus } from "@/hooks/use-dashboard"
 import { cn, sanitizeCompany, scoreColor } from "@/lib/utils"
 import type { EmailDraft } from "@/types/api"
 
-export default function InboxPage() {
+export default function InboxPage({ embedded = false }: { embedded?: boolean }) {
   const { data: drafts, isLoading } = useEmailDrafts()
   const { data: emailStatus } = useEmailStatus()
   const sendMutation = useSendEmails()
@@ -35,7 +35,7 @@ export default function InboxPage() {
 
   return (
     <>
-      <Topbar title="Outreach Inbox & Drafts" icon={<Mail className="h-4 w-4 text-text-muted" />} />
+      {!embedded && <Topbar parent={{ to: "/opportunities", label: "Applications" }} title="Drafts and replies" icon={<Mail className="h-4 w-4 text-text-muted" />} />}
       <div className="flex-1 overflow-y-auto p-6 max-w-6xl mx-auto space-y-6">
         <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }}>
 

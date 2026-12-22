@@ -1,16 +1,22 @@
 import { UserPlus, MailPlus, Search, Loader2, FileText, LogOut } from "lucide-react"
-import { useNavigate } from "react-router-dom"
+import { Link, useNavigate } from "react-router-dom"
 import { usePipeline } from "@/hooks/use-pipeline"
 import { useLayoutStore } from "@/store/layout-store"
 import { useAuth, useLogout } from "@/hooks/use-auth"
 import { loginUrl } from "@/api/auth"
 
+interface TopbarLink { to: string; label: string }
+
 interface TopbarProps {
   title: string
   icon: React.ReactNode
+  /** The sidebar page this one now lives under (PRD R11), shown as "Parent ›". */
+  parent?: TopbarLink
+  /** Pages merged into this one, shown as small links beside the title. */
+  links?: TopbarLink[]
 }
 
-export function Topbar({ title, icon }: TopbarProps) {
+export function Topbar({ title, icon, parent, links }: TopbarProps) {
   const navigate = useNavigate()
   const { isRunning, start } = usePipeline()
   const setCommandOpen = useLayoutStore((s) => s.setCommandOpen)
@@ -21,7 +27,25 @@ export function Topbar({ title, icon }: TopbarProps) {
     <div className="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-border bg-bg/80 px-3 py-2.5 backdrop-blur-xl sm:px-6">
       <div className="flex min-w-0 items-center gap-2.5">
         <span className="text-text-muted">{icon}</span>
+        {parent && (
+          <>
+            <Link to={parent.to} className="shrink-0 text-[14px] font-medium tracking-tight text-text-muted transition hover:text-text-primary">
+              {parent.label}
+            </Link>
+            <span className="text-text-faint" aria-hidden="true">›</span>
+          </>
+        )}
         <span className="truncate text-[14px] font-medium tracking-tight text-text-primary">{title}</span>
+        {links && links.length > 0 && (
+          <nav aria-label="Related pages" className="ml-2 hidden items-center gap-1 xl:flex">
+            {links.map((l) => (
+              <Link key={l.to} to={l.to}
+                className="whitespace-nowrap rounded-md px-2 py-1 text-[12px] text-text-muted transition hover:bg-white/[0.04] hover:text-text-primary">
+                {l.label}
+              </Link>
+            ))}
+          </nav>
+        )}
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
         <button
@@ -34,7 +58,7 @@ export function Topbar({ title, icon }: TopbarProps) {
         </button>
         <div className="hidden items-center gap-1.5 lg:flex">
           <button
-            onClick={() => navigate("/pipeline")}
+            onClick={() => navigate("/discover?tab=sources")}
             className="rounded-lg p-2 text-text-muted transition-all hover:bg-white/[0.03] hover:text-text-secondary active:scale-[0.97]"
             title="Pipeline"
           >
