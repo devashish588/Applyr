@@ -196,8 +196,9 @@ def build_query(state: ResearchState) -> ResearchState:
 
 
 # ── Tavily search (shared helper) ─────────────────────────────────────────────
-def _run_tavily(query: str) -> list[dict]:
-    """Run a single Tavily search and normalize the result shape to a list."""
+def _run_tavily(query: str, include_domains: list[str] | None = None) -> list[dict]:
+    """Run a single Tavily search and normalize the result shape to a list.
+    include_domains limits results to those sites (a "site:" in the query is not reliable)."""
     tavily_key = os.getenv("TAVILY_API_KEY")
     if not tavily_key:
         raise EnvironmentError(
@@ -206,7 +207,8 @@ def _run_tavily(query: str) -> list[dict]:
         )
 
     # "advanced" depth returns a richer, less repetitive result set than "basic".
-    tool        = TavilySearch(max_results=10, search_depth="advanced")
+    extra       = {"include_domains": include_domains} if include_domains else {}
+    tool        = TavilySearch(max_results=10, search_depth="advanced", **extra)
     raw_results = tool.invoke(query)
 
     # Tavily can return dict or list depending on version

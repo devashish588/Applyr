@@ -18,17 +18,21 @@ Exit codes: 0 = SUCCEEDED/PARTIAL/skipped (another run already in progress),
 from __future__ import annotations
 
 import logging
+import os
 import sys
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import db.db_client  # noqa: E402,F401  loads the app's settings (DATABASE_URL), as the web app does
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("run_scheduled_discovery")
 
 POLL_INTERVAL_SECONDS = 10
-MAX_WAIT_SECONDS = 20 * 60  # discovery runs are bounded; this is a generous ceiling
+# Reading ~100 sources takes ~15 min before any job is scored, so 20 min cut runs
+# off mid-way (the run thread dies with this script). Override with DISCOVERY_MAX_WAIT_SECONDS.
+MAX_WAIT_SECONDS = int(os.getenv("DISCOVERY_MAX_WAIT_SECONDS", str(60 * 60)))
 
 
 def main() -> int:
@@ -58,7 +62,19 @@ def main() -> int:
             break  # still RUNNING
 
     logger.error("Run %s did not finish within %ss", run_id, MAX_WAIT_SECONDS)
+    # The run's thread ends with this process: record that, or the RUNNING row
+    # blocks every later run ("another pipeline run is already active").
+    mark_timed_out(svc, run_id)
     return 1
+
+
+def mark_timed_out(svc, run_id: str) -> None:
+    from core.services.scheduler_service import _now
+    try:
+        svc._update_run_record(run_id, status="TIMED_OUT", finished_at=_now(),
+                               error_summary=f"Discovery script stopped waiting after {MAX_WAIT_SECONDS}s")
+    except Exception as e:  # never hide the timeout itself
+        logger.error("Could not mark run %s timed out: %s", run_id, e)
 
 
 if __name__ == "__main__":

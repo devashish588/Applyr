@@ -687,7 +687,7 @@ def search_adapter(source, profile: dict, resume_data: dict | None) -> Tuple[lis
     role_str = " OR ".join(f'"{_role_name(r)}"' for r in roles[:3] if _role_name(r))
     skill_str = " ".join(skills[:6])
     loc = (prefs.get("target_locations") or ["Remote"])[0]
-    query = f"({role_str}) {skill_str} {loc} jobs hiring now (site:{host})"
+    query = f"{role_str} {skill_str} {loc} jobs hiring now site:{host}"
     try:
         from agents.web_research_agent import _run_tavily, _parse_json_safely
         from utils.llm_client import get_llm
@@ -695,10 +695,28 @@ def search_adapter(source, profile: dict, resume_data: dict | None) -> Tuple[lis
         import os
         if not os.getenv("TAVILY_API_KEY"):
             return [], "AUTH", "TAVILY_API_KEY not configured", 0, []
-        results = _run_tavily(query)
-        provider_raw = len(results) if isinstance(results, list) else 0
+        try:
+            results = _run_tavily(query, include_domains=[host])
+        except TypeError:  # older helper without include_domains
+            results = _run_tavily(query)
+        # Keep only this source's own pages: other sites are covered by their own sources.
+        bare = host.removeprefix("www.").split(".")[0]
+        results = [r for r in (results or []) if isinstance(r, dict) and bare in urlparse(r.get("url") or "").netloc.lower()]
+        provider_raw = len(results)
         if not results:
             return [], "NO_RESULTS", "Tavily returned 0 results", provider_raw, []
+        # No-AI path first (PRD R6): single job pages read from their JobPosting data or
+        # their search title. The model is only asked when this finds nothing.
+        from core.services.search_results import jobs_from_results
+        direct = jobs_from_results(results[:10], _http_get)
+        if direct:
+            out = []
+            for j in direct[:15]:
+                job = _dated(_to_job(j["title"], j["company"], j["url"], host, snippet=j["description_snippet"],
+                                     location=j["location"], jd_text=j["jd_text"]), j.get("posted_at") or "")
+                job["type"] = j.get("type", "fulltime")
+                out.append(job)
+            return out, "SUCCESS", None, provider_raw, []
         llm = get_llm()
         # Build LLM extraction like _extract_job_listings but capture provider_attempts
         # Replicate _extract_job_listings to keep observability

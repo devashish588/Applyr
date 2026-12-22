@@ -395,6 +395,7 @@ class Orchestrator:
                 attr = get_attribution_service()
                 # Duplicates are those not in new_listings (by url)
                 new_urls = {j.get("url") for j in new_listings}
+                seen_items = []
                 for j in job_listings:
                     if j.get("url") in new_urls:
                         continue
@@ -405,12 +406,14 @@ class Orchestrator:
                             cid = compute_canonical_id(j.get("title"), j.get("company"), j.get("location"), j.get("url"))
                         except Exception:
                             cid = None
-                        attr.record_observation(
+                        seen_items.append(dict(
                             source_id=j.get("_source_id"), source_name=j.get("_source_name") or j.get("_source_host") or "Unknown",
                             host=j.get("_source_host") or "unknown", mode=j.get("_source_mode") or "SEARCH",
                             adapter=j.get("_source_adapter") or "SearchAdapter", source_url=j.get("url") or "",
                             job_url=j.get("url"), canonical_id=cid, title=j.get("title"), company=j.get("company"), location=j.get("location"),
-                        )
+                        ))
+                # One batch for all repeat jobs (per-job calls took minutes on Neon).
+                attr.record_observations(seen_items)
             except Exception as e:
                 logger.warning(f"[orchestrator] attribution (duplicates) failed: {_sanitize_error(str(e))}")
 
@@ -469,6 +472,7 @@ class Orchestrator:
                     from core.services.job_attribution_service import get_attribution_service
                     from core.services.job_canonical_service import compute_canonical_id
                     attr2 = get_attribution_service()
+                    _items = []
                     for _k, _extras in _extra.items():
                         for _ej in _extras:
                             if not _ej.get("_source_id"):
@@ -477,12 +481,13 @@ class Orchestrator:
                                 _cid = compute_canonical_id(_ej.get("title"), _ej.get("company"), _ej.get("location"), _ej.get("url"))
                             except Exception:
                                 _cid = None
-                            attr2.record_observation(
+                            _items.append(dict(
                                 source_id=_ej.get("_source_id"), source_name=_ej.get("_source_name") or _ej.get("_source_host") or "Unknown",
                                 host=_ej.get("_source_host") or "unknown", mode=_ej.get("_source_mode") or "SEARCH",
                                 adapter=_ej.get("_source_adapter") or "SearchAdapter", source_url=_ej.get("url") or "",
                                 job_url=_ej.get("url"), canonical_id=_cid, title=_ej.get("title"), company=_ej.get("company"), location=_ej.get("location"),
-                            )
+                            ))
+                    attr2.record_observations(_items)
                     logger.info(f"[orchestrator] Batch extra attributions recorded: {sum(len(v) for v in _extra.values())}")
             except Exception as e:
                 logger.warning(f"[orchestrator] batch extra attribution failed: {_sanitize_error(str(e))}")
@@ -905,6 +910,21 @@ class Orchestrator:
         self._emit("process_job", f"Evaluating {title} at {company}", agent="fit_scorer")
 
         try:
+            # PRD R7: rule-based fresher / India / role checks first, so an obvious
+            # miss never costs an AI call. The job is still saved, with its reasons.
+            try:
+                from core.services.fit_rules import check as _fit_check, fit_context
+                _prof, _res, _m = fit_context()
+                _flags = _fit_check(job, _prof, _res, _m)
+            except Exception:
+                _flags = []
+            if _flags:
+                reason = "; ".join(_flags)
+                logger.info(f"[orchestrator]   x Skip (rules) -- {reason}")
+                self._emit("skip_job", f"Skipped {company}: {reason}", agent="fit_scorer", status="done")
+                self.results["skipped"] += 1
+                self._save_to_db(job, {"should_apply": False, "reason": reason}, status="skipped")
+                return False
             # Agent 18: tailor resume + cover letter
             resume_dict = self.parsed_resume.model_dump() if hasattr(self.parsed_resume, 'model_dump') else self.parsed_resume
             app_result = self.job_agent.process(job, self.profile, resume_dict)

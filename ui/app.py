@@ -2069,6 +2069,10 @@ def api_jobs():
                 j["real_reasons"] = json.loads(j["real_reasons"]) if j.get("real_reasons") else []
             except (TypeError, ValueError):
                 j["real_reasons"] = []
+            try:
+                j["fit_flags"] = json.loads(j["fit_flags"]) if j.get("fit_flags") else []
+            except (TypeError, ValueError):
+                j["fit_flags"] = []
         # Enrich with freshness/quality additive fields (backward compatible)
         try:
             from core.services.job_canonical_service import freshness_state, determine_source_reliability

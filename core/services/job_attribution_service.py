@@ -5,6 +5,8 @@ Uses job_source_attributions table (009). Fail-open if table missing (migration 
 """
 from __future__ import annotations
 import logging
+import threading
+import time
 from datetime import datetime
 from typing import Optional
 
@@ -14,6 +16,14 @@ def _now():
     return datetime.now().isoformat()
 
 class JobAttributionService:
+    INDEX_MAX_AGE = 3600  # rebuild hourly so removed or merged jobs drop out
+
+    def __init__(self):
+        self._index_lock = threading.Lock()
+        self._index: dict = {}
+        self._index_max_id = 0
+        self._index_built = 0.0
+
     def _db(self):
         try:
             from db.db_client import get_db
@@ -32,6 +42,26 @@ class JobAttributionService:
             except Exception:
                 pass
             return False
+
+    def _normalized_index(self, conn) -> dict:
+        """(title, company, location) normalized -> oldest canonical job id.
+
+        Built once, then topped up with rows added since (by id), so a run with
+        hundreds of repeat jobs no longer re-reads and re-normalizes the whole
+        jobs table for each one (that took ~12 s per job on Neon)."""
+        from core.services.job_canonical_service import normalize_title, _normalize_company, _normalize_location
+        with self._index_lock:
+            if time.time() - self._index_built > self.INDEX_MAX_AGE:
+                self._index, self._index_max_id, self._index_built = {}, 0, time.time()
+            with conn.cursor() as cur:
+                cur.execute("SELECT id, title, company, location FROM jobs "
+                            "WHERE is_duplicate_of IS NULL AND id > %s ORDER BY id", (self._index_max_id,))
+                rows = cur.fetchall()
+            for rid, rt, rc, rl in rows:
+                key = (" ".join(normalize_title(rt or "").lower().split()), _normalize_company(rc), _normalize_location(rl or ""))
+                self._index.setdefault(key, int(rid))
+                self._index_max_id = max(self._index_max_id, int(rid))
+            return self._index
 
     def _resolve_canonical_id(self, job_url: str, canonical_id: str | None, title: str | None = None, company: str | None = None, location: str | None = None) -> Optional[int]:
         """Resolve canonical job id via existing dedup semantics, plus cross-host fallback for same title/company."""
@@ -65,11 +95,9 @@ class JobAttributionService:
                         nl = _normalize_location(location or "")
                         # Search for canonical with same normalized components (host-agnostic)
                         # Use Python-level filtering to avoid SQL normalizer mismatch
-                        with conn.cursor() as cur2:
-                            cur2.execute("SELECT id, title, company, location FROM jobs WHERE is_duplicate_of IS NULL")
-                            for rid, rt, rc, rl in cur2.fetchall():
-                                if _normalize_company(rc) == nc and " ".join(normalize_title(rt or "").lower().split()) == nt and _normalize_location(rl or "") == nl:
-                                    return int(rid)
+                        rid = self._normalized_index(conn).get((nt, nc, nl))
+                        if rid:
+                            return int(rid)
                     except Exception:
                         pass
             return None
@@ -123,6 +151,73 @@ class JobAttributionService:
                     db._put_conn(conn)
                 except Exception:
                     pass
+
+    def record_observations(self, items: list[dict]) -> int:
+        """Batch form of record_observation: the same lookups and upsert, in a
+        handful of queries for the whole batch instead of several per job.
+        Each item takes record_observation's keyword arguments. Returns rows written."""
+        items = [i for i in items or [] if i.get("source_id")]
+        db = self._db()
+        if not items or not db:
+            return 0
+        from psycopg2.extras import execute_values
+        conn = None
+        try:
+            conn = db._conn()
+            if not self._table_exists(conn):
+                db._put_conn(conn)
+                logger.warning("[attribution] job_source_attributions missing (run 009 migration)")
+                return 0
+            urls = list({i.get("job_url") or i.get("source_url") for i in items} - {None, ""})
+            cids = list({i.get("canonical_id") for i in items} - {None, ""})
+            with conn.cursor() as cur:
+                by_url = {}
+                if urls:
+                    cur.execute("SELECT url, id, is_duplicate_of FROM jobs WHERE url = ANY(%s)", (urls,))
+                    for u, rid, dup in cur.fetchall():
+                        by_url.setdefault(u, int(dup) if dup else int(rid))
+                by_cid = {}
+                if cids:
+                    cur.execute("SELECT canonical_id, MIN(id) FROM jobs WHERE canonical_id = ANY(%s) "
+                                "AND is_duplicate_of IS NULL GROUP BY canonical_id", (cids,))
+                    by_cid = {c: int(rid) for c, rid in cur.fetchall()}
+            index = None
+            now = _now()
+            rows = {}
+            for i in items:
+                jid = i.get("canonical_job_id") or by_url.get(i.get("job_url") or i.get("source_url"))
+                if not jid and i.get("canonical_id"):
+                    jid = by_cid.get(i["canonical_id"])
+                    if not jid and i.get("title") and i.get("company"):
+                        from core.services.job_canonical_service import normalize_title, _normalize_company, _normalize_location
+                        if index is None:
+                            index = self._normalized_index(conn)
+                        jid = index.get((" ".join(normalize_title(i["title"]).lower().split()),
+                                         _normalize_company(i["company"]), _normalize_location(i.get("location") or "")))
+                if not jid:
+                    continue
+                key = (int(jid), i["source_id"], i.get("source_url") or "")
+                rows[key] = (key[0], key[1], i.get("source_name"), i.get("host"), (i.get("mode") or "SEARCH").upper(),
+                             i.get("adapter"), key[2], now, now)
+            if rows:
+                with conn.cursor() as cur:
+                    execute_values(cur, """
+                        INSERT INTO job_source_attributions (canonical_job_id, source_id, source_name, host, mode, adapter, source_url, first_seen_at, last_seen_at)
+                        VALUES %s
+                        ON CONFLICT (canonical_job_id, source_id, source_url) DO UPDATE SET last_seen_at=EXCLUDED.last_seen_at
+                    """, list(rows.values()), page_size=500)
+            conn.commit()
+            db._put_conn(conn)
+            return len(rows)
+        except Exception as e:
+            logger.warning("[attribution] batch record failed: %s", e)
+            if conn:
+                try:
+                    conn.rollback()
+                    db._put_conn(conn)
+                except Exception:
+                    pass
+            return 0
 
     def get_for_job(self, canonical_job_id: int) -> list[dict]:
         db = self._db()

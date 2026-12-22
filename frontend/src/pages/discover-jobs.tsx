@@ -465,6 +465,9 @@ function JobCard({ job, index, isSelected, onSelect }: { job: Job; index: number
         {job.real_reasons && job.real_reasons.length > 0 && (
           <p className="mt-1.5 text-[11px] leading-snug text-text-faint">{job.real_reasons.join(" · ")}</p>
         )}
+        {job.fit_flags && job.fit_flags.length > 0 && (
+          <p className="mt-1 text-[11px] leading-snug text-amber">Not a fit: {job.fit_flags.join(" · ")}</p>
+        )}
         <div className="mt-2 flex gap-1.5">
           <Link to={`/jobs/${job.id}`} onClick={e=>e.stopPropagation()} className="rounded-lg border border-border px-2.5 py-1 text-[10px] text-text-secondary transition-colors hover:bg-white/[0.03]">View details →</Link>
           <Link to={`/studio/${job.id}`} onClick={e=>e.stopPropagation()} className="rounded-lg bg-accent/90 px-2.5 py-1 text-[10px] font-medium text-white transition hover:bg-accent">Prepare</Link>

@@ -672,6 +672,12 @@ class DBClient:
                                                    "jd_text": job.get("jd_text") or job.get("description_snippet")})
                         cur.execute("UPDATE jobs SET real_score = %s, real_reasons = %s WHERE url = %s AND real_score IS NULL",
                                     (_pts, reasons_json(_why), job["url"]))
+                        if self.jobs_has_fit_flags():
+                            from core.services.fit_rules import check as _fit_check, fit_context
+                            _prof, _res, _m = fit_context()
+                            _flags = _fit_check({**job, "exp_min_years": exp_min_new}, _prof, _res, _m)
+                            cur.execute("UPDATE jobs SET fit_flags = %s WHERE url = %s AND fit_flags IS NULL",
+                                        (reasons_json(_flags), job["url"]))
                     except Exception as _e:
                         logger.debug(f"[db] trust score skipped: {_e}")
             conn.commit()
@@ -901,12 +907,32 @@ class DBClient:
                 return False  # retry detection next call
         return self._trust_cols
 
+    def jobs_has_fit_flags(self) -> bool:
+        """True once migration 029 has added fit_flags."""
+        if getattr(self, "_fit_cols", None) is None:
+            try:
+                conn = self._conn()
+                try:
+                    with conn.cursor() as cur:
+                        cur.execute("SELECT 1 FROM information_schema.columns "
+                                    "WHERE table_name = 'jobs' AND column_name = 'fit_flags'")
+                        self._fit_cols = cur.fetchone() is not None
+                finally:
+                    self._put_conn(conn)
+            except Exception:
+                return False
+        return self._fit_cols
+
     def trust_where(self, show_hidden: bool = False) -> str:
-        """Closed jobs and jobs under the real-job threshold stay out of Discover (PRD R2-R4)."""
+        """Closed jobs, jobs under the real-job threshold (PRD R2-R4) and jobs that fail the
+        fresher / India / role rules (R7) stay out of Discover."""
         if show_hidden or not self.jobs_has_trust():
             return ""
         from core.services.job_trust import HIDE_BELOW
-        return f"closed_at IS NULL AND (real_score IS NULL OR real_score >= {int(HIDE_BELOW)})"
+        where = f"closed_at IS NULL AND (real_score IS NULL OR real_score >= {int(HIDE_BELOW)})"
+        if self.jobs_has_fit_flags():
+            where += " AND (fit_flags IS NULL OR fit_flags = '[]')"
+        return where
 
     def jobs_date_col(self) -> str:
         """COALESCE(posted_at, scraped_at) once migration 026 has added posted_at."""

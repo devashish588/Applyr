@@ -177,7 +177,7 @@ def _role_key(job: dict) -> str:
 def rescore(conn) -> dict:
     with conn.cursor() as cur:
         cur.execute("SELECT id, title, company, url, source, jd_text, posted_at, scraped_at, "
-                    "last_checked_at, closed_at FROM jobs WHERE is_duplicate_of IS NULL")
+                    "last_checked_at, closed_at, location, exp_min_years FROM jobs WHERE is_duplicate_of IS NULL")
         cols = [d[0] for d in cur.description]
         jobs = [dict(zip(cols, r)) for r in cur.fetchall()]
     # Reposts: same role at the same company under other URLs first seen within 90 days of each other.
@@ -195,8 +195,22 @@ def rescore(conn) -> dict:
     with conn.cursor() as cur:
         from psycopg2.extras import execute_batch
         execute_batch(cur, "UPDATE jobs SET real_score = %s, real_reasons = %s WHERE id = %s", updates, page_size=500)
+        cur.execute("SELECT 1 FROM information_schema.columns WHERE table_name = 'jobs' AND column_name = 'fit_flags'")
+        has_fit = cur.fetchone() is not None
+    misfit = 0
+    if has_fit:  # PRD R7: fresher / India / role rules, recomputed so preference changes apply
+        from core.services.fit_rules import check, fit_context
+        profile, resume, matcher = fit_context(max_age=0)
+        fits = []
+        for j in jobs:
+            flags = check(j, profile, resume, matcher)
+            misfit += bool(flags)
+            fits.append((reasons_json(flags), j["id"]))
+        with conn.cursor() as cur:
+            from psycopg2.extras import execute_batch
+            execute_batch(cur, "UPDATE jobs SET fit_flags = %s WHERE id = %s", fits, page_size=500)
     conn.commit()
-    return {"scored": len(updates), "below_threshold": hidden}
+    return {"scored": len(updates), "below_threshold": hidden, "not_a_fit": misfit}
 
 
 def _within_days(a: str | None, b: str | None, days: int) -> bool:

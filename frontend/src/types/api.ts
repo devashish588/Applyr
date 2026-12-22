@@ -52,6 +52,8 @@ export interface Job {
   real_reasons?: string[]
   closed_at?: string | null
   last_checked_at?: string | null
+  /** Rule-based reasons the job doesn't suit you (migration 029); empty = passes. */
+  fit_flags?: string[]
 }
 
 export interface MatchDetails {
