@@ -3,6 +3,7 @@ import { motion } from "framer-motion"
 import { Topbar } from "@/components/layout/topbar"
 import { useRecruiters } from "@/hooks/use-recruiters"
 import { cn, sanitizeCompany } from "@/lib/utils"
+import { ContactFinderPanel } from "@/components/contacts/contact-finder"
 
 export default function NetworkingPage() {
   const { data, isLoading, isError } = useRecruiters()
@@ -12,6 +13,8 @@ export default function NetworkingPage() {
     <>
       <Topbar title="Network & Recruiter Intelligence" icon={<Users className="h-4 w-4 text-text-muted" />} />
       <div className="flex-1 overflow-y-auto p-6 max-w-6xl mx-auto space-y-6">
+        <ContactFinderPanel />
+
         <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }}>
 
           {/* Header */}

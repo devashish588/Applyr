@@ -3889,6 +3889,12 @@ def api_setup_status():
     })
 
 
+# ── Contact finder (core/services/contacts) ──────────────────────────────────
+from core.services.contacts.routes import bp as contacts_bp  # noqa: E402
+limiter.limit("120 per hour")(contacts_bp)
+app.register_blueprint(contacts_bp)
+
+
 # ── Run ───────────────────────────────────────────────────────────────────────
 if __name__ == "__main__":
     # Startup validation

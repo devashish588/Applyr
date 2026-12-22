@@ -14,6 +14,7 @@ import { EvidenceList } from "@/components/ui/evidence-list"
 import { FormattedText } from "@/components/ui/formatted-text"
 import { getNextActionForJob } from "@/lib/next-action"
 import { sanitizeCompany } from "@/lib/utils"
+import { JobContactCard } from "@/components/contacts/contact-finder"
 import { ArrowLeft, ExternalLink, Sparkles, Target, AlertTriangle, Building, MapPin } from "lucide-react"
 
 function derivePriority(score: number | null | undefined): string {
@@ -163,6 +164,8 @@ export default function JobDetailPage() {
           {appStatus?.state==="APPLIED" && <p className="mt-2 text-xs text-text-muted">You have already applied to this job. Opening the same canonical job again will keep this state.</p>}
           {appStatus?.state==="READY_TO_APPLY" && <p className="mt-2 text-xs text-text-muted">Ready to send — check Applications for the draft.</p>}
         </div>
+
+        <JobContactCard jobId={job.id} company={sanitizeCompany(job.company)} />
 
         {/* 2-Column Intelligence Grid */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">

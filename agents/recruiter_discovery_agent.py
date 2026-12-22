@@ -101,20 +101,28 @@ class RecruiterDiscoveryAgent:
         return None
 
     def _pattern_contact(self, domain: str, company: str) -> dict | None:
-        """Last-resort guess: a generic application inbox at the company domain.
-
-        Low confidence and clearly labelled so the user knows it's inferred, but
-        it keeps the Networking page populated and gives the Review & Send flow a
-        recipient when no specific recruiter can be found.
-        """
+        """Last resort: a shared hiring inbox (careers@, jobs@, hr@...) — but only one the
+        company's own mail server confirms exists. An unchecked guess is never returned
+        (see core/services/contacts/mail_check.py)."""
         if not domain:
+            return None
+        try:
+            from core.services.contacts import mail_check
+            inboxes = [f"{x}@{domain}" for x in ("careers", "jobs", "hr", "talent", "recruiting")]
+            res = mail_check.check(domain, inboxes)
+        except Exception:
+            return None
+        if not res.reachable or res.catch_all is not False:
+            return None  # the server can't tell a real inbox from a made-up one
+        email = next((a for a in inboxes if res.results.get(a) == "accept"), None)
+        if not email:
             return None
         return {
             "name": "Hiring Team",
             "title": "Recruiting / Talent",
-            "email": f"careers@{domain}",
-            "confidence": 25,
-            "source": "pattern",
+            "email": email,
+            "confidence": 60,
+            "source": "verified inbox",
             "company": company,
         }
 

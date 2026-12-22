@@ -208,28 +208,30 @@ class StartupDiscoveryService:
         return contacts[:limit]
 
     def _apollo_contacts(self, company: str) -> list[dict]:
-        if not self.apollo_key:
-            return self._fallback_contacts(company)
-
-        # Placeholder Apollo integration path. This can be replaced with the
-        # exact Apollo endpoint your tenant uses if needed.
-        base_contacts = [
-            {"name": f"{company} Recruiter", "role": "Recruiter", "department": "Talent", "source": "apollo", "contact_type": "recruiter", "rank_score": 95},
-            {"name": f"{company} Engineering Manager", "role": "Engineering Manager", "department": "Engineering", "source": "apollo", "contact_type": "hiring_manager", "rank_score": 90},
-            {"name": f"{company} Talent Partner", "role": "Talent Acquisition", "department": "People", "source": "apollo", "contact_type": "talent", "rank_score": 88},
-            {"name": f"{company} Software Engineer", "role": "Engineer", "department": "Engineering", "source": "apollo", "contact_type": "engineer", "rank_score": 72},
-            {"name": f"{company} Alumni", "role": "Former Employee", "department": "Alumni", "source": "apollo", "contact_type": "alumni", "rank_score": 60},
-        ]
-        for contact in base_contacts:
-            contact["email"] = self._guess_email(company, contact["name"])
-            contact["linkedin"] = self._linkedin_url(contact["name"])
-        return base_contacts
-
-    def _fallback_contacts(self, company: str) -> list[dict]:
-        return [
-            {"name": f"{company} Recruiting Team", "role": "Recruiting", "department": "Talent", "email": None, "source": "fallback", "contact_type": "recruiter", "rank_score": 60, "linkedin": None},
-            {"name": f"{company} Hiring Manager", "role": "Hiring Manager", "department": "Engineering", "email": None, "source": "fallback", "contact_type": "hiring_manager", "rank_score": 55, "linkedin": None},
-        ]
+        """Real people from the company's own site, with checked addresses (core/services/contacts).
+        Replaces the old placeholder that invented names like "{company} Recruiter"."""
+        try:
+            from core.services.contacts import finder, job_reader
+            res = finder.run(job_reader.JobInfo(company=company))
+        except Exception:
+            return []
+        out = []
+        for i, e in enumerate([res.get("contact")] + list(res.get("alternates") or [])):
+            if not e:
+                continue
+            em = e.get("email") or {}
+            role = e.get("role") or ""
+            kind = "recruiter" if re.search(r"(?i)recruit|talent|people|hr\b", role) else "hiring_manager"
+            out.append({"name": e["name"], "role": role, "department": "", "source": "company website",
+                        "email": em.get("email") if em.get("draft_allowed") else None,
+                        "email_status": em.get("status"), "contact_type": kind,
+                        "rank_score": e.get("score", 0) - i, "linkedin": None})
+        inbox = (res.get("fallback") or {}).get("inbox")
+        if inbox:
+            out.append({"name": f"{company} hiring inbox", "role": "Hiring inbox", "department": "Talent",
+                        "email": inbox["email"], "email_status": "published", "source": "company website",
+                        "contact_type": "recruiter", "rank_score": 50, "linkedin": None})
+        return out
 
     def _guess_email(self, company: str, contact_name: str) -> str:
         domain = self._guess_domain(company)
