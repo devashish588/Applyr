@@ -1190,6 +1190,17 @@ class DBClient:
         finally:
             self._put_conn(conn)
 
+    def get_run_log(self, run_id: str) -> dict | None:
+        """One run_log row, read fresh (no cache): the saved outcome of a run."""
+        conn = self._conn()
+        try:
+            with conn.cursor(cursor_factory=extras.RealDictCursor) as cur:
+                cur.execute("SELECT * FROM run_log WHERE run_id = %s", (run_id,))
+                row = cur.fetchone()
+                return dict(row) if row else None
+        finally:
+            self._put_conn(conn)
+
     def get_recent_run_logs(self, limit: int = 20, conn=None) -> list[dict]:
         # Authoritative runtime is run_log (singular) — run_logs (plural) is legacy SQLite per db/schema.sql:53
         cached = self._disk_get("recent_run_logs", ttl=300) if limit <= 50 else None

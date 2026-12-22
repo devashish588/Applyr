@@ -528,12 +528,96 @@ def _build_match_service() -> MatchService:
 
 
 # ── SSE stream ────────────────────────────────────────────────────────────────
+_TERMINAL_STEPS = ("done", "error", "blocked", "timeout")
+_DONE_STATUSES = ("completed", "completed_empty", "completed_with_fallback",
+                  "succeeded", "success", "partial")
+
+
+def _final_event_from_run_log(run: dict, last_terminal: dict | None) -> dict | None:
+    """The closing SSE event for a saved run, built from its run_log row.
+
+    Returns None while the row still says running (no outcome to show yet).
+    """
+    status = (run.get("status") or "").strip()
+    low = status.lower()
+    base = {"pct": 100, "agent": "orchestrator", "status": status,
+            "timestamp": run.get("finished_at"), "replay": True}
+    if low in ("", "running"):
+        return None
+    if low in _DONE_STATUSES:
+        results: dict = {}
+        try:
+            parsed = json.loads(run.get("summary_json") or "{}")
+            if isinstance(parsed, dict):
+                results = parsed
+        except (TypeError, ValueError):
+            pass
+        for key in ("jobs_found", "jobs_filtered", "jobs_applied"):
+            if results.get(key) is None and run.get(key) is not None:
+                results[key] = run.get(key)
+        msg = "Pipeline complete!" if low == "completed" else f"Pipeline complete ({low.replace('_', ' ')})"
+        return {**base, "step": "done", "msg": msg, "results": results}
+    if low == "blocked":
+        reason = ""
+        try:
+            reason = (json.loads(run.get("summary_json") or "{}") or {}).get("reason") or ""
+        except (TypeError, ValueError, AttributeError):
+            pass
+        return {**base, "step": "blocked", "blocked": True, "pct": 0,
+                "msg": reason or (last_terminal or {}).get("message") or "Pipeline blocked"}
+    msg = (run.get("error_summary") or (last_terminal or {}).get("message")
+           or f"Run ended with status {status}")
+    return {**base, "step": "error", "pct": 0, "msg": msg, "error": run.get("error_summary")}
+
+
+def _saved_run_events(run_id: str) -> list[dict] | None:
+    """Rebuild a run's SSE events from the database, for when no live queue exists
+    (the run finished and its stream was consumed, or the backend restarted).
+
+    Saved progress events are replayed as-is; the closing event is rebuilt from
+    run_log so it carries the run's real status. Returns None for an unknown run.
+    """
+    db = get_db()
+    run = db.get_run_log(run_id)
+    if not run:
+        return None
+    events: list[dict] = []
+    last_terminal = None
+    for row in db.get_pipeline_events(run_id):
+        if row.get("step") in _TERMINAL_STEPS:
+            last_terminal = row
+            continue
+        events.append({
+            "step": row.get("step") or "",
+            "msg": row.get("message") or "",
+            "pct": row.get("pct") or 0,
+            "agent": row.get("agent") or "",
+            "status": row.get("status") or "",
+            "timestamp": row.get("timestamp"),
+            "replay": True,
+        })
+    final = _final_event_from_run_log(run, last_terminal)
+    if final:
+        events.append(final)
+    return events
+
+
 @app.route("/api/pipeline/stream/<run_id>")
 def pipeline_stream(run_id):
     def generate():
         q = _pipeline_queues.get(run_id)
         if not q:
-            yield f"data: {json.dumps({'step':'error','msg':'Run not found','pct':0,'status':'error'})}\n\n"
+            try:
+                saved = _saved_run_events(run_id)
+            except Exception as e:
+                logger.warning(f"[app] Could not load saved run {run_id}: {e}")
+                yield f"data: {json.dumps({'step':'error','msg':'Could not load this run','pct':0,'status':'error'})}\n\n"
+                return
+            if saved is None:
+                yield f"data: {json.dumps({'step':'error','msg':'Run not found','pct':0,'status':'error'})}\n\n"
+                return
+            for event in saved:
+                yield f"data: {json.dumps(event, default=str)}\n\n"
             return
         try:
             while True:
