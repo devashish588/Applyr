@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 import { Link, useSearchParams } from "react-router-dom"
-import { Compass, MapPin, ExternalLink, Building2, X } from "lucide-react"
+import { Compass, MapPin, ExternalLink, Building2, EyeOff, X } from "lucide-react"
 import { motion, AnimatePresence } from "framer-motion"
 import { Topbar } from "@/components/layout/topbar"
 import { useJobDetail, useHideJob, useDiscoverJobs, DISCOVER_PAGE_SIZE } from "@/hooks/use-jobs"
@@ -106,11 +106,14 @@ export default function DiscoverJobsPage() {
   const locationParam = searchParams.get("location") || "all"
   const categoryParam = searchParams.get("category") || "all"
   const bigTechParam = searchParams.get("big_tech") === "1"
+  const showHiddenParam = searchParams.get("show_hidden") === "1"
   const sortParam = searchParams.get("sort") || "newest"
   const { data: result, isLoading } = useDiscoverJobs({
     q: qParam, experience: expParam, page: pageParam, job_type: jobTypeParam, posted_within: postedParam,
     location: locationParam, category: categoryParam, big_tech: bigTechParam, sort: sortParam === "newest" ? undefined : sortParam,
+    show_hidden: showHiddenParam,
   })
+  const trustHidden = result?.trust_hidden ?? 0
   const jobs = result?.jobs
   const filteredTotal = result?.filtered_total ?? 0
   const totalPages = result?.total_pages ?? 0
@@ -147,7 +150,7 @@ export default function DiscoverJobsPage() {
   const setFilter = (key: string, value: string) => {
     setSearchParams((prev) => {
       const next = new URLSearchParams(prev)
-      if (!value || value === "all" || (key === "sort" && value === "newest") || (key === "big_tech" && value !== "1")) next.delete(key)
+      if (!value || value === "all" || (key === "sort" && value === "newest") || ((key === "big_tech" || key === "show_hidden") && value !== "1")) next.delete(key)
       else next.set(key, value)
       next.delete("page")
       return next
@@ -284,6 +287,21 @@ export default function DiscoverJobsPage() {
             >
               <Building2 className="h-3.5 w-3.5" />Big tech
             </button>
+            {(trustHidden > 0 || showHiddenParam) && (
+              <button
+                type="button"
+                aria-pressed={showHiddenParam}
+                onClick={() => setFilter("show_hidden", showHiddenParam ? "" : "1")}
+                className={cn(
+                  "flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-all active:scale-[0.97]",
+                  showHiddenParam
+                    ? "border-accent/40 bg-accent/[0.08] text-accent-sub"
+                    : "border-border bg-white/[0.02] text-text-secondary hover:border-border-hover"
+                )}
+              >
+                <EyeOff className="h-3.5 w-3.5" />Show hidden jobs{trustHidden > 0 ? ` (${trustHidden})` : ""}
+              </button>
+            )}
             {hasActiveSearch && (
               <button
                 type="button"
@@ -372,6 +390,16 @@ function getApplicationBadge(app: any): { label: string; cls: string } {
   return { label: s, cls: "bg-white/[0.04] text-text-muted border border-border" }
 }
 
+/** Real-job check (PRD phase 1): green = trustworthy, amber = check before applying, grey = hidden by default. */
+function RealJobBadge({ job }: { job: Job }) {
+  const s = job.real_score ?? 0
+  const closed = Boolean(job.closed_at)
+  const label = closed ? "Closed" : s >= 80 ? `Real job ${s}` : s >= 50 ? `Check first ${s}` : `Likely stale ${s}`
+  const cls = closed || s < 50 ? "bg-white/[0.04] text-text-faint border border-border"
+    : s >= 80 ? "bg-green/[0.08] text-green" : "bg-amber/[0.08] text-amber"
+  return <span className={cn("rounded-md px-1.5 py-0.5 text-[9px] font-medium", cls)}>{label}</span>
+}
+
 function JobCard({ job, index, isSelected, onSelect }: { job: Job; index: number; isSelected: boolean; onSelect: () => void }) {
   const score = job.fit_score || 0
   const isBest = score >= 70
@@ -420,7 +448,8 @@ function JobCard({ job, index, isSelected, onSelect }: { job: Job; index: number
               kind === "internship" ? "bg-amber/[0.08] text-amber" : "bg-green/[0.08] text-green")}>
               {kind === "internship" ? "Internship" : "New grad"}
             </span>) : null })()}
-          {(job as any).freshness_state && (
+          {typeof job.real_score === "number" && <RealJobBadge job={job} />}
+          {typeof job.real_score !== "number" && (job as any).freshness_state && (
             <span className={cn(
               "rounded-md px-1.5 py-0.5 text-[9px] font-medium",
               (job as any).freshness_state === "STALE" ? "bg-white/[0.04] text-text-faint" :
@@ -433,6 +462,9 @@ function JobCard({ job, index, isSelected, onSelect }: { job: Job; index: number
           {(job as any).is_duplicate && <span className="rounded-md border border-border px-1.5 py-0.5 text-[9px]">duplicate→{(job as any).canonical_job_id}</span>}
           {job.hr_email && <span className="rounded-md bg-green/[0.08] px-1.5 py-0.5 text-[9px] font-medium text-green">Contact found</span>}
         </div>
+        {job.real_reasons && job.real_reasons.length > 0 && (
+          <p className="mt-1.5 text-[11px] leading-snug text-text-faint">{job.real_reasons.join(" · ")}</p>
+        )}
         <div className="mt-2 flex gap-1.5">
           <Link to={`/jobs/${job.id}`} onClick={e=>e.stopPropagation()} className="rounded-lg border border-border px-2.5 py-1 text-[10px] text-text-secondary transition-colors hover:bg-white/[0.03]">View details →</Link>
           <Link to={`/studio/${job.id}`} onClick={e=>e.stopPropagation()} className="rounded-lg bg-accent/90 px-2.5 py-1 text-[10px] font-medium text-white transition hover:bg-accent">Prepare</Link>

@@ -13,6 +13,8 @@ export interface JobListParams {
   category?: string
   big_tech?: boolean
   sort?: string
+  /** Include closed jobs and jobs that failed the real-job check. */
+  show_hidden?: boolean
 }
 
 /** Filter keys stored in the Discover URL (and remembered between visits). */
@@ -29,6 +31,8 @@ export interface JobListResult {
   total_pages?: number
   has_next?: boolean
   has_previous?: boolean
+  /** Jobs kept out by the real-job check (shown with show_hidden). */
+  trust_hidden?: number
 }
 
 function jobListQuery(params?: JobListParams): string {
@@ -42,6 +46,7 @@ function jobListQuery(params?: JobListParams): string {
     if (v && v !== "all") sp.set(key, v)
   }
   if (params?.big_tech) sp.set("big_tech", "1")
+  if (params?.show_hidden) sp.set("show_hidden", "1")
   const qs = sp.toString()
   return qs ? `/api/jobs?${qs}` : "/api/jobs"
 }
@@ -59,6 +64,7 @@ export async function fetchJobsMeta(params?: JobListParams): Promise<JobListResu
     total_pages: data.total_pages,
     has_next: data.has_next,
     has_previous: data.has_previous,
+    trust_hidden: data.trust_hidden ?? 0,
   }
 }
 

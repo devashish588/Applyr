@@ -47,6 +47,11 @@ export interface Job {
   is_duplicate?: boolean | null
   canonical_job_id?: string | null
   freshness_state?: string | null
+  // Real-job check (migration 028): 0-100 score, plain-language reasons, liveness
+  real_score?: number | null
+  real_reasons?: string[]
+  closed_at?: string | null
+  last_checked_at?: string | null
 }
 
 export interface MatchDetails {

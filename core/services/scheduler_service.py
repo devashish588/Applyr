@@ -200,6 +200,15 @@ class SchedulerService:
                     replace_existing=True,
                 )
 
+            # Daily trust refresh (PRD phase 1): close jobs gone from their boards, rescore the library.
+            self._scheduler.add_job(
+                self._refresh_trust,
+                trigger=CronTrigger(hour=8, minute=30, timezone="Asia/Kolkata"),
+                id="trust_refresh_0830",
+                name="Job trust refresh 08:30 IST",
+                replace_existing=True,
+            )
+
             self._scheduler.start()
             self._started = True
 
@@ -215,6 +224,13 @@ class SchedulerService:
         except Exception as e:
             logger.error("Scheduler start failed: %s", _sanitize_error(str(e)))
             return False
+
+    def _refresh_trust(self):
+        try:
+            from core.services.job_liveness import refresh_trust
+            refresh_trust()
+        except Exception as e:
+            logger.error("Trust refresh failed: %s", _sanitize_error(str(e)))
 
     def stop(self):
         """Stop the scheduler gracefully."""

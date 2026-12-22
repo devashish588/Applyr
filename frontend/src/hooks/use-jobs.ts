@@ -18,6 +18,7 @@ export function useDiscoverJobs(params: JobListParams & { page?: number }) {
   const filters = {
     job_type: params.job_type, posted_within: params.posted_within, location: params.location,
     category: params.category, big_tech: params.big_tech, sort: params.sort,
+    show_hidden: params.show_hidden,
   }
   return useQuery({
     queryKey: ["jobs", "discover", q, experience, page, filters],

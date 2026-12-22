@@ -549,6 +549,9 @@ class DBClient:
                             "UPDATE jobs SET last_seen_at = %s, source_url_canonical = COALESCE(source_url_canonical, %s), source_reliability = COALESCE(source_reliability, %s) WHERE id = %s",
                             (now, url_canon, src_rel, row[0]),
                         )
+                        if job.get("posted_at") and self.jobs_date_col() != "scraped_at":
+                            cur.execute("UPDATE jobs SET posted_at = %s WHERE id = %s AND posted_at IS NULL",
+                                        (job["posted_at"], row[0]))
                         conn.commit()
                         return
                 # 2) Canonical duplicate check (conservative: host must match or url is fallback)
@@ -661,6 +664,16 @@ class DBClient:
                         self.jobs_date_col() != "scraped_at":
                     cur.execute("UPDATE jobs SET posted_at = %s WHERE url = %s AND posted_at IS NULL",
                                 (job["posted_at"], job["url"]))
+                # Real-job score for the new row (migration 028); the daily refresh adds liveness and reposts.
+                if job.get("url") and self.jobs_has_trust():
+                    try:
+                        from core.services.job_trust import score as _trust_score, reasons_json
+                        _pts, _why = _trust_score({**job, "scraped_at": now,
+                                                   "jd_text": job.get("jd_text") or job.get("description_snippet")})
+                        cur.execute("UPDATE jobs SET real_score = %s, real_reasons = %s WHERE url = %s AND real_score IS NULL",
+                                    (_pts, reasons_json(_why), job["url"]))
+                    except Exception as _e:
+                        logger.debug(f"[db] trust score skipped: {_e}")
             conn.commit()
         except Exception as e:
             conn.rollback()
@@ -872,6 +885,29 @@ class DBClient:
         finally:
             self._put_conn(conn)
 
+    def jobs_has_trust(self) -> bool:
+        """True once migration 028 has added closed_at / real_score."""
+        if getattr(self, "_trust_cols", None) is None:
+            try:
+                conn = self._conn()
+                try:
+                    with conn.cursor() as cur:
+                        cur.execute("SELECT 1 FROM information_schema.columns "
+                                    "WHERE table_name = 'jobs' AND column_name = 'real_score'")
+                        self._trust_cols = cur.fetchone() is not None
+                finally:
+                    self._put_conn(conn)
+            except Exception:
+                return False  # retry detection next call
+        return self._trust_cols
+
+    def trust_where(self, show_hidden: bool = False) -> str:
+        """Closed jobs and jobs under the real-job threshold stay out of Discover (PRD R2-R4)."""
+        if show_hidden or not self.jobs_has_trust():
+            return ""
+        from core.services.job_trust import HIDE_BELOW
+        return f"closed_at IS NULL AND (real_score IS NULL OR real_score >= {int(HIDE_BELOW)})"
+
     def jobs_date_col(self) -> str:
         """COALESCE(posted_at, scraped_at) once migration 026 has added posted_at."""
         if getattr(self, "_posted_at_col", None) is None:
@@ -892,7 +928,8 @@ class DBClient:
 
     def get_jobs_page(self, q: str | None = None, experience: str | None = None,
                       page: int = 1, page_size: int = 100,
-                      filters: dict | None = None, sort: str | None = None) -> dict:
+                      filters: dict | None = None, sort: str | None = None,
+                      show_hidden: bool = False) -> dict:
         """Server-side active-library page (Phase 43).
 
         Flow: canonical + visible base -> search -> experience -> exact COUNT
@@ -909,6 +946,9 @@ class DBClient:
             q, experience, include_hidden=False, canonical_only=True,
             filters=filters, date_col=_date)
         _ = _filtered
+        _trust = self.trust_where(show_hidden)
+        if _trust:
+            _where = f"{_where} AND {_trust}" if _where else _trust
         _base = f"FROM jobs WHERE {_where}" if _where else "FROM jobs"
         conn = self._conn()
         try:
@@ -936,6 +976,9 @@ class DBClient:
         _where, _params, _filtered = self._active_jobs_where(
             None, None, include_hidden=False, canonical_only=True, company=company)
         _ = _filtered
+        _trust = self.trust_where(False)
+        if _trust:
+            _where = f"{_where} AND {_trust}" if _where else _trust
         _sql = "SELECT * FROM jobs"
         if _where:
             _sql += " WHERE " + _where

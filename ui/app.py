@@ -2060,9 +2060,15 @@ def api_jobs():
             "big_tech": request.args.get("big_tech") in ("1", "true"),
         }
         sort = request.args.get("sort") or None
+        show_hidden = request.args.get("show_hidden") in ("1", "true")
         pg = get_db().get_jobs_page(q=q, experience=experience, page=page, page_size=page_size,
-                                    filters=filters, sort=sort)
+                                    filters=filters, sort=sort, show_hidden=show_hidden)
         jobs = pg["jobs"]
+        for j in jobs:  # real-job score reasons are stored as JSON text (migration 028)
+            try:
+                j["real_reasons"] = json.loads(j["real_reasons"]) if j.get("real_reasons") else []
+            except (TypeError, ValueError):
+                j["real_reasons"] = []
         # Enrich with freshness/quality additive fields (backward compatible)
         try:
             from core.services.job_canonical_service import freshness_state, determine_source_reliability
@@ -2089,12 +2095,17 @@ def api_jobs():
             pass
         # Phase 26: total is canonical library size for KPI clarity, not just visible slice
         total_library = len(jobs)
+        trust_hidden = 0
         try:
             conn2 = get_db()._conn()
             try:
                 with conn2.cursor() as cur:
                     cur.execute("SELECT COUNT(*) FROM jobs WHERE is_duplicate_of IS NULL")
                     total_library = cur.fetchone()[0] or len(jobs)
+                    _trust = get_db().trust_where(False)
+                    if _trust:  # jobs kept out by the real-job check, for the "Show hidden jobs" switch
+                        cur.execute(f"SELECT COUNT(*) FROM jobs WHERE is_duplicate_of IS NULL AND hidden_at IS NULL AND NOT ({_trust})")
+                        trust_hidden = cur.fetchone()[0] or 0
             finally:
                 get_db()._put_conn(conn2)
         except Exception:
@@ -2108,6 +2119,7 @@ def api_jobs():
         total_pages = (filtered_total + page_size_eff - 1) // page_size_eff if filtered_total else 0
         return jsonify({"success": True, "jobs": jobs, "total": len(jobs), "total_library": total_library, "visible": len(jobs), "filtered_total": filtered_total,
                         "page": pg["page"], "page_size": page_size_eff, "total_pages": total_pages,
+                        "trust_hidden": trust_hidden, "show_hidden": show_hidden,
                         "has_next": pg["page"] * page_size_eff < filtered_total,
                         "has_previous": pg["page"] > 1})
     except Exception as e:

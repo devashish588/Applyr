@@ -186,15 +186,16 @@ def _workday_fetch(source, profile: dict | None) -> Tuple[list[dict], str, str |
         title = jp.get("title") or "Unknown Role"
         loc = jp.get("locationsText") or "Remote"
         link = f"{base}/{site}{path}"
-        desc = ""
+        desc, posted = "", ""
         _, detail, dcat = _http_json("GET", f"{cxs}{path}", check_robots=False)
         if not dcat and detail:
             info = detail.get("jobPostingInfo") or {}
+            posted = str(info.get("startDate") or "")  # ISO date the posting went live
             link = info.get("externalUrl") or link
             loc = info.get("location") or loc
             desc = re.sub(r"<[^>]+>", " ", info.get("jobDescription") or "")
             desc = re.sub(r"\s+", " ", desc).strip()[:1200]
-        jobs.append(_to_job(title, source.name, link, source.host, snippet=desc, location=str(loc), jd_text=desc))
+        jobs.append(_dated(_to_job(title, source.name, link, source.host, snippet=desc, location=str(loc), jd_text=desc), posted))
         time.sleep(0.15)  # be gentle: Workday tenants rate-limit bursts
     if not jobs:
         return [], "NO_RESULTS", "Workday returned 0 jobs", 0
