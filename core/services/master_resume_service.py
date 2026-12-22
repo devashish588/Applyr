@@ -114,6 +114,12 @@ class MasterResumeService:
                     (user_id,),
                 )
                 row = cur.fetchone()
+                if row is None and user_id is not None and self._claim_unowned(conn, user_id):
+                    cur.execute(
+                        "SELECT * FROM resumes WHERE active=TRUE AND user_id=%s ORDER BY uploaded_at DESC LIMIT 1",
+                        (user_id,),
+                    )
+                    row = cur.fetchone()
                 if row:
                     d = dict(row)
                     for k in ("parsed_json", "skills_json", "roles_json", "health_json"):
@@ -132,6 +138,33 @@ class MasterResumeService:
                 conn.close()
             except Exception:
                 pass
+
+    @staticmethod
+    def _claim_unowned(conn, user_id: int) -> bool:
+        """On a single-user install, give that user the resumes uploaded
+        before sign-in existed (user_id NULL). Returns True if any moved.
+
+        With two or more accounts nobody can tell whose they are, so they
+        stay unowned."""
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT id FROM users ORDER BY id LIMIT 2")
+                ids = [r[0] for r in cur.fetchall()]
+                if ids != [user_id]:
+                    return False
+                cur.execute("SELECT 1 FROM resumes WHERE user_id=%s LIMIT 1", (user_id,))
+                if cur.fetchone():
+                    return False  # already has resumes of its own
+                cur.execute("UPDATE resumes SET user_id=%s WHERE user_id IS NULL", (user_id,))
+                moved = cur.rowcount
+            conn.commit()
+            if moved:
+                logger.info("[master_resume] linked %d earlier resume(s) to the only account", moved)
+            return moved > 0
+        except Exception as e:
+            conn.rollback()
+            logger.warning("[master_resume] could not link earlier resumes: %s", type(e).__name__)
+            return False
 
     def _legacy_fallback(self, conn) -> Optional[Dict[str, Any]]:
         try:

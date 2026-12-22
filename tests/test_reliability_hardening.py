@@ -115,6 +115,10 @@ class TestProviderFallback:
     def test_tavily_failure_handled(self):
         from pipeline.orchestrator import Orchestrator
         orch = Orchestrator()
+        # This checks empty-vs-failed, not the resume gate (covered by
+        # test_master_resume_source_of_truth), so don't depend on whether the
+        # test database happens to hold an active resume.
+        orch.resume_blocked, orch.resume_block_reason = False, None
         # Mock web research to fail
         with patch.object(orch, "_step_discover", return_value=[]):
             result = orch.run_full_pipeline(triggered_by="scheduled")
