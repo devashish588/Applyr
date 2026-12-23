@@ -470,12 +470,20 @@ class Orchestrator:
                 new_listings = prioritise(new_listings, self.profile, _rd)
             except Exception as e:
                 logger.warning(f"[orchestrator] prioritise failed, keeping source order: {_sanitize_error(str(e))}")
-            for job in new_listings:
-                if applied_count + rejected >= max_scored:
+            # PRD R7 rules (fresher / India / role / work authorisation) cost nothing, so they
+            # run on every new job first. Jobs they turn down are saved together with their
+            # reasons; only the rest count toward the scoring cap. Before this, 140 of 150
+            # slots went to rule rejections and most new jobs waited for later runs.
+            candidates = self._save_rule_rejections(new_listings)
+            rejected += len(new_listings) - len(candidates)
+            scored = 0
+            for job in candidates:
+                if scored >= max_scored:
                     logger.info(f"[orchestrator] Hit MAX_JOBS_SCORED_PER_RUN={max_scored}; "
-                                f"{len(new_listings) - max_scored} new jobs left for the next run")
-                    self.results["jobs_deferred"] = len(new_listings) - max_scored
+                                f"{len(candidates) - max_scored} new jobs left for the next run")
+                    self.results["jobs_deferred"] = len(candidates) - max_scored
                     break
+                scored += 1
                 if applied_count >= self.max_per_run:
                     logger.info(f"[orchestrator] Hit MAX_EMAILS_PER_RUN={self.max_per_run}")
                     break
@@ -966,6 +974,62 @@ class Orchestrator:
         return str(company).strip()
 
     # Step 2: process one job
+    def _save_rule_rejections(self, jobs):
+        """Check every job against the fit rules; save the ones they turn down in one
+        batch (still with their reasons) and return the rest, in the same order."""
+        try:
+            from core.services.fit_rules import check as _fit_check, fit_context
+            _prof, _res, _m = fit_context()
+        except Exception as e:
+            logger.warning(f"[orchestrator] fit rules unavailable, every job goes to scoring: {_sanitize_error(str(e))}")
+            return list(jobs)
+        keep, turned_down = [], []
+        for job in jobs:
+            try:
+                flags = _fit_check(job, _prof, _res, _m)
+            except Exception:
+                flags = []
+            (turned_down if flags else keep).append((job, flags))
+        if not turned_down:
+            return [j for j, _ in keep]
+        try:
+            from db.db_client import get_db
+            saved = get_db().insert_jobs_batch(turned_down, status="skipped")
+            self._record_batch_attributions([j for j, _ in turned_down])
+        except Exception as e:  # fall back to saving one by one
+            logger.warning(f"[orchestrator] batch save failed, saving one by one: {_sanitize_error(str(e))}")
+            saved = 0
+            for job, flags in turned_down:
+                self._save_to_db(job, {"should_apply": False, "reason": "; ".join(flags)}, status="skipped")
+                saved += 1
+        self.results["skipped"] += len(turned_down)
+        from collections import Counter
+        top = Counter(f.split(" (")[0] for _, fl in turned_down for f in fl).most_common(3)
+        why = ", ".join(f"{r} ({n})" for r, n in top)
+        logger.info(f"[orchestrator] Rules turned down {len(turned_down)} of {len(jobs)} new jobs ({why}); {saved} saved")
+        self._emit("skip_job", f"Turned down {len(turned_down)} of {len(jobs)} new jobs by your rules: {why}",
+                   agent="fit_scorer", status="done")
+        return [j for j, _ in keep]
+
+    def _record_batch_attributions(self, jobs):
+        from core.services.job_attribution_service import get_attribution_service
+        from core.services.job_canonical_service import compute_canonical_id
+        items = []
+        for j in jobs:
+            if not j.get("_source_id"):
+                continue
+            try:
+                cid = compute_canonical_id(j.get("title"), j.get("company"), j.get("location"), j.get("url"))
+            except Exception:
+                cid = None
+            items.append(dict(source_id=j.get("_source_id"), source_name=j.get("_source_name") or j.get("_source_host") or "Unknown",
+                              host=j.get("_source_host") or "unknown", mode=j.get("_source_mode") or "SEARCH",
+                              adapter=j.get("_source_adapter") or "SearchAdapter", source_url=j.get("url") or "",
+                              job_url=j.get("url"), canonical_id=cid, title=j.get("title"), company=j.get("company"),
+                              location=j.get("location")))
+        if items:
+            get_attribution_service().record_observations(items)
+
     def _step_process_job(self, job):
         title   = job.get("title",   "Unknown Role")
         company = self._sanitize_company(job.get("company"))

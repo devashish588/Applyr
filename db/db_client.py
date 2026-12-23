@@ -693,6 +693,132 @@ class DBClient:
         finally:
             self._put_conn(conn)
 
+    def insert_jobs_batch(self, items: list, status: str = "skipped") -> int:
+        """Save many new jobs in a few statements: the batch form of insert_job for
+        jobs that need no AI (turned down by the fit rules). Same rules as insert_job:
+        a URL already saved is only marked seen, a same-company copy on the same host
+        links to its canonical job, a hidden job family stays hidden, and each row gets
+        its experience years, posting date, real-job score and fit reasons.
+
+        items: [(job dict, [fit reasons]), ...]. Returns rows inserted."""
+        from psycopg2.extras import execute_values
+        from urllib.parse import urlparse
+        from core.services.job_canonical_service import canonicalize_url, compute_canonical_id, determine_source_reliability
+        items = [(j, f) for j, f in items or [] if j.get("url")]
+        if not items:
+            return 0
+        self._disk_invalidate("all_jobs")
+        now = datetime.now().isoformat()
+        host = lambda u: urlparse(u).netloc.lower() if u else ""
+        rows = []
+        for job, flags in items:
+            try:
+                url_canon = canonicalize_url(job["url"])
+                cid = compute_canonical_id(job.get("title"), job.get("company"), job.get("location"), job["url"])
+                rel = determine_source_reliability(job.get("source"), job["url"])
+            except Exception:
+                url_canon, cid, rel = None, None, "neutral"
+            rows.append({"job": job, "flags": flags or [], "url_canon": url_canon, "cid": cid, "rel": rel})
+        has_trust, has_fit = self.jobs_has_trust(), self.jobs_has_fit_flags()
+        has_posted = self.jobs_date_col() != "scraped_at"
+        conn = self._conn()
+        try:
+            with conn.cursor() as cur:
+                urls = [r["job"]["url"] for r in rows]
+                cur.execute("SELECT url FROM jobs WHERE url = ANY(%s)", (urls,))
+                seen = {u for (u,) in cur.fetchall()}
+                if seen:  # already saved: only mark seen, like insert_job's first step
+                    cur.execute("UPDATE jobs SET last_seen_at = %s WHERE url = ANY(%s)", (now, list(seen)))
+                rows = [r for r in rows if r["job"]["url"] not in seen]
+                out, batch_urls = [], set()
+                for r in rows:  # one row per URL even if the batch repeats it
+                    if r["job"]["url"] not in batch_urls:
+                        batch_urls.add(r["job"]["url"]); out.append(r)
+                rows = out
+                cids = list({r["cid"] for r in rows if r["cid"]})
+                canon, hidden = {}, {}
+                if cids:
+                    cur.execute("SELECT DISTINCT ON (canonical_id) canonical_id, id, source_url_canonical, url FROM jobs "
+                                "WHERE canonical_id = ANY(%s) AND is_duplicate_of IS NULL ORDER BY canonical_id, id", (cids,))
+                    canon = {c: (i, uc, ur) for c, i, uc, ur in cur.fetchall()}
+                    cur.execute("SELECT DISTINCT ON (canonical_id) canonical_id, hidden_at FROM jobs "
+                                "WHERE canonical_id = ANY(%s) AND hidden_at IS NOT NULL ORDER BY canonical_id, id", (cids,))
+                    hidden = dict(cur.fetchall())
+                touched = []
+                for r in rows:
+                    r["dup"], r["hidden"] = None, hidden.get(r["cid"])
+                    c = canon.get(r["cid"])
+                    if c:
+                        a, b = host(r["url_canon"] or ""), host(c[1] or c[2] or "")
+                        if a == b or not a or not b:
+                            r["dup"] = str(c[0]); touched.append(c[0])
+                if touched:
+                    cur.execute("UPDATE jobs SET last_seen_at = %s WHERE id = ANY(%s)", (now, touched))
+                # Only one canonical row per job identity is allowed (uq_jobs_canonical_id_canonical).
+                # The first copy in the batch becomes canonical; later copies on the same site link
+                # to it (insert_job does this one save at a time); copies on another site are left
+                # out, as insert_job's insert fails for them.
+                first_of, kept = {}, []
+                for r in rows:
+                    r["link_to"] = None
+                    if r["dup"] or not r["cid"]:
+                        kept.append(r); continue
+                    f = first_of.get(r["cid"])
+                    if f is None:
+                        first_of[r["cid"]] = r; kept.append(r)
+                    elif host(r["url_canon"] or "") == host(f["url_canon"] or "") or not r["url_canon"] or not f["url_canon"]:
+                        r["link_to"] = f["job"]["url"]; kept.append(r)
+                rows = kept
+                from core.services.experience_bands import parse_min_max
+                from core.services.job_trust import score as trust_score, reasons_json
+                from core.services.job_liveness import read_from_board
+                values = []
+                for r in rows:
+                    j = r["job"]
+                    text = j.get("description_snippet", j.get("jd_text", "")) or ""
+                    try:
+                        lo, hi = parse_min_max(text)
+                    except Exception:
+                        lo, hi = None, None
+                    checked = now if read_from_board(j["url"], j.get("source")) else None
+                    pts, why = trust_score({**j, "scraped_at": now, "last_checked_at": checked,
+                                            "jd_text": j.get("jd_text") or j.get("description_snippet")})
+                    values.append((j.get("title"), j.get("company"), j["url"], j.get("source"), j.get("location"),
+                                   j.get("type"), j.get("hr_email"), status, now, now, text,
+                                   1 if j.get("needs_review") else 0, r["cid"], r["url_canon"], r["rel"], r["dup"],
+                                   r["hidden"], lo, hi, j.get("posted_at") or None, checked,
+                                   pts, reasons_json(why), reasons_json(r["flags"])))
+                cols = ["title", "company", "url", "source", "location", "type", "hr_email", "status", "scraped_at",
+                        "last_seen_at", "jd_text", "needs_review", "canonical_id", "source_url_canonical",
+                        "source_reliability", "is_duplicate_of", "hidden_at", "exp_min_years", "exp_max_years",
+                        "posted_at", "last_checked_at", "real_score", "real_reasons", "fit_flags"]
+                keep = [i for i, c in enumerate(cols) if not (
+                    (c == "posted_at" and not has_posted) or
+                    (c in ("last_checked_at", "real_score", "real_reasons") and not has_trust) or
+                    (c == "fit_flags" and not has_fit))]
+                inserted = 0
+                sql = (f"INSERT INTO jobs ({', '.join(cols[i] for i in keep)}) VALUES %s "
+                       f"ON CONFLICT DO NOTHING RETURNING id, url")
+                dup_at = cols.index("is_duplicate_of")
+                first = [v for r, v in zip(rows, values) if not r["link_to"]]
+                later = [(r, v) for r, v in zip(rows, values) if r["link_to"]]
+                ids = {}
+                if first:
+                    got = execute_values(cur, sql, [tuple(v[i] for i in keep) for v in first], page_size=500, fetch=True)
+                    ids = {u: i for i, u in got}
+                    inserted += len(got)
+                linked = [tuple((str(ids[r["link_to"]]) if i == dup_at else v[i]) for i in keep)
+                          for r, v in later if r["link_to"] in ids]
+                if linked:
+                    inserted += len(execute_values(cur, sql, linked, page_size=500, fetch=True))
+            conn.commit()
+            return inserted
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            self._put_conn(conn)
+
     def update_job_company(self, job_id: int, company: str) -> bool:
         """Set a corrected company name and clear the needs_review flag (Bug 2)."""
         self._disk_invalidate("all_jobs")
