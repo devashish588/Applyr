@@ -13,7 +13,10 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-load_dotenv(Path(__file__).parent.parent / ".env", override=True)
+_ENV_FILE = Path(__file__).parent.parent / ".env"
+# In a git worktree the repo's .env lives in a parent folder; fall back to the
+# usual upward search so TEST_DATABASE_URL is derived before anything connects.
+load_dotenv(_ENV_FILE if _ENV_FILE.exists() else None, override=True)
 
 # Auto-derive TEST_DATABASE_URL if not explicit — keeps CI green while docs say explicit.
 # Production = neondb on ep-patient-glitter host; test = applyr_test on same host but different DB.
@@ -136,3 +139,82 @@ def pytest_runtest_setup(item):
         )
     if test_url == prod_url and prod_url:
         raise RuntimeError("TEST_DATABASE_URL must not equal DATABASE_URL (production). Use an isolated test database.")
+
+
+# ── Production guard (installed for the whole pytest session) ───────────────
+# Tests reached production in two ways: get_db()/DBClient() default to the
+# production DATABASE_URL (bound when db.db_client is imported, so patching the
+# module variable later does nothing), and importing ui.app builds a DBClient at
+# import time, warming a shared production pool for every later test. Every
+# PostgreSQL connection in this codebase goes through psycopg2.connect
+# (connection pools included), so refusing production there makes a leak
+# impossible; pointing DBClient's default at the test database keeps tests that
+# call get_db() working against applyr_test.
+
+_PRODUCTION_ATTEMPTS: list[str] = []
+
+
+def _dsn_is_production(args, kwargs) -> bool:
+    import re
+    dsn = args[0] if args else kwargs.get("dsn")
+    dbname = kwargs.get("dbname") or kwargs.get("database")
+    if dbname == PRODUCTION_DB:
+        return True
+    if not dsn:
+        return False
+    dsn = str(dsn)
+    if "://" in dsn:
+        return _is_production_url(dsn)
+    return re.search(r"(?:^|\s)dbname\s*=\s*'?%s'?(?:\s|$)" % PRODUCTION_DB, dsn) is not None
+
+
+def _install_production_guard():
+    import psycopg2
+
+    if getattr(psycopg2.connect, "_applyr_production_guard", False):
+        return
+    real_connect = psycopg2.connect
+
+    def guarded_connect(*args, **kwargs):
+        if _dsn_is_production(args, kwargs):
+            import traceback
+            where = os.environ.get("PYTEST_CURRENT_TEST", "<outside a test>")
+            frames = [f for f in traceback.extract_stack()[:-1]
+                      if "site-packages" not in f.filename and "conftest.py" not in f.filename]
+            caller = " <- ".join(f"{Path(f.filename).name}:{f.lineno}" for f in reversed(frames[-4:]))
+            _PRODUCTION_ATTEMPTS.append(f"{where} | {caller}")
+            raise psycopg2.OperationalError(
+                "test isolation: connection to the production database was refused; "
+                "use require_isolated_test_db() or mocks")
+        return real_connect(*args, **kwargs)
+
+    guarded_connect._applyr_production_guard = True
+    psycopg2.connect = guarded_connect
+
+
+def _point_default_db_at_test():
+    test_url = _resolve_test_url()
+    if not test_url or _is_production_url(test_url):
+        return  # nothing safe to point at; the connect guard still refuses production
+    import db.db_client as dbc
+    dbc.DATABASE_URL = test_url
+    dbc.DBClient.__init__.__defaults__ = (test_url,)
+
+
+_install_production_guard()
+_point_default_db_at_test()
+
+
+def pytest_terminal_summary(terminalreporter, exitstatus, config):
+    if not _PRODUCTION_ATTEMPTS:
+        return
+    terminalreporter.section("PRODUCTION DATABASE ACCESS REFUSED", red=True)
+    for line in dict.fromkeys(_PRODUCTION_ATTEMPTS):
+        terminalreporter.line(line)
+
+
+def pytest_sessionfinish(session, exitstatus):
+    # A refused production connection can be swallowed by "non-fatal" handlers
+    # in app code, so fail the session even if every test passed.
+    if _PRODUCTION_ATTEMPTS and session.exitstatus == 0:
+        session.exitstatus = 1

@@ -850,8 +850,13 @@ class TestManualTrigger:
             (run_id1, "test", datetime.now(timezone.utc).isoformat()),
         )
 
-        run_id2 = svc.trigger_run(triggered_by="manual")
+        # If the lock check ever misses, this must not start a real, unmocked
+        # discovery run (network + AI calls) in a background thread.
+        from unittest.mock import patch
+        with patch.object(svc, '_execute_manual_run') as run:
+            run_id2 = svc.trigger_run(triggered_by="manual")
         assert run_id2 == ""
+        run.assert_not_called()
 
     def test_trigger_no_duplicate_execution(self):
         from core.services.scheduler_service import SchedulerService
