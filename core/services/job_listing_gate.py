@@ -78,6 +78,24 @@ _UUID_RE = re.compile(
 )
 
 
+# Search-result and listing pages of the big job sites. Decisive on their own:
+# these pages are long and full of job words, so the text-length carve-out
+# below must not rescue them.
+_SEARCH_PAGES = re.compile(
+    r"indeed\.[a-z.]+/(?:q-[^/]*-jobs\.html|jobs\?|m/jobs\?|l-[^/]*-jobs\.html)"
+    r"|builtin[a-z]*\.com/jobs(?:/|$|\?)"
+    r"|linkedin\.com/jobs/(?:search|collections|[a-z0-9-]+-jobs(?:-[a-z0-9-]+)?/?(?:\?|$))"
+    r"|glassdoor\.[a-z.]+/(?:Job/[^?]*-jobs-SRCH|Jobs/)"
+    r"|naukri\.com/[a-z0-9-]+-jobs(?:-in-[a-z-]+)?/?(?:\?|$)"
+    r"|dice\.com/jobs(?:/|\?|$)",
+    re.IGNORECASE)
+
+
+def is_search_page(url: str | None) -> bool:
+    """A job site's search-results or listing page, never one posting."""
+    return bool(url) and bool(_SEARCH_PAGES.search(url))
+
+
 def _has_posting_identifier(url: str) -> bool:
     """True when the URL itself carries a concrete posting identity.
 
@@ -134,6 +152,9 @@ def classify_listing(job: dict) -> tuple[str, str]:
     for prefix in _INDEX_TITLE_PREFIXES:
         if tl.startswith(prefix):
             return NON_JOB, f"NON_JOB_PAGE:listing-index title ({prefix!r})"
+
+    if is_search_page(url):
+        return NON_JOB, "NON_JOB_PAGE:a job site's search or listing page"
 
     # 2) URL structural signals — only when no posting identifier rescues, and
     # only for non-substantive pages. The HTML adapter itself treats a page as

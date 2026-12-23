@@ -13,6 +13,7 @@ import { PriorityBadge } from "@/components/ui/priority-badge"
 import { Link } from "react-router-dom"
 import { TodayShortlist } from "@/components/today/today-shortlist"
 import { FollowUpsCard } from "@/components/today/follow-ups-card"
+import { useToday } from "@/hooks/use-today"
 
 export default function DashboardPage() {
   const { analytics, status, resume, email, isLoading, error } = useDashboard()
@@ -21,7 +22,6 @@ export default function DashboardPage() {
 
   const totalJobs = analytics?.total_jobs || 0
   const drafted = analytics?.applications_drafted || 0
-  const emailed = analytics?.emails_sent || 0
   const strongMatches = analytics?.strong_matches || 0
   const recruiters = analytics?.recruiters_found || status?.recruiters_count || 0
 
@@ -31,6 +31,7 @@ export default function DashboardPage() {
 
   const onboarded = resume?.uploaded && resume?.parsed && (totalJobs > 0 || recruiters > 0)
 
+  const nums = useToday().data?.numbers
   const outcomeOverview = useOutcomeOverview()
   const outcomeInsights = useOutcomeInsights()
 
@@ -194,9 +195,14 @@ export default function DashboardPage() {
           {/* KPIs */}
           <div className="mb-6 grid grid-cols-4 gap-3">
             <StatCard label="Jobs in Library" value={totalJobs} sub="Total persisted" icon={Briefcase} />
-            <StatCard label="Applied" value={emailed} sub="Applications sent" icon={Send} />
-            <StatCard label="This Week" value={analytics?.applications_by_source ? Object.values(analytics.applications_by_source).reduce((a: number, b: number) => a + b, 0) : 0} sub="New applications" icon={Calendar} />
-            <StatCard label="Response Rate" value={`${analytics?.company_response_rate || 0}%`} sub="Interview conversion" icon={Target} />
+            <StatCard label="Applied" value={nums?.applied_total ?? 0} sub="Marked applied on the board" icon={Send} />
+            <StatCard label="This Week" value={nums?.applied_this_week ?? 0} sub="Applied in the last 7 days" icon={Calendar} />
+            <StatCard
+              label="Reply Rate"
+              value={nums?.reply_rate == null ? "–" : `${nums.reply_rate}%`}
+              sub={nums?.emails_sent_30d ? `${nums.replies_30d} of ${nums.emails_sent_30d} emails, last 30 days` : "No emails sent in 30 days"}
+              icon={Target}
+            />
           </div>
 
           {/* Action + Progress */}

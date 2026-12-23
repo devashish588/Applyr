@@ -1501,6 +1501,41 @@ def api_paste_jd():
     return jsonify({"success": True, "run_id": run_id})
 
 
+@app.route("/api/jobs/paste-post", methods=["POST"])
+def api_paste_post():
+    """PRD R10: read a pasted India hiring post or walk-in with rules, list it only if it passes."""
+    data = request.get_json() or {}
+    text = str(data.get("text") or "").strip()
+    link = str(data.get("link") or "").strip() or None
+    if len(text) < 30:
+        return jsonify({"success": False, "error": "Paste the whole post (at least 30 characters)."}), 400
+    if link and not link.lower().startswith(("http://", "https://")):
+        link = "https://" + link
+    try:
+        from core.services.hiring_posts import judge, read_post, to_job
+        post = read_post(text)
+        listed, reasons = judge(post, link=link)
+        out = {"success": True, "listed": listed, "reasons": reasons, "post": post.to_dict(), "job_id": None}
+        if listed:
+            job = to_job(post, text, link)
+            db = get_db()
+            db.insert_job(job)
+            conn = db._conn()
+            try:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT id, real_score FROM jobs WHERE url = %s", (job["url"],))
+                    row = cur.fetchone()
+            finally:
+                db._put_conn(conn)
+            if row:
+                out["job_id"], out["real_score"] = row[0], row[1]
+            _TODAY_CACHE.pop("ranked", None)
+        return jsonify(out)
+    except Exception as e:
+        logger.error("Paste post failed: %s", e, exc_info=True)
+        return jsonify({"success": False, "error": "Could not read the post."}), 500
+
+
 @app.route("/api/pipeline/logs/<run_id>")
 def api_pipeline_logs(run_id):
     """Return all pipeline events for a run."""
@@ -2693,6 +2728,7 @@ def api_today():
         except Exception as e:
             logger.warning("Today: could not read resume skills: %s", e)
         applied = set()
+        apps = []
         try:
             from core.services.application_service import get_application_service
             apps = get_application_service().list_applications(limit=1000, user_id=auth_service.current_user_id())
@@ -2715,7 +2751,15 @@ def api_today():
         except Exception as e:
             logger.warning("Today: could not re-check hidden jobs: %s", e)
         out = build_shortlist(ranked, applied, size=size, resume_skills=resume_skills)
-        return jsonify({"success": True, "ranked_at": datetime.fromtimestamp(cached[0], timezone.utc).isoformat(), **out})
+        numbers = None
+        try:  # applied this week and reply rate (PRD phase 4)
+            from core.services.today_service import week_numbers
+            from core.services.reply_tracker import load_outreach
+            numbers = week_numbers(apps, load_outreach(auth_service.current_user_id()))
+        except Exception as e:
+            logger.warning("Today: could not count applications and replies: %s", e)
+        return jsonify({"success": True, "ranked_at": datetime.fromtimestamp(cached[0], timezone.utc).isoformat(),
+                        "numbers": numbers, **out})
     except Exception as e:
         logger.error("Today shortlist failed: %s", e, exc_info=True)
         return jsonify({"error": "Internal server error"}), 500
@@ -4088,6 +4132,20 @@ if __name__ == "__main__":
         logger.info("[Resend] Configured — from: %s", from_email)
     else:
         logger.info("[Resend] Not configured")
+
+    # Discovery runs live inside this process, so a run still marked "running" now died
+    # with the last process (a restart or crash). Left as is, it would block every later run.
+    try:
+        from core.services.auth_service import db_conn
+        with db_conn() as _c, _c.cursor() as _cur:
+            _cur.execute("UPDATE run_log SET status = 'failed', finished_at = COALESCE(finished_at, %s), "
+                         "error_summary = COALESCE(error_summary, 'Interrupted: the app stopped during the run') "
+                         "WHERE LOWER(status) = 'running'", (datetime.now().isoformat(),))
+            if _cur.rowcount:
+                logger.warning("[Startup] Marked %d interrupted discovery run(s) as failed", _cur.rowcount)
+            _c.commit()
+    except Exception as e:
+        logger.warning("[Startup] Could not clear interrupted runs (non-fatal): %s", e)
 
     # Phase 13: Start scheduler singleton
     try:

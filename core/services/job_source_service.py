@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+from contextlib import contextmanager
 import re
 import time
 import uuid
@@ -49,6 +50,7 @@ _HOST_MAP = {
     "myworkdayjobs.com": ("ats", "ATSAdapter"),
     "ashbyhq.com": ("ats", "ATSAdapter"),
     "workable.com": ("ats", "ATSAdapter"),
+    "recruitee.com": ("ats", "ATSAdapter"),
     "bamboohr.com": ("ats", "ATSAdapter"),
     "raw.githubusercontent.com": ("github_list", "GitHubListAdapter"),
     "cdn.fresherflow.in": ("fresherflow", "FresherFlowAdapter"),
@@ -255,6 +257,7 @@ class JobSourceService:
 
     def __init__(self):
         self._mem: dict[str, JobSource] = {}
+        self._run_ids: dict[int, int] = {}  # queued placeholder id -> real job_source_runs id
         self._seeded = False
 
     # -- persistence helpers --
@@ -266,7 +269,10 @@ class JobSourceService:
             return None
 
     def _ensure_table(self):
-        """Check job_sources exists; do NOT create DDL here. Migration 008 is authoritative."""
+        """Check job_sources exists; do NOT create DDL here. Migration 008 is authoritative.
+        Once found it is remembered: a discovery run asked this several times per source."""
+        if getattr(self, "_table_ok", False):
+            return True
         db = self._db()
         if not db:
             return False
@@ -277,6 +283,7 @@ class JobSourceService:
                 cur.execute("SELECT 1 FROM job_sources LIMIT 1")
             conn.commit()
             db._put_conn(conn)
+            self._table_ok = True
             return True
         except Exception as e:
             try:
@@ -529,29 +536,118 @@ class JobSourceService:
                 break
 
     def record_run(self, source_id: str, result: dict):
-        """Update last_* fields from per-source result contract."""
-        s = self.get(source_id)
-        if not s:
-            return
+        """Update last_* fields from per-source result contract.
+
+        Writes only these columns, in one statement, so a run never undoes a change
+        made to the source meanwhile (switched on or off) and never reloads every source."""
         now = _now()
-        s.last_run_at = now
-        s.last_duration_ms = int(result.get("duration_ms", 0) or 0)
-        s.last_job_count = int(result.get("jobs_found", 0) or 0)
         cat = result.get("failure_category") or ("SUCCESS" if result.get("status") == "success" else "UNKNOWN")
         if cat not in VALID_FAILURE_CATEGORIES:
             cat = "UNKNOWN"
-        s.failure_category = cat
-        if result.get("status") == "success" and cat in ("SUCCESS", "NO_RESULTS"):
-            s.last_success_at = now
-            s.last_error = None
-        else:
-            s.last_failure_at = now
-            s.last_error = (result.get("error") or "")[:2000]
-        s.updated_at = now
-        self._persist(s)
+        ok = result.get("status") == "success" and cat in ("SUCCESS", "NO_RESULTS")
+        fields = {"last_run_at": now, "last_duration_ms": int(result.get("duration_ms", 0) or 0),
+                  "last_job_count": int(result.get("jobs_found", 0) or 0), "failure_category": cat,
+                  "updated_at": now, "last_error": None if ok else (result.get("error") or "")[:2000],
+                  ("last_success_at" if ok else "last_failure_at"): now}
+        s = self._mem.get(source_id)
+        if s:
+            for k, v in fields.items():
+                setattr(s, k, v)
+        if getattr(self, "_deferred", None) is not None:
+            self._deferred["records"].append((source_id, ok, fields))
+            return
+        db = self._db()
+        if not db or not self._ensure_table():
+            return
+        conn = db._conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(f"UPDATE job_sources SET {', '.join(f'{k} = %s' for k in fields)} WHERE id = %s",
+                            (*fields.values(), source_id))
+            conn.commit()
+        except Exception as e:
+            conn.rollback()
+            logger.warning("[job_source] record_run failed for %s: %s", source_id, e)
+        finally:
+            db._put_conn(conn)
 
     # -- per-source run logs (for Pipeline Status) --
+    @contextmanager
+    def deferred_logs(self):
+        """Queue run logs and source results, then write them in a few statements.
+
+        A discovery run reads 700+ company boards; logging each with its own round
+        trips to the database took over an hour. Inside this block start_source_run,
+        finish_source_run and record_run only queue; everything is written on exit."""
+        if getattr(self, "_deferred", None) is not None:  # already queuing: the outer block writes
+            yield
+            return
+        self._deferred = {"runs": {}, "next": -1, "records": [], "finishes": {}}
+        try:
+            yield
+        finally:
+            queued, self._deferred = self._deferred, None
+            try:
+                self._flush_deferred(queued)
+            except Exception as e:
+                logger.warning("[job_source] could not save queued run logs: %s", e)
+
+    def _flush_deferred(self, q: dict):
+        db = self._db()
+        if not db or not self._ensure_table() or not (q["runs"] or q["records"] or q["finishes"]):
+            return
+        from psycopg2.extras import execute_values
+        runs = [r for r in q["runs"].values()]
+        cols = ("run_id", "source_id", "started_at", "finished_at", "status", "adapter", "jobs_found",
+                "jobs_normalized", "jobs_new", "jobs_duplicate", "failure_category", "error", "duration_ms",
+                "provider_raw_count", "site_mismatch_count")
+        conn = db._conn()
+        try:
+            with conn.cursor() as cur:
+                if runs:
+                    placeholders = list(q["runs"].keys())
+                    ids = execute_values(cur, f"INSERT INTO job_source_runs ({', '.join(cols)}) VALUES %s RETURNING id",
+                                         [tuple(r.get(c) for c in cols) for r in runs], page_size=500, fetch=True)
+                    # later calls (the run's final counts) still hold the placeholder ids
+                    self._run_ids.update({ph: row[0] for ph, row in zip(placeholders, ids)})
+                if q["finishes"]:
+                    fcols = cols[3:]  # finished_at .. site_mismatch_count, without run_id/source_id/started_at
+                    fcols = tuple(c for c in fcols if c != "adapter")
+                    casts = {"jobs_found": "::int", "jobs_normalized": "::int", "jobs_new": "::int", "jobs_duplicate": "::int",
+                             "duration_ms": "::int", "provider_raw_count": "::int", "site_mismatch_count": "::int"}
+                    execute_values(cur, f"""
+                        UPDATE job_source_runs AS r SET {', '.join(f'{c} = v.{c}' for c in fcols)}
+                        FROM (VALUES %s) AS v(id, {', '.join(fcols)}) WHERE r.id = v.id""",
+                        [(rid, *(f.get(c) for c in fcols)) for rid, f in q["finishes"].items()],
+                        template="(%s::int, " + ", ".join(f"%s{casts.get(c, '::text')}" for c in fcols) + ")", page_size=500)
+                if q["records"]:
+                    execute_values(cur, """
+                        UPDATE job_sources AS s SET last_run_at = v.last_run_at, last_duration_ms = v.last_duration_ms,
+                            last_job_count = v.last_job_count, failure_category = v.failure_category,
+                            updated_at = v.updated_at, last_error = v.last_error,
+                            last_success_at = COALESCE(v.last_success_at, s.last_success_at),
+                            last_failure_at = COALESCE(v.last_failure_at, s.last_failure_at)
+                        FROM (VALUES %s) AS v(id, last_run_at, last_duration_ms, last_job_count, failure_category,
+                                              updated_at, last_error, last_success_at, last_failure_at)
+                        WHERE s.id = v.id""",
+                        [(sid, f["last_run_at"], f["last_duration_ms"], f["last_job_count"], f["failure_category"],
+                          f["updated_at"], f["last_error"], f.get("last_success_at"), f.get("last_failure_at"))
+                         for sid, _ok, f in q["records"]],
+                        template="(%s, %s, %s::int, %s::int, %s, %s, %s, %s::text, %s::text)", page_size=500)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            db._put_conn(conn)
+
     def start_source_run(self, run_id: str, source_id: str, adapter: str) -> int | None:
+        if getattr(self, "_deferred", None) is not None:
+            rid = self._deferred["next"]
+            self._deferred["next"] -= 1
+            self._deferred["runs"][rid] = {"run_id": run_id, "source_id": source_id, "started_at": _now(),
+                                           "status": "running", "adapter": adapter}
+            return rid
         db = self._db()
         if not db or not self._ensure_table():
             return None
@@ -574,6 +670,29 @@ class JobSourceService:
 
     def finish_source_run(self, run_row_id: int | None, result: dict):
         if not run_row_id:
+            return
+        run_row_id = self._run_ids.get(run_row_id, run_row_id)
+        if run_row_id < 0 and getattr(self, "_deferred", None) is None:
+            return  # a queued row that was never written
+        if getattr(self, "_deferred", None) is not None:
+            try:
+                from core.ai.errors import sanitize_exception_message as _san
+                err = _san(str(result.get("error") or ""))[:2000]
+            except Exception:
+                err = (result.get("error") or "")[:2000]
+            target = self._deferred["runs"].get(run_row_id)
+            if target is None:
+                target = self._deferred["finishes"].setdefault(run_row_id, {})
+            target.update({
+                "finished_at": _now(), "status": result.get("status", "unknown"),
+                "jobs_found": int(result.get("jobs_found", 0) or 0),
+                "jobs_normalized": int(result.get("jobs_normalized", 0) or 0),
+                "jobs_new": int(result.get("jobs_new", 0) or 0),
+                "jobs_duplicate": int(result.get("jobs_duplicate", 0) or 0),
+                "failure_category": result.get("failure_category"), "error": err,
+                "duration_ms": int(result.get("duration_ms", 0) or 0),
+                "provider_raw_count": int(result.get("provider_raw_count", 0) or 0),
+                "site_mismatch_count": int(result.get("site_mismatch_count", 0) or 0)})
             return
         db = self._db()
         if not db:

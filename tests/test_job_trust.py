@@ -13,7 +13,8 @@ def _ago(days):
 
 def _job(**kw):
     base = {"title": "Software Engineer", "company": "Acme", "url": "https://jobs.lever.co/acme/" + "a" * 36,
-            "source": "jobs.lever.co", "jd_text": "Build APIs in Python.", "posted_at": _ago(3), "scraped_at": _ago(1)}
+            "source": "jobs.lever.co", "jd_text": "Build APIs in Python.", "posted_at": _ago(3), "scraped_at": _ago(1),
+            "last_checked_at": _ago(0)}
     return {**base, **kw}
 
 
@@ -64,3 +65,39 @@ def test_date_posted_read_from_job_page_markup():
     from core.services.job_liveness import DATE_POSTED
     html = '<script type="application/ld+json">{"@type":"JobPosting","datePosted": "2026-12-02T00:26:42Z"}</script>'
     assert DATE_POSTED.search(html).group(1)[:19] == "2026-12-02T00:26:42"
+
+
+def test_search_and_listing_pages_are_not_jobs():
+    from core.services.job_listing_gate import NON_JOB, classify_listing, is_search_page
+    for url in ("https://www.indeed.com/q-python,-backend,-engineer-jobs.html",
+                "https://in.indeed.com/jobs?q=python&l=pune",
+                "https://builtin.com/jobs/remote/dev-engineering/search/backend-engineer",
+                "https://www.linkedin.com/jobs/python-developer-jobs-bengaluru",
+                "https://www.glassdoor.co.in/Job/pune-python-jobs-SRCH_IL.0,4_IC2856202_KO5,11.htm"):
+        assert is_search_page(url), url
+        assert classify_listing({"title": "Backend Engineer", "url": url, "jd_text": "x" * 2000})[0] == NON_JOB
+        assert score({"title": "Backend Engineer", "url": url, "posted_at": "2026-12-21"}, now=NOW)[0] == 0
+    for url in ("https://www.indeed.com/viewjob?jk=abc123", "https://builtin.com/job/backend-engineer/4455",
+                "https://www.linkedin.com/jobs/view/backend-engineer-4455966078",
+                "https://www.glassdoor.com/job-listing/jv?jl=1010274522446"):
+        assert not is_search_page(url), url
+
+
+def test_unconfirmed_jobs_are_hidden_after_24_hours():
+    base = {"title": "Backend Engineer", "url": "https://careers.acmecorp.in/job/1", "posted_at": "2026-12-15",
+            "scraped_at": "2026-12-15T10:00:00"}
+    fresh = score({**base, "last_checked_at": "2026-12-22T08:30:00"}, now=NOW)
+    stale = score({**base, "last_checked_at": "2026-12-21T08:00:00", "last_seen_at": "2026-12-15T10:00:00"}, now=NOW)
+    relisted = score({**base, "last_seen_at": "2026-12-21T17:00:00"}, now=NOW)
+    assert fresh[0] >= 50 and relisted[0] >= 50
+    assert stale[0] < 50 and "Not confirmed open in the last 24 hours" in stale[1]
+    new = score({**base, "scraped_at": "2026-12-22T01:00:00"}, now=NOW)  # first seen today: not judged before its first check
+    assert new[0] >= 50
+
+
+def test_social_posts_lose_points():
+    pts, why = score({"title": "Hiring Java developer", "url": "https://www.facebook.com/groups/x/posts/1",
+                      "posted_at": "2026-12-21", "last_seen_at": "2026-12-21T10:00:00"}, now=NOW)
+    assert "A social media post, not a company job page" in why and pts == 75
+    assert "social" not in " ".join(score({"title": "SWE", "url": "https://www.dropbox.com/jobs/1",
+                                           "posted_at": "2026-12-21"}, now=NOW)[1]).lower()

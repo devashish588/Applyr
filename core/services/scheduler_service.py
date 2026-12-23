@@ -218,6 +218,19 @@ class SchedulerService:
                 replace_existing=True,
             )
 
+            # Catch-up (PRD phase 4): the 08:30 check only runs while the app is up. If the
+            # newest live check is over 20 hours old, run one shortly after start.
+            if self._trust_check_overdue():
+                from apscheduler.triggers.date import DateTrigger
+                self._scheduler.add_job(
+                    self._refresh_trust,
+                    trigger=DateTrigger(run_date=datetime.now(timezone.utc) + timedelta(minutes=2)),
+                    id="trust_refresh_catchup",
+                    name="Job trust refresh (catch-up after start)",
+                    replace_existing=True,
+                )
+                logger.info("Live check overdue: catch-up run scheduled in 2 minutes")
+
             self._scheduler.start()
             self._started = True
 
@@ -232,6 +245,21 @@ class SchedulerService:
             return False
         except Exception as e:
             logger.error("Scheduler start failed: %s", _sanitize_error(str(e)))
+            return False
+
+    @staticmethod
+    def _trust_check_overdue(hours: int = 20) -> bool:
+        try:
+            from core.services.auth_service import db_conn
+            with db_conn() as c, c.cursor() as cur:
+                cur.execute("SELECT MAX(last_checked_at) FROM jobs")
+                newest = cur.fetchone()[0]
+            if not newest:
+                return True
+            last = datetime.fromisoformat(str(newest)).replace(tzinfo=timezone.utc)  # stored as UTC
+            return datetime.now(timezone.utc) - last > timedelta(hours=hours)
+        except Exception as e:
+            logger.warning("Could not read the last live check time: %s", _sanitize_error(str(e)))
             return False
 
     def _refresh_trust(self):

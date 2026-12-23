@@ -668,7 +668,13 @@ class DBClient:
                 if job.get("url") and self.jobs_has_trust():
                     try:
                         from core.services.job_trust import score as _trust_score, reasons_json
-                        _pts, _why = _trust_score({**job, "scraped_at": now,
+                        from core.services.job_liveness import read_from_board
+                        _checked = None
+                        if read_from_board(job["url"], job.get("source")):
+                            _checked = now  # just read open on its company board: that is a live check
+                            cur.execute("UPDATE jobs SET last_checked_at = %s WHERE url = %s AND last_checked_at IS NULL",
+                                        (now, job["url"]))
+                        _pts, _why = _trust_score({**job, "scraped_at": now, "last_checked_at": _checked,
                                                    "jd_text": job.get("jd_text") or job.get("description_snippet")})
                         cur.execute("UPDATE jobs SET real_score = %s, real_reasons = %s WHERE url = %s AND real_score IS NULL",
                                     (_pts, reasons_json(_why), job["url"]))
@@ -951,6 +957,13 @@ class DBClient:
                 return "scraped_at"  # retry detection next call
             self._posted_at_col = has
         return "COALESCE(posted_at, scraped_at)" if self._posted_at_col else "scraped_at"
+
+    def shown_where(self) -> str:
+        """The jobs Discover shows by default: canonical, not hidden, and past the
+        real-job and fit checks. The PRD targets (dated, checked live) are measured on these."""
+        where, _params, _ = self._active_jobs_where(None, None, include_hidden=False, canonical_only=True)
+        trust = self.trust_where(False)
+        return " AND ".join(x for x in (where, trust) if x) or "TRUE"
 
     def get_jobs_page(self, q: str | None = None, experience: str | None = None,
                       page: int = 1, page_size: int = 100,

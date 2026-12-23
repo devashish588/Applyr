@@ -3,6 +3,7 @@ import { Link, useSearchParams } from "react-router-dom"
 import { Compass, MapPin, ExternalLink, Building2, EyeOff, X } from "lucide-react"
 import { motion, AnimatePresence } from "framer-motion"
 import { Topbar } from "@/components/layout/topbar"
+import { PastePostButton } from "@/components/jobs/paste-post"
 import { useJobDetail, useHideJob, useDiscoverJobs, DISCOVER_PAGE_SIZE } from "@/hooks/use-jobs"
 import { Pagination } from "@/components/ui/pagination"
 import { useDashboard } from "@/hooks/use-dashboard"
@@ -247,6 +248,7 @@ export default function DiscoverJobsPage({ embedded = false }: { embedded?: bool
                 {SORT_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
               </select>
               <span className="text-[11px] text-text-faint">{matchingCount} opportunities</span>
+              <PastePostButton />
             </div>
           </div>
 

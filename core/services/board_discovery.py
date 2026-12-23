@@ -1,11 +1,13 @@
 """Find company job boards automatically (PRD phase 2, R5 and R10).
 
-Given company names, try the public posting APIs of Greenhouse, Lever and
-Ashby under a few slug spellings of each name. A board counts when its API
+Given company names, try the public posting APIs of Greenhouse, Lever,
+Ashby, Workable and Recruitee under a few slug spellings of each name. A board counts when its API
 answers with at least one job. Each live board is then checked against the
 user's fit rules (role, level, India or worldwide remote): boards with at least
-one fitting job are switched on as discovery sources; the rest are saved
-switched off, so a run never spends time on boards with nothing for the user.
+one fitting job used to be the only ones switched on; since PRD phase 4 every
+live board found under the company's full name is switched on and read daily
+(each run keeps only the postings that fit the user), so a board with no fit
+today is still read when it posts one tomorrow.
 
 Names come from three places: companies already in the job library, the
 career-ops company list, and INDIA_COMPANIES below (Indian product companies,
@@ -24,6 +26,8 @@ ATS = {
     "greenhouse": ("https://boards-api.greenhouse.io/v1/boards/{slug}/jobs", "https://job-boards.greenhouse.io/{slug}"),
     "lever": ("https://api.lever.co/v0/postings/{slug}?mode=json", "https://jobs.lever.co/{slug}"),
     "ashby": ("https://api.ashbyhq.com/posting-api/job-board/{slug}", "https://jobs.ashbyhq.com/{slug}"),
+    "workable": ("https://apply.workable.com/api/v1/widget/accounts/{slug}", "https://apply.workable.com/{slug}/"),
+    "recruitee": ("https://{slug}.recruitee.com/api/offers/", "https://{slug}.recruitee.com/"),
 }
 
 INDIA_COMPANIES = """
@@ -87,16 +91,29 @@ def _postings(ats: str, data) -> list[dict]:
     if ats == "lever":
         rows = data if isinstance(data, list) else []
         return [{"title": j.get("text") or "", "location": (j.get("categories") or {}).get("location") or ""} for j in rows]
+    if ats == "workable":
+        rows = (data or {}).get("jobs", []) if isinstance(data, dict) else []
+        return [{"title": j.get("title") or "",
+                 "location": ("Remote, " if j.get("telecommuting") else "")
+                 + ", ".join(x for x in (j.get("city"), j.get("country")) if x)} for j in rows]
+    if ats == "recruitee":
+        rows = (data or {}).get("offers", []) if isinstance(data, dict) else []
+        return [{"title": o.get("title") or "",
+                 "location": ("Remote, " if o.get("remote") else "") + str(o.get("location") or "")}
+                for o in rows if o.get("status", "published") == "published"]
     rows = (data or {}).get("jobs", []) if isinstance(data, dict) else []
     return [{"title": j.get("title") or "",
              "location": ("Remote, " if j.get("isRemote") else "") + str(j.get("location") or "")}
             for j in rows if j.get("isListed", True)]
 
 
-def probe(name: str, fetch, fit) -> Board | None:
-    """First live board for a name. `fetch(url) -> (status, text, err)`; `fit(posting) -> bool`."""
+def probe(name: str, fetch, fit, systems: tuple[str, ...] | None = None) -> Board | None:
+    """First live board for a name. `fetch(url) -> (status, text, err)`; `fit(posting) -> bool`.
+    `systems` limits the job systems tried (default: all of ATS)."""
     for slug in slugs(name):
         for ats, (api, page) in ATS.items():
+            if systems and ats not in systems:
+                continue
             status, text, err = fetch(api.format(slug=slug))
             if err or not text:
                 continue
@@ -145,9 +162,20 @@ def company_names(conn, extra_file: Path | None = None) -> list[str]:
     return out
 
 
-def discover(names: list[str], fetch, fit, workers: int = 8) -> list[Board]:
+def live_jobs(ats: str, slug: str, fetch) -> int:
+    """How many postings a known board lists right now (0 when it does not answer)."""
+    status, text, err = fetch(ATS[ats][0].format(slug=slug))
+    if err or not text:
+        return 0
+    try:
+        return len(_postings(ats, json.loads(text)))
+    except ValueError:
+        return 0
+
+
+def discover(names: list[str], fetch, fit, workers: int = 8, systems: tuple[str, ...] | None = None) -> list[Board]:
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        found = list(pool.map(lambda n: probe(n, fetch, fit), names))
+        found = list(pool.map(lambda n: probe(n, fetch, fit, systems), names))
     boards, seen = [], set()
     for b in found:
         if b and b.url not in seen:

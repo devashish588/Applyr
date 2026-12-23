@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 
 HIDE_BELOW = 50
@@ -28,6 +28,8 @@ AGGREGATOR_HOSTS = ("indeed.", "linkedin.com", "glassdoor.", "ziprecruiter.", "b
                     "naukri.", "simplyhired.", "monster.", "foundit.")
 CHAT_HOSTS = ("t.me", "telegram.", "whatsapp.", "chat.whatsapp")
 TEST_HOSTS = ("example.com", "example.org", "localhost")
+SOCIAL_HOSTS = ("facebook.com", "instagram.com", "twitter.com", "x.com", "reddit.com", "threads.net")
+UNCONFIRMED_HOURS = 24  # PRD gate: a shown job is confirmed open within the last 24 hours
 
 EVERGREEN = re.compile(
     r"\b(talent (pool|community|network)|future (opportunit|opening|role)|general application|"
@@ -72,19 +74,35 @@ def score(job: dict, repost_count: int = 0, now: datetime | None = None) -> tupl
     if ASKS_MONEY.search(text):
         return 5, ["Asks the candidate to pay a fee"]
 
+    from core.services.job_listing_gate import is_search_page
+    if is_search_page(job.get("url")):
+        return 0, ["A search or listing page, not one job"]
+    walk_in = None
+    if (job.get("source") or "") == "walk_in":  # PRD R10: a walk-in lasts until its last date
+        from core.services.hiring_posts import walk_in_end
+        walk_in = walk_in_end(job.get("jd_text") or "", now.date())
+        if walk_in and walk_in < now.date():
+            return 0, ["The walk-in date has passed"]
+
     host = _host(job.get("url"))
+    social = any(host == h or host.endswith("." + h) for h in SOCIAL_HOSTS) or "linkedin.com/posts/" in (job.get("url") or "")
     if any(h in host for h in TEST_HOSTS) or (job.get("source") or "") == "test":
         pts -= 60
         why.append("Test data, not a real listing")
     elif any(h in host for h in CHAT_HOSTS):
         pts -= 25
         why.append("Found in a chat channel, not on a company site")
+    elif social:
+        pts -= 25
+        why.append("A social media post, not a company job page")
     elif any(h in host for h in ATS_HOSTS):
         why.append("On the company's own job board")
     elif any(h in host for h in AGGREGATOR_HOSTS):
         pts -= 10
         why.append("Copied by a job board, not the company's own page")
 
+    if walk_in:
+        why.append(f"Walk-in until {walk_in.strftime('%d %b %Y')}")
     posted = _dt(job.get("posted_at"))
     seen = _dt(job.get("scraped_at"))
     if posted:
@@ -111,6 +129,15 @@ def score(job: dict, repost_count: int = 0, now: datetime | None = None) -> tupl
     checked = _dt(job.get("last_checked_at"))
     if checked and (now - checked).days <= 2:
         why.append(f"Checked open {_days((now - checked).days)}")
+    # PRD phase 4: a listed job must be confirmed open, by the daily check or by its
+    # source listing it again. One nobody could confirm in 24 hours is hidden.
+    relisted = _dt(job.get("last_seen_at"))
+    confirmed = max((d for d in (checked, relisted) if d), default=None)
+    limit = timedelta(hours=UNCONFIRMED_HOURS)
+    if (str(job.get("url") or "").startswith("http") and seen and now - seen >= limit
+            and (confirmed is None or now - confirmed >= limit)):
+        pts = min(pts, HIDE_BELOW - 10)
+        why.append("Not confirmed open in the last 24 hours")
 
     if repost_count >= 2:
         pts -= min(30, 10 * repost_count)

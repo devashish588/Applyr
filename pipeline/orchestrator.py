@@ -42,6 +42,27 @@ from email_module.email_templates import build_cold_email
 # embeds DATABASE_URL (password included) — redact before logging or storing.
 from core.services.scheduler_service import _sanitize_error
 
+BOARD_WORKERS = 8
+
+
+def _prefetch_boards(sources, profile, resume_data) -> dict:
+    """Fetch every company-board (ats) source in parallel: {source id: (result, ms, error)}."""
+    from concurrent.futures import ThreadPoolExecutor
+    from core.services.job_source_adapters import dispatch_with_policy
+    boards = [s for s in sources if (getattr(s, "source_type", "") or "") == "ats"]
+    if len(boards) < 2:
+        return {}
+
+    def one(src):
+        t = time.time()
+        try:
+            return src.id, (dispatch_with_policy(src, profile, resume_data), (time.time() - t) * 1000, None)
+        except Exception as e:  # raised again in the loop, which logs it as that source's failure
+            return src.id, (None, (time.time() - t) * 1000, e)
+
+    with ThreadPoolExecutor(max_workers=BOARD_WORKERS) as ex:
+        return dict(ex.map(one, boards))
+
 logger = logging.getLogger(__name__)
 
 
@@ -302,6 +323,8 @@ class Orchestrator:
         }
 
     def _emit(self, step: str, msg: str, agent="orchestrator", status="running", **extra):
+        if getattr(self, "_quiet_sources", False) and step in ("source_start", "source_done"):
+            return  # company boards get one summary line instead (see _step_discover)
         if self.event_callback:
             self.event_callback(self.run_id, step, msg, agent=agent, status=status, **extra)
 
@@ -423,8 +446,11 @@ class Orchestrator:
             # jobs_inserted, and refresh the persisted source-run rows.
             try:
                 from core.services.job_source_service import get_job_source_service as _gsvc2
-                reconcile_source_new_duplicates(self.results.get("sources") or [],
-                                                all_gate_survivors, new_listings, _gsvc2())
+                _svc2 = _gsvc2()
+                from contextlib import nullcontext as _nc
+                with getattr(_svc2, "deferred_logs", _nc)():  # one batched write, not one round trip per source
+                    reconcile_source_new_duplicates(self.results.get("sources") or [],
+                                                    all_gate_survivors, new_listings, _svc2)
             except Exception as e:
                 logger.warning(f"[orchestrator] source new/dup reconciliation failed: {_sanitize_error(str(e))}")
 
@@ -555,7 +581,11 @@ class Orchestrator:
             all_listings: list[dict] = []
             per_source: list[dict] = []
             run_id = self.run_id
-            for src in sources:
+            # PRD phase 4: company job boards (500+) are plain API reads, so they are
+            # fetched side by side first; the loop below then logs and saves each one.
+            prefetched = _prefetch_boards(sources, self.profile, resume_data)
+
+            def _one_source(src):  # logs one source's result; company boards run side by side below
                 t0 = time.time()
                 # Determine policy actual adapter for run log (fallback to source.adapter if policy not yet loaded)
                 _policy_adapter = getattr(src, "adapter", "SearchAdapter")
@@ -574,7 +604,14 @@ class Orchestrator:
                     rid = None
                 try:
                     # dispatch_with_policy now returns 8 values with provider_raw_count + provider_attempts (backward compat for 6/7)
-                    _dp = dispatch_with_policy(src, self.profile, resume_data)
+                    _pre = prefetched.pop(src.id, None)
+                    if _pre is not None:
+                        _dp, _pre_ms, _pre_err = _pre
+                        t0 = time.time() - _pre_ms / 1000.0  # duration below = the board's own fetch time
+                        if _pre_err is not None:
+                            raise _pre_err
+                    else:
+                        _dp = dispatch_with_policy(src, self.profile, resume_data)
                     provider_attempts: list[dict] = []
                     if isinstance(_dp, tuple) and len(_dp) == 8:
                         jobs, cat, err, actual_mode, fallback_used, primary_failure, provider_raw_count, provider_attempts = _dp  # type: ignore
@@ -832,6 +869,32 @@ class Orchestrator:
                     per_source.append(res)
                     self.results["errors"].append(f"{src.host}: {safe}")
                     logger.error(f"[orchestrator] source {src.host} failed: {safe}")
+
+            def _safe_one(src):
+                try:
+                    _one_source(src)
+                except Exception as e:  # a logging failure must not stop the other boards
+                    logger.error(f"[orchestrator] source {getattr(src, 'host', '?')} could not be logged: {e}")
+
+            boards = [s for s in sources if s.id in prefetched]
+            for src in sources:
+                if src.id not in prefetched:
+                    _safe_one(src)
+            # Each board's log is a few database round trips; 700+ boards one by one took over an
+            # hour (and in parallel the round trips only got slower), so board logs are queued and
+            # written together, and the per-board progress lines become one summary line.
+            if boards:
+                n_before = len(all_listings)
+                self._quiet_sources = True
+                try:
+                    with getattr(svc, "deferred_logs", __import__("contextlib").nullcontext)():
+                        for src in boards:
+                            _safe_one(src)
+                finally:
+                    self._quiet_sources = False
+                with_jobs = sum(1 for r in per_source if r.get("source_id") in {b.id for b in boards} and r.get("jobs_found"))
+                self._emit("source_done", f"Company boards: {len(boards)} read, {with_jobs} with jobs that fit, "
+                                          f"{len(all_listings) - n_before} jobs", agent="web_research", status="done")
 
             # Attach per-source telemetry to results for UI (Pipeline Status) — truthful, no hidden fallback
             self.results["sources"] = per_source

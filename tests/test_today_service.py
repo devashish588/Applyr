@@ -41,3 +41,18 @@ def test_matched_skills_come_from_the_job_text():
     assert lines[0] == "Matches your skills: Python, Node.js, C++"   # no R (only R&D), no Java, no SQL
     nothing = why_it_fits({"title": "Engineer", "jd_text": "Great team."}, {}, NOW, resume_skills=["Python"])
     assert not any(l.startswith("Matches") for l in nothing)
+
+
+def test_week_numbers():
+    from datetime import datetime, timezone
+    from core.services.today_service import week_numbers
+    now = datetime(2026, 12, 22, 12, tzinfo=timezone.utc)
+    apps = [{"submitted_at": "2026-12-20T10:00:00"}, {"submitted_at": "2026-12-01T10:00:00"}, {"submitted_at": None}]
+    mails = [{"sent_at": "2026-12-15T09:00:00+00:00", "state": "replied"},
+             {"sent_at": "2026-12-18T09:00:00+00:00", "state": "sent"},
+             {"sent_at": "2026-12-19T09:00:00+00:00", "state": "sent"},
+             {"sent_at": "2026-10-01T09:00:00+00:00", "state": "replied"},   # older than 30 days
+             {"sent_at": None, "state": "draft"}]
+    assert week_numbers(apps, mails, now) == {"applied_total": 2, "applied_this_week": 1, "emails_sent_30d": 3,
+                                               "replies_30d": 1, "reply_rate": 33}
+    assert week_numbers([], [], now)["reply_rate"] is None

@@ -523,10 +523,74 @@ def ats_adapter(source, profile: dict | None = None, resume_data: dict | None = 
                 jobs.append(_dated(_to_job(p.title, source.name, link, source.host, snippet=desc,
                                            location=p.location or "Remote", jd_text=desc), p.posted))
             return jobs, "SUCCESS", None, len(jobs_raw)
+        if "workable.com" in low or "recruitee.com" in low:
+            return _workable_recruitee_fetch(source, profile, resume_data)
         # generic ATS fallback: treat as JSON
         return json_adapter(source)
     except Exception as e:
         return [], "PARSER_ERROR", str(e)[:500], 0
+
+def _html_text(html: str, limit: int = 4000) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html or "")).strip()[:limit]
+
+
+def workable_recruitee_board(url: str) -> tuple[str, str] | None:
+    """("workable" | "recruitee", board name) from a board or job URL."""
+    p = urlparse(url)
+    host = p.netloc.lower()
+    parts = [x for x in p.path.split("/") if x]
+    if host == "apply.workable.com" and parts and parts[0] not in ("api", "j"):
+        return "workable", parts[0]
+    m = re.match(r"^([a-z0-9-]+)\.recruitee\.com$", host)
+    if m and m.group(1) not in ("www", "api", "app"):
+        return "recruitee", m.group(1)
+    return None
+
+
+def _workable_recruitee_fetch(source, profile, resume_data) -> Tuple[list[dict], str, str | None, int]:
+    """Workable (apply.workable.com/{account}) and Recruitee ({company}.recruitee.com) public job APIs.
+
+    Job links are written as apply.workable.com/{account}/j/{code}/ and
+    {company}.recruitee.com/o/{slug}, so the daily live check can find the board again."""
+    board = workable_recruitee_board(source.url)
+    if not board:
+        return [], "UNSUPPORTED", "Could not read the board name from the URL", 0
+    kind, name = board
+    from core.services.relevance import Posting
+    if kind == "workable":
+        status, text, cat = _http_get(f"https://apply.workable.com/api/v1/widget/accounts/{name}?details=true")
+        if cat:
+            return [], cat, f"Workable API {status} {cat}" if status else cat, 0
+        rows = (json.loads(text) or {}).get("jobs", [])
+        def loc(j):
+            place = ", ".join(x for x in (j.get("city"), j.get("state"), j.get("country")) if x)
+            return f"Remote, {place}" if j.get("telecommuting") else place
+        postings = [Posting(title=j.get("title") or "", location=loc(j),
+                            posted=str(j.get("published_on") or j.get("created_at") or ""), raw=j)
+                    for j in rows if j.get("title") and j.get("shortcode")]
+        link = lambda j: f"https://apply.workable.com/{name}/j/{j['shortcode']}/"
+        desc = lambda j: _html_text(j.get("description") or "")
+    else:
+        status, text, cat = _http_get(f"https://{name}.recruitee.com/api/offers/")
+        if cat:
+            return [], cat, f"Recruitee API {status} {cat}" if status else cat, 0
+        rows = [o for o in (json.loads(text) or {}).get("offers", []) if o.get("status", "published") == "published"]
+        loc = lambda o: (f"Remote, {o.get('location') or ''}" if o.get("remote") else str(o.get("location") or "")).strip(", ")
+        postings = [Posting(title=o.get("title") or "", location=loc(o),
+                            posted=str(o.get("published_at") or o.get("created_at") or "")[:19], raw=o)
+                    for o in rows if o.get("title") and o.get("slug")]
+        link = lambda o: f"https://{name}.recruitee.com/o/{o['slug']}"
+        desc = lambda o: _html_text((o.get("description") or "") + " " + (o.get("requirements") or ""))
+    picked, empty = _pick(postings, profile, resume_data, kind.title())
+    if empty:
+        return empty
+    jobs = []
+    for p in picked:
+        d = desc(p.raw)
+        jobs.append(_dated(_to_job(p.title, source.name, link(p.raw), source.host, snippet=d,
+                                   location=p.location or "Remote", jd_text=d), p.posted))
+    return jobs, "SUCCESS", None, len(rows)
+
 
 def github_list_adapter(source, profile: dict | None = None,
                         resume_data: dict | None = None) -> Tuple[list[dict], str, str | None, int]:

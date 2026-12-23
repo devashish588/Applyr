@@ -21,12 +21,23 @@ export interface TodayItem {
   why: string[]
 }
 
+/** Applied this week and reply rate, in place of an Analytics page. */
+export interface TodayNumbers {
+  applied_total: number
+  applied_this_week: number
+  emails_sent_30d: number
+  replies_30d: number
+  /** Percent of the emails sent in the last 30 days that got a reply; null until one is sent. */
+  reply_rate: number | null
+}
+
 export interface TodayResult {
   shortlist: TodayItem[]
   /** Real, open, fitting jobs not yet applied to. */
   eligible: number
   new_today: number
   ranked_at?: string
+  numbers?: TodayNumbers | null
 }
 
 export async function fetchToday(refresh = false): Promise<TodayResult> {

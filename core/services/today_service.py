@@ -120,3 +120,36 @@ def build_shortlist(ranked: list[dict], applied_job_ids: set, now: datetime | No
             })
     return {"shortlist": picked, "eligible": sum(1 for i in ranked if (i.get("job") or {}).get("id") not in applied_job_ids),
             "new_today": new_count}
+
+
+def _when(value) -> datetime | None:
+    if not value:
+        return None
+    if isinstance(value, datetime):
+        d = value
+    else:
+        try:
+            d = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+
+
+def week_numbers(applications: list[dict], outreach: list[dict], now: datetime | None = None) -> dict:
+    """The few numbers Today shows in place of an Analytics page (PRD module review).
+
+    Applied = applications marked applied (submitted_at); reply rate = replies to the
+    emails sent in the last 30 days, None until one is sent."""
+    from datetime import timedelta
+    now = now or datetime.now(timezone.utc)
+    sent_dates = [_when(a.get("submitted_at")) for a in applications]
+    sent_dates = [d for d in sent_dates if d]
+    mails = [o for o in outreach if _when(o.get("sent_at")) and now - _when(o.get("sent_at")) <= timedelta(days=30)]
+    replied = [o for o in mails if o.get("state") == "replied" or o.get("replied_at")]
+    return {
+        "applied_total": len(sent_dates),
+        "applied_this_week": sum(1 for d in sent_dates if now - d <= timedelta(days=7)),
+        "emails_sent_30d": len(mails),
+        "replies_30d": len(replied),
+        "reply_rate": round(100 * len(replied) / len(mails)) if mails else None,
+    }

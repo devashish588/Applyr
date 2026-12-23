@@ -2,8 +2,12 @@
 
 1. Liveness: re-fetch each Greenhouse, Lever and Ashby board that has open jobs
    in the library and compare job IDs. A job whose ID is gone gets closed_at;
-   one still listed gets last_checked_at. Other hosts get a plain page check
-   (404/410 = closed), a capped number per run.
+   one still listed gets last_checked_at. Workday jobs are checked one by one
+   through their public job API. Other hosts get a plain
+   page check (404/410 = closed). Jobs Discover shows go first and are never cut
+   by the per-run cap (PRD phase 4: every shown job checked within 24 hours).
+   A job its source listed again in the last 24 hours counts as live, which
+   covers sites that block automated checks (Indeed, Glassdoor, LinkedIn).
 2. Score: recompute real_score / real_reasons for every canonical job, with
    repost counts from the library (same company + normalised title, new URL,
    within 90 days).
@@ -17,7 +21,7 @@ import logging
 import re
 import time
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 
 from core.services.job_trust import CHAT_HOSTS, TEST_HOSTS, reasons_json, score
@@ -44,8 +48,25 @@ BOARDS = (
      "https://api.ashbyhq.com/posting-api/job-board/{board}",
      lambda d: {str(j.get("id")): str(j.get("publishedAt") or "")
                 for j in (d or {}).get("jobs", []) if j.get("isListed", True)}),
+    ("apply.workable.com", re.compile(r"apply\.workable\.com/([\w-]+)/j/([A-Za-z0-9]+)"),
+     "https://apply.workable.com/api/v1/widget/accounts/{board}",
+     lambda d: {str(j.get("shortcode")): str(j.get("published_on") or "") for j in (d or {}).get("jobs", [])}),
+    ("recruitee.com", re.compile(r"([a-z0-9-]+)\.recruitee\.com/o/([\w-]+)"),
+     "https://{board}.recruitee.com/api/offers/",
+     lambda d: {str(o.get("slug")): str(o.get("published_at") or "")[:19]
+                for o in (d or {}).get("offers", []) if o.get("status", "published") == "published"}),
 )
-GENERIC_PER_RUN = 150
+
+
+def read_from_board(url: str, source: str) -> bool:
+    """True when the job came straight from its company board's API (the link and the
+    source are both that board): reading it there just confirmed it open."""
+    url, source = url or "", (source or "").lower()
+    return any(host in source and pat.search(url) for host, pat, _api, _dates in BOARDS)
+
+
+GENERIC_PER_RUN = 1500  # every job page in the library, read side by side
+PAGE_WORKERS = 6
 NO_BOTS = ("linkedin.com", "indeed.", "glassdoor.", "ziprecruiter.")  # always block automated checks
 DATE_POSTED = re.compile(r'"datePosted"\s*:\s*"([^"]{8,40})"')
 
@@ -73,6 +94,42 @@ def _fetch_ids(kind: int, board: str) -> dict[str, str] | None:
         return {i.lower(): (d or "")[:19] for i, d in BOARDS[kind][3](json.loads(text)).items()}
     except (ValueError, AttributeError):
         return None
+
+
+WORKDAY_JOB = re.compile(r"^(https?://([^.]+)\.wd\d+\.myworkdayjobs\.com)/(?:[a-z]{2}-[A-Z]{2}/)?([^/]+)(/job/.+)$")
+RELISTED_HOURS = 24
+
+
+def _api_job_open(url: str) -> tuple[bool | None, str] | None:
+    """Per-job API check for Workday (SmartRecruiters' robots.txt disallows its API); None for other URLs.
+
+    Returns (True = listed / False = 404 or 410 / None = can't tell, posting date or "")."""
+    from core.services.job_source_adapters import _http_json
+    m = WORKDAY_JOB.match(url or "")
+    if m:
+        base, tenant, site, path = m.groups()
+        status, data, cat = _http_json("GET", f"{base}/wday/cxs/{tenant}/{site}{path}")
+        if status in (404, 410):
+            return False, ""
+        if cat or not data:
+            return None, ""
+        info = data.get("jobPostingInfo") or {}
+        if not info:
+            return False, ""
+        return True, str(info.get("startDate") or "")[:19]
+    return None
+
+
+def _relisted(last_seen: str | None, now: datetime) -> bool:
+    """Did a discovery run list this job again in the last 24 hours? last_seen_at is local time."""
+    if not last_seen:
+        return False
+    try:
+        seen = datetime.fromisoformat(str(last_seen).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    seen = seen.astimezone() if seen.tzinfo is None else seen
+    return now - seen.astimezone(timezone.utc) <= timedelta(hours=RELISTED_HOURS)
 
 
 def _page_open(url: str) -> tuple[bool | None, str]:
@@ -106,29 +163,39 @@ def _save(connect, now: str, open_ids: list, closed_ids: list, dates: list) -> N
         conn.commit()
 
 
-def check_liveness(connect, generic_limit: int = GENERIC_PER_RUN) -> dict:
+def check_liveness(connect, generic_limit: int = GENERIC_PER_RUN, shown_where: str | None = None) -> dict:
     """`connect()` is a context manager yielding a fresh, working connection.
 
     The network checks take minutes; Neon drops idle connections, so the job list
-    is read up front and results are saved in short batches on new connections."""
+    is read up front and results are saved in short batches on new connections.
+    `shown_where` (SQL) marks the jobs Discover shows: they are checked first and
+    the per-run cap on page checks never skips them."""
     now = _now()
+    now_dt = datetime.now(timezone.utc)
+    shown_sql = f"({shown_where})" if shown_where else "FALSE"
     with connect() as conn, conn.cursor() as cur:
-        cur.execute("SELECT id, url FROM jobs WHERE closed_at IS NULL AND is_duplicate_of IS NULL "
-                    "AND url LIKE 'http%%' ORDER BY (posted_at IS NOT NULL), last_checked_at NULLS FIRST, id DESC")
+        cur.execute(f"SELECT id, url, last_seen_at, {shown_sql} AS shown FROM jobs WHERE closed_at IS NULL "
+                    "AND is_duplicate_of IS NULL AND url LIKE 'http%%' "
+                    f"ORDER BY {shown_sql} DESC, last_checked_at NULLS FIRST, id DESC")
         rows = cur.fetchall()
     boards: dict[tuple[int, str], list[tuple[int, str]]] = defaultdict(list)
-    generic: list[tuple[int, str]] = []
-    for jid, url in rows:
+    generic: list[tuple[int, str, bool]] = []
+    relisted: list[int] = []
+    for jid, url, last_seen, shown in rows:
         b = _board_of(url)
         if b:
             boards[(b[0], b[1])].append((jid, b[2]))
             continue
         host = urlparse(url).netloc.lower()
-        if not any(h in host for h in NO_BOTS + CHAT_HOSTS + TEST_HOSTS):
-            generic.append((jid, url))  # a blocked or failed check stays "unknown", never "closed"
-    open_ids, closed_ids, unknown, dates = [], [], 0, []
+        if any(h in host for h in NO_BOTS + CHAT_HOSTS + TEST_HOSTS):
+            if _relisted(last_seen, now_dt):  # its source listed it again today: live, by the source's word
+                relisted.append(jid)
+            continue
+        generic.append((jid, url, bool(shown)))  # a blocked or failed check stays "unknown", never "closed"
+    open_ids, closed_ids, unknown, dates = list(relisted), [], 0, []
+    last_seen_of = {r[0]: r[2] for r in rows}
     totals = {"open": 0, "closed": 0, "dates": 0}
-    pending = 0
+    pending = len(relisted)
 
     def flush(force=False):
         nonlocal open_ids, closed_ids, dates, pending
@@ -140,7 +207,12 @@ def check_liveness(connect, generic_limit: int = GENERIC_PER_RUN) -> dict:
     for (kind, board), jobs in boards.items():
         live = _fetch_ids(kind, board)
         if live is None:
-            unknown += len(jobs)
+            for jid, _ in jobs:  # board unreadable: still live if its source listed it again today
+                if _relisted(last_seen_of.get(jid), now_dt):
+                    open_ids.append(jid)
+                else:
+                    unknown += 1
+            pending += len(jobs)
             continue
         for jid, job_id in jobs:
             (open_ids if job_id in live else closed_ids).append(jid)
@@ -149,8 +221,21 @@ def check_liveness(connect, generic_limit: int = GENERIC_PER_RUN) -> dict:
         pending += len(jobs)
         flush()
         time.sleep(0.2)
-    for jid, url in generic[:generic_limit]:
-        state, posted = _page_open(url)
+    shown_generic = [g for g in generic if g[2]]
+    rest = [g for g in generic if not g[2]][:max(0, generic_limit - len(shown_generic))]
+    def look(item):
+        jid, url, _shown = item
+        api = _api_job_open(url)
+        state, posted = api if api is not None else _page_open(url)
+        time.sleep(0.3)  # per worker: at most a few requests a second in all
+        return jid, state, posted
+
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=PAGE_WORKERS) as pool:
+        looked = list(pool.map(look, shown_generic + rest))
+    for jid, state, posted in looked:
+        if state is None and _relisted(last_seen_of.get(jid), now_dt):
+            state = True  # the page can't be read, but its source listed it again today
         if state is None:
             unknown += 1
         else:
@@ -159,11 +244,10 @@ def check_liveness(connect, generic_limit: int = GENERIC_PER_RUN) -> dict:
             dates.append((posted, jid))
         pending += 1
         flush()
-        time.sleep(0.3)
     flush(force=True)
     return {"boards": len(boards), "open": totals["open"], "closed": totals["closed"], "unknown": unknown,
             "dates_found": totals["dates"],
-            "generic_skipped": max(0, len(generic) - generic_limit)}
+            "relisted": len(relisted), "generic_skipped": len(generic) - len(shown_generic) - len(rest)}
 
 
 def _role_key(job: dict) -> str:
@@ -176,7 +260,7 @@ def _role_key(job: dict) -> str:
 
 def rescore(conn) -> dict:
     with conn.cursor() as cur:
-        cur.execute("SELECT id, title, company, url, source, jd_text, posted_at, scraped_at, "
+        cur.execute("SELECT id, title, company, url, source, jd_text, posted_at, scraped_at, last_seen_at, "
                     "last_checked_at, closed_at, location, exp_min_years FROM jobs WHERE is_duplicate_of IS NULL")
         cols = [d[0] for d in cur.description]
         jobs = [dict(zip(cols, r)) for r in cur.fetchall()]
@@ -252,7 +336,11 @@ def refresh_trust(generic_limit: int = GENERIC_PER_RUN) -> dict:
     from db.db_client import get_db
     db = get_db()
     connect = _pool_connect(db)
-    live = check_liveness(connect, generic_limit)
+    try:
+        shown = db.shown_where()
+    except Exception:
+        shown = None
+    live = check_liveness(connect, generic_limit, shown_where=shown)
     with connect() as conn:
         scored = rescore(conn)
     try:
