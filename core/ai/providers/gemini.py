@@ -91,9 +91,13 @@ class GeminiProvider(BaseAIProvider):
             elif resp.status_code == 402:
                 raise PaymentRequiredError(f"Gemini payment required (status 402)")
             elif resp.status_code == 429:
-                raise RateLimitError("Gemini rate limit exceeded (HTTP 429)")
+                raise self._rate_limited(resp, "Gemini")
             elif resp.status_code >= 500:
                 raise ProviderUnavailableError(f"Gemini server error (status {resp.status_code})")
+            elif resp.status_code == 400 and "API_KEY_INVALID" in resp.text or \
+                    resp.status_code == 400 and "api key not valid" in resp.text.lower():
+                # Google answers a bad or revoked key with 400, not 401
+                raise AuthenticationError("Gemini API key not valid (status 400)")
 
             resp.raise_for_status()
             data = resp.json()

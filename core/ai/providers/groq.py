@@ -75,7 +75,7 @@ class GroqProvider(BaseAIProvider):
             elif resp.status_code == 402:
                 raise PaymentRequiredError(f"Groq payment required (status 402)")
             elif resp.status_code == 429:
-                raise RateLimitError("Groq rate limit exceeded (HTTP 429)")
+                raise self._rate_limited(resp, "Groq")
             elif resp.status_code >= 500:
                 raise ProviderUnavailableError(f"Groq server error (status {resp.status_code})")
             

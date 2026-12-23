@@ -48,8 +48,9 @@ class AuthenticationError(AIGatewayError):
 
 
 class RateLimitError(AIGatewayError):
-    """Raised when provider rate limits or quotas are exceeded (HTTP 429)."""
-    pass
+    """Raised when provider rate limits or quotas are exceeded (HTTP 429).
+    retry_after: seconds the provider asked us to wait, when it said."""
+    retry_after = None
 
 
 class TimeoutError(AIGatewayError):

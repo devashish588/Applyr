@@ -55,6 +55,14 @@ class AIGateway:
             # Place preferred provider first
             sequence = [request.provider_preference] + [p for p in sequence if p != request.provider_preference]
 
+        # A model name is chosen for one provider (OpenRouter's "openai/gpt-4o" means nothing
+        # to Groq or Gemini, which answer "model not found"); other providers use their own.
+        model_owner = request.provider_preference if request.provider_preference in self.providers else None
+        if request.model_preference and model_owner is None:
+            model_owner = next((p for p in sequence if self.providers.get(p) and self.providers[p].health_check()), None)
+        from dataclasses import replace as _replace
+        own_model_request = _replace(request, model_preference=None) if request.model_preference else None
+
         attempts_total = 0
         fallback_triggered = False
         provider_history: List[Dict[str, Any]] = []  # per-provider observability
@@ -84,7 +92,8 @@ class AIGateway:
                         f"attempt={attempt}/{max_retries} (req_id={request.request_id})"
                     )
                     
-                    response = provider.generate(request)
+                    req_for = request if (provider_name == model_owner or own_model_request is None) else own_model_request
+                    response = provider.generate(req_for)
                     response.attempts = attempts_total
                     response.fallback_used = fallback_triggered
                     # record success for this provider
@@ -115,7 +124,10 @@ class AIGateway:
                     logger.warning(f"[gateway] Rate limit on provider='{provider_name}' attempt {attempt}/{max_retries}: {e}")
                     prov_final_cat = "RATE_LIMITED"
                     if attempt < max_retries:
-                        sleep_time = min(8.0, 0.5 * (2 ** (attempt - 1)))
+                        asked = getattr(e, "retry_after", None)
+                        # wait as long as the provider asks (Groq's per-minute token limits), capped
+                        sleep_time = min(float(os.getenv("AI_MAX_RATE_LIMIT_WAIT", "30")), asked) if asked \
+                            else min(8.0, 0.5 * (2 ** (attempt - 1)))
                         time.sleep(sleep_time)
                     else:
                         logger.warning(f"[gateway] Max retries exhausted for provider='{provider_name}'. Falling back.")

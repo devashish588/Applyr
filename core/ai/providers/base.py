@@ -18,9 +18,32 @@ class BaseAIProvider(ABC):
 
     @property
     def api_key(self) -> str:
-        """Resolved on every call: the user's own key (BYOK) first, then the server's env."""
+        """Resolved on every call: the user's own key (BYOK) first, then the server's env.
+        A key set directly on the provider (tests, one-off scripts) wins."""
+        explicit = getattr(self, "_explicit_key", None)
+        if explicit is not None:
+            return explicit
         from core.ai.keys import get_key
         return get_key(self.name)
+
+    @api_key.setter
+    def api_key(self, value: str) -> None:
+        self._explicit_key = value
+
+    @staticmethod
+    def _retry_after(resp) -> Optional[float]:
+        """Seconds the provider asks us to wait after a 429, when it says."""
+        try:
+            v = (resp.headers or {}).get("retry-after") or (resp.headers or {}).get("Retry-After")
+            return float(v) if v not in (None, "") else None
+        except (TypeError, ValueError):
+            return None
+
+    def _rate_limited(self, resp, label: str):
+        from core.ai.errors import RateLimitError
+        err = RateLimitError(f"{label} rate limit exceeded (HTTP 429)")
+        err.retry_after = self._retry_after(resp)
+        return err
 
     @abstractmethod
     def generate(self, request: AIRequest) -> AIResponse:

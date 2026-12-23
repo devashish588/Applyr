@@ -163,7 +163,7 @@ def test_attribution_alternate():
     from pipeline.orchestrator import Orchestrator
     src=_src("builtin.com")
     src.host="builtin.com"
-    jobs=[{"title":"T","company":"C","url":"https://builtinla.com/jobs/123","source":src.host,"location":"Remote","type":"fulltime","hr_email":None,"description_snippet":"x"*100,"jd_text":"x"*100,"required_skills":[]}]
+    jobs=[{"title":"T","company":"C","url":"https://builtinla.com/job/backend-engineer/123","source":src.host,"location":"Remote","type":"fulltime","hr_email":None,"description_snippet":"x"*100,"jd_text":"x"*100,"required_skills":[]}]
     with patch("core.services.job_source_service.get_job_source_service") as mg:
         m=MagicMock(); m.list_enabled.return_value=[src]; m.start_source_run.return_value=1; m.record_run=MagicMock(); m.finish_source_run=MagicMock(); mg.return_value=m
         with patch("core.services.job_source_adapters.dispatch_with_policy", return_value=(jobs,"SUCCESS",None,"SEARCH",False,None,1,[])):
@@ -251,7 +251,7 @@ def test_attribution_text_truthful():
     t2, h2=attribution_text("wellfound.com","https://ziprecruiter.com/jobs/123")
     assert "Discovered via" in t2 and "ziprecruiter.com" in h2
     assert t1 != t2
-    t3, _ = attribution_text("builtin.com","https://builtinla.com/jobs/123")
+    t3, _ = attribution_text("builtin.com","https://builtinla.com/job/backend-engineer/123")
     assert "alternate" in t3.lower() or "via" in t3.lower()
 
 # 14-19 regression: gate, canonical, source policy, Match, Priority, OI unchanged

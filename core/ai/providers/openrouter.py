@@ -74,7 +74,7 @@ class OpenRouterProvider(BaseAIProvider):
             elif resp.status_code == 402:
                 raise PaymentRequiredError(f"OpenRouter payment required (status 402)")
             elif resp.status_code == 429:
-                raise RateLimitError("OpenRouter rate limit exceeded (HTTP 429)")
+                raise self._rate_limited(resp, "OpenRouter")
             elif resp.status_code >= 500:
                 raise ProviderUnavailableError(f"OpenRouter server error (status {resp.status_code})")
 
