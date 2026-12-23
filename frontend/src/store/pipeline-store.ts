@@ -12,6 +12,8 @@ interface PipelineState {
 
   startRun: (runId: string) => void
   addEvent: (event: PipelineEvent) => void
+  /** Show a run's saved history: clears events without marking it running. */
+  loadRun: (runId: string) => void
   reset: () => void
 }
 
@@ -48,6 +50,17 @@ export const usePipelineStore = create<PipelineState>((set) => ({
       error: event.step === "error" ? event.msg : state.error,
     }))
   },
+
+  loadRun: (runId) =>
+    set({
+      isRunning: false,
+      runId,
+      events: [],
+      currentStep: "",
+      currentPct: 0,
+      currentMsg: "",
+      error: null,
+    }),
 
   reset: () =>
     set({

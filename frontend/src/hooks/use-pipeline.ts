@@ -22,7 +22,8 @@ export function usePipeline() {
       es.onmessage = (e) => {
         try {
           const event: PipelineEvent = JSON.parse(e.data)
-          addEvent(event)
+          // A replay means the run page's own stream already showed this run.
+          if (!event.replay) addEvent(event)
           if (["done", "error", "blocked"].includes(event.step)) {
             es.close()
             queryClient.invalidateQueries({ queryKey: ["jobs"] })

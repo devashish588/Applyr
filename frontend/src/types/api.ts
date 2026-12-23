@@ -225,6 +225,8 @@ export interface PipelineEvent {
   blocked?: boolean
   validation?: Record<string, unknown>
   duration_ms?: number
+  /** Rebuilt from the database after the live stream was gone. */
+  replay?: boolean
 }
 
 export interface SetupStep {

@@ -7,9 +7,8 @@ import { Button, Badge } from "@/components/ui"
 import { usePipeline } from "@/hooks/use-pipeline"
 import { useJobs } from "@/hooks/use-jobs"
 import { useDashboard } from "@/hooks/use-dashboard"
-import { createPipelineStream, fetchPipelineLogs } from "@/api/pipeline"
+import { createPipelineStream } from "@/api/pipeline"
 import { usePipelineStore } from "@/store/pipeline-store"
-import { useQuery } from "@tanstack/react-query"
 import { cn } from "@/lib/utils"
 
 const agentIcons: Record<string, any> = {
@@ -28,34 +27,28 @@ export default function PipelineRunPage() {
   const store = usePipelineStore()
   const logRef = useRef<HTMLDivElement>(null)
 
-  // Load authoritative persisted state on mount/refresh
-  const { data: persisted } = useQuery({
-    queryKey: ["pipeline-run", runId],
-    queryFn: () => fetchPipelineLogs(runId!),
-    enabled: !!runId,
-  })
-
-  useEffect(() => {
-    if (persisted && Array.isArray(persisted) && persisted.length > 0) {
-      // Hydrate store from persisted if store is empty (refresh case)
-      if (store.events.length === 0) {
-        persisted.forEach((ev: any) => store.addEvent(ev))
-      }
-    }
-  }, [persisted])
-
-  // Establish SSE for live updates
+  // One stream serves both cases: live events while the run is in this
+  // backend's memory, otherwise the saved events and real final status from
+  // the database (finished run, or backend restarted).
   useEffect(() => {
     if (!runId) return
+    if (usePipelineStore.getState().runId !== runId) usePipelineStore.getState().loadRun(runId)
+    let replaying = false
     const es = createPipelineStream(runId)
     es.onmessage = (e) => {
       try {
         const ev = JSON.parse(e.data)
-        store.addEvent(ev)
+        const s = usePipelineStore.getState()
+        // The database is authoritative: a replay replaces what's on screen.
+        if (ev.replay && !replaying) {
+          replaying = true
+          s.loadRun(runId)
+        }
+        s.addEvent(ev)
       } catch {}
     }
     es.onerror = () => {
-      // retain state, indicate reconnecting
+      // server ended the stream (or it dropped): keep what's shown
       es.close()
     }
     return () => es.close()
@@ -70,8 +63,8 @@ export default function PipelineRunPage() {
   const error = store.events.some(e => e.step === "error")
 
   // Run-result counts come from the terminal done event, never from the
-  // library population. Persisted events lack results, so both stay null
-  // after refresh rather than inventing values.
+  // library population. A replayed done event carries the saved run summary;
+  // when that lacks counts they stay null rather than inventing values.
   const doneEvent = store.events.find(e => e.step === "done")
   const _found: unknown = doneEvent?.results?.jobs_found
   const _inserted: unknown = doneEvent?.results?.jobs_inserted
