@@ -428,7 +428,9 @@ function JobCard({ job, index, isSelected, onSelect }: { job: Job; index: number
       {/* Score + Priority */}
       <div className="flex flex-col items-center gap-1 shrink-0">
         <MatchScore score={job.fit_score} label="" showBar={false} size="sm" />
-        <PriorityBadge tier={derivePriority(job.fit_score)} size="sm" />
+        {job.fit_score == null
+          ? <span className="text-center text-[9px] leading-tight text-text-faint">Not scored<br />yet</span>
+          : <PriorityBadge tier={derivePriority(job.fit_score)} size="sm" />}
       </div>
 
       {/* Body */}

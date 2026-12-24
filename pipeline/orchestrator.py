@@ -455,11 +455,22 @@ class Orchestrator:
                 logger.warning(f"[orchestrator] source new/dup reconciliation failed: {_sanitize_error(str(e))}")
 
             # STEP 3: process each job — best matches first, and at most
-            # MAX_JOBS_SCORED_PER_RUN AI fit-score calls per run. Jobs past the
-            # cap aren't saved, so the next run picks them up.
+            # MAX_JOBS_SCORED_PER_RUN AI fit-score calls per run.
             applied_count = 0
             rejected = 0
             max_scored = int(os.getenv("MAX_JOBS_SCORED_PER_RUN", "150"))
+            # PRD R7 rules (fresher / India / role / work authorisation) cost nothing, so they
+            # run on every new job first. Jobs they turn down are saved together with their
+            # reasons; only the rest count toward the scoring cap. Before this, 140 of 150
+            # slots went to rule rejections and most new jobs waited for later runs.
+            candidates = self._save_rule_rejections(new_listings)
+            rejected += len(new_listings) - len(candidates)
+            # The rest are saved now, unscored, so they show on the Jobs page a few
+            # minutes into the run instead of after ~20 minutes of AI scoring. Scoring
+            # then fills them in; jobs past the cap wait, saved, for the next run.
+            self._save_unscored(candidates)
+            if not (job_text or job_file):  # a pasted or uploaded job is scored on its own
+                candidates = self._with_backlog(candidates)
             try:
                 from core.services.relevance import prioritise
                 from db.db_client import get_db as _gdb
@@ -467,20 +478,17 @@ class Orchestrator:
                     _rd = _gdb().get_resume_data()
                 except Exception:
                     _rd = None
-                new_listings = prioritise(new_listings, self.profile, _rd)
+                candidates = prioritise(candidates, self.profile, _rd)
             except Exception as e:
                 logger.warning(f"[orchestrator] prioritise failed, keeping source order: {_sanitize_error(str(e))}")
-            # PRD R7 rules (fresher / India / role / work authorisation) cost nothing, so they
-            # run on every new job first. Jobs they turn down are saved together with their
-            # reasons; only the rest count toward the scoring cap. Before this, 140 of 150
-            # slots went to rule rejections and most new jobs waited for later runs.
-            candidates = self._save_rule_rejections(new_listings)
-            rejected += len(new_listings) - len(candidates)
+            if candidates:
+                self._emit("scoring", f"Scoring the best {min(len(candidates), max_scored)} of "
+                           f"{len(candidates)} unscored jobs", agent="fit_scorer")
             scored = 0
             for job in candidates:
                 if scored >= max_scored:
                     logger.info(f"[orchestrator] Hit MAX_JOBS_SCORED_PER_RUN={max_scored}; "
-                                f"{len(candidates) - max_scored} new jobs left for the next run")
+                                f"{len(candidates) - max_scored} saved jobs wait for the next run's scoring")
                     self.results["jobs_deferred"] = len(candidates) - max_scored
                     break
                 scored += 1
@@ -1011,6 +1019,38 @@ class Orchestrator:
                    agent="fit_scorer", status="done")
         return [j for j, _ in keep]
 
+    def _save_unscored(self, jobs):
+        """Save jobs that passed the rules in one batch, status 'found' and no score yet,
+        so they are on the Jobs page before AI scoring starts."""
+        if not jobs:
+            return 0
+        try:
+            from db.db_client import get_db
+            saved = get_db().insert_jobs_batch([(j, []) for j in jobs], status="found")
+            self._record_batch_attributions(jobs)
+        except Exception as e:  # scoring still saves each job as before
+            logger.warning(f"[orchestrator] saving unscored jobs failed: {_sanitize_error(str(e))}")
+            return 0
+        self.results["jobs_saved_unscored"] = saved
+        logger.info(f"[orchestrator] Saved {saved} new jobs before scoring")
+        self._emit("jobs_saved", f"Saved {saved} new jobs; they're on the Jobs page now, scores follow",
+                   agent="orchestrator", status="done")
+        return saved
+
+    def _with_backlog(self, candidates):
+        """This run's jobs plus saved jobs earlier runs didn't get to score."""
+        try:
+            from db.db_client import get_db
+            limit = int(os.getenv("MAX_JOBS_SCORED_PER_RUN", "150")) * 4
+            backlog = get_db().unscored_jobs(limit=limit, exclude_urls=[j.get("url") for j in candidates if j.get("url")])
+        except Exception as e:
+            logger.warning(f"[orchestrator] unscored backlog unavailable: {_sanitize_error(str(e))}")
+            return list(candidates)
+        if backlog:
+            logger.info(f"[orchestrator] {len(backlog)} saved jobs from earlier runs still need a score")
+        self.results["jobs_backlog"] = len(backlog)
+        return list(candidates) + backlog
+
     def _record_batch_attributions(self, jobs):
         from core.services.job_attribution_service import get_attribution_service
         from core.services.job_canonical_service import compute_canonical_id
@@ -1275,6 +1315,16 @@ class Orchestrator:
         db = get_db()
         now = datetime.now().isoformat()
         try:
+            # Jobs saved unscored at the start of scoring get their result filled in;
+            # anything not saved yet (a pasted or uploaded job) is inserted as before.
+            try:
+                updated = db.update_job_result(job.get("url"), app_result, email, status=status)
+            except Exception as e:
+                logger.warning(f"[orchestrator] score update failed, inserting: {_sanitize_error(str(e))}")
+                updated = False
+            if updated:
+                self._save_email_record(db, job, app_result, email, now)
+                return
             db.insert_job(job, app_result, email, status=status)
             # 33.1 Record cross-source attribution for canonical (additive, no duplicate canonical)
             try:
@@ -1296,32 +1346,36 @@ class Orchestrator:
                 logger.warning(f"[orchestrator] attribution (new) failed: {_sanitize_error(str(e))}")
 
             # Also save email record
-            if email:
-                conn = db._conn()
-                try:
-                    with conn.cursor() as cur:
-                        url = job.get("url") or f"{job.get('company','')}-{job.get('title','')}"
-                        cur.execute("SELECT id FROM jobs WHERE url = %s", (url,))
-                        row = cur.fetchone()
-                        job_id = row[0] if row else 0
-                        cur.execute("""
-                            INSERT INTO emails (job_id, hr_email, subject, body_text, status,
-                                               resume_path, cover_letter_path, created_at)
-                            VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
-                        """, (
-                            job_id, email.get("to"), email.get("subject"),
-                            email.get("body"), "drafted",
-                            app_result.get("tailored_resume_path"),
-                            app_result.get("cover_letter_path"), now
-                        ))
-                    conn.commit()
-                except Exception as inner_e:
-                    conn.rollback()
-                    logger.error(f"[orchestrator] Email record save failed: {inner_e}")
-                finally:
-                    db._put_conn(conn)
+            self._save_email_record(db, job, app_result, email, now)
         except Exception as e:
             logger.error(f"[orchestrator] DB save failed: {_sanitize_error(str(e))}")
+
+    def _save_email_record(self, db, job, app_result, email, now):
+        if not email:
+            return
+        conn = db._conn()
+        try:
+            with conn.cursor() as cur:
+                url = job.get("url") or f"{job.get('company','')}-{job.get('title','')}"
+                cur.execute("SELECT id FROM jobs WHERE url = %s", (url,))
+                row = cur.fetchone()
+                job_id = row[0] if row else 0
+                cur.execute("""
+                    INSERT INTO emails (job_id, hr_email, subject, body_text, status,
+                                       resume_path, cover_letter_path, created_at)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+                """, (
+                    job_id, email.get("to"), email.get("subject"),
+                    email.get("body"), "drafted",
+                    app_result.get("tailored_resume_path"),
+                    app_result.get("cover_letter_path"), now
+                ))
+            conn.commit()
+        except Exception as inner_e:
+            conn.rollback()
+            logger.error(f"[orchestrator] Email record save failed: {inner_e}")
+        finally:
+            db._put_conn(conn)
 
     # Helpers
     def _text_to_job_dict(self, text):
