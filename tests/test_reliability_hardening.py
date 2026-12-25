@@ -131,6 +131,7 @@ class TestPipelineEmptyVsFailure:
     def test_zero_jobs_is_empty_not_failed(self):
         from pipeline.orchestrator import Orchestrator
         orch = Orchestrator()
+        orch.resume_blocked, orch.resume_block_reason = False, None  # resume gate is tested elsewhere
         with patch.object(orch, "_step_discover", return_value=[]):
             result = orch.run_full_pipeline(triggered_by="scheduled")
             assert result["status"] == "completed_empty"
@@ -322,6 +323,7 @@ class TestLastKnownRun:
         from pipeline.orchestrator import Orchestrator
         from unittest.mock import patch
         orch = Orchestrator()
+        orch.resume_blocked, orch.resume_block_reason = False, None  # resume gate is tested elsewhere
         with patch.object(orch, "_step_discover", return_value=[{"title":"Test","company":"TestCo","url":f"https://example.com/{uuid.uuid4().hex[:6]}","source":"test"}]):
             orch.event_callback = None
             result = orch.run_full_pipeline(triggered_by="manual", job_text="Test")
@@ -364,7 +366,7 @@ class TestConcurrency:
         t1.join(); t2.join()
         # One should succeed, one should fail with 409
         assert sum(1 for r in results if r[0]=="ok") == 1
-        assert sum(1 for r in results if "already exists" in r[1]) == 1
+        assert sum(1 for r in results if "already exists" in str(r[1])) == 1
 
     def test_scheduler_overlap_prevention(self):
         from core.services.scheduler_service import SchedulerService
@@ -382,6 +384,7 @@ class TestSSEDisconnect:
         orch = Orchestrator()
         # Simulate SSE disconnect by not providing event_callback, pipeline should still complete
         orch.event_callback = None
+        orch.resume_blocked, orch.resume_block_reason = False, None  # resume gate is tested elsewhere
         with patch.object(orch, "_step_discover", return_value=[{"title":"Test","company":"TestCo","url":f"https://example.com/{uuid.uuid4().hex[:6]}","source":"test"}]):
             result = orch.run_full_pipeline(triggered_by="manual", job_text="Test")
             assert result["status"] in ("completed", "completed_empty", "completed_with_fallback")
