@@ -276,10 +276,10 @@ def test_frontend_search_and_filter_contract():
     assert "useDiscoverJobs" in discover and "fetchJobsMeta" in (repo / "frontend" / "src" / "hooks" / "use-jobs.ts").read_text(encoding="utf-8", errors="ignore")
     assert "setTimeout" in discover and "clearTimeout" in discover and "400" in discover
     # 25/26/27. bands incl. distinct Not specified
-    for label in ("All experience levels", "Fresher / Entry (0-1 years)", "Intermediate (2-4 years)", "Senior (5+ years)", "Not specified"):
+    for label in ("Any experience", "Entry (0–1 yrs)", "Mid (2–4 yrs)", "Senior (5+ yrs)", "Not specified"):
         assert label in discover, label
     # 28. combine + reset
-    assert "setSearchParams" in discover and "Reset" in discover
+    assert "setSearchParams" in discover and "resetSearch" in discover and "Clear filters" in discover
     assert "filtered_total" in discover or "filteredTotal" in discover
     # 29. exactly one job-search input on Discover
     assert discover.count('aria-label="Search jobs, companies, skills"') == 1

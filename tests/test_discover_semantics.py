@@ -68,7 +68,7 @@ def test_no_client_fit_score_sort():
 # 2. no client-side "best" threshold removing jobs from a page
 def test_no_client_best_threshold():
     assert 'useState<"best" | "all">' not in DISCOVER
-    assert "setFilter" not in DISCOVER
+    assert 'setFilter("best"' not in DISCOVER  # setFilter writes URL filters; there is no "best" filter
     assert "Best Matches" not in DISCOVER
 
 

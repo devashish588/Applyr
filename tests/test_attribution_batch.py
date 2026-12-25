@@ -16,6 +16,10 @@ def test_batch_attribution_matches_like_single_calls():
     from core.services.job_attribution_service import JobAttributionService
     m = f"attr-{uuid.uuid4().hex[:8]}"
     try:
+        # job_source_attributions.source_id references job_sources, as in a real run
+        _exec(client, "INSERT INTO job_sources (id, name, url, host, enabled, source_type, adapter, created_at, updated_at)"
+                      " VALUES (%s,%s,%s,%s,TRUE,'ats','ATSAdapter','2026-01-01','2026-01-01')",
+              (f"src-{m}", "Test", "https://attr.io", "attr.io"))
         for path, canon in (("a", f"{m}-a"), ("b", f"{m}-b")):
             _exec(client, "INSERT INTO jobs (title, company, location, type, url, jd_text, canonical_id, source)"
                           " VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
@@ -42,4 +46,5 @@ def test_batch_attribution_matches_like_single_calls():
         assert _one(client, "SELECT COUNT(*) FROM job_source_attributions WHERE source_id=%s", (f"src-{m}",))[0] == 3
     finally:
         _exec(client, "DELETE FROM job_source_attributions WHERE source_id=%s", (f"src-{m}",))
+        _exec(client, "DELETE FROM job_sources WHERE id=%s", (f"src-{m}",))
         _wipe(client, m)
