@@ -86,7 +86,9 @@ def test_server_order_chronological():
     marker = f"ord-{uuid.uuid4().hex[:8]}"
     try:
         urls = _seed(client, marker, 3, fit=10)
-        pg = client.get_jobs_page(page=1, page_size=10)
+        # Scope to this test's rows: applyr_test is shared, and 10 newer jobs from
+        # any other test would push these 2026-06-30 seeds off an unscoped page 1.
+        pg = client.get_jobs_page(q=marker, page=1, page_size=10)
         got = [j["url"] for j in pg["jobs"] if marker in j["url"]]
         assert got == urls, got  # newest-first seed order preserved
     finally:
