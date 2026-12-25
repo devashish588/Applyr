@@ -772,6 +772,13 @@ class DBClient:
                 from core.services.experience_bands import parse_min_max
                 from core.services.job_trust import score as trust_score, reasons_json
                 from core.services.job_liveness import read_from_board
+                fit = None
+                if has_fit:
+                    try:
+                        from core.services.fit_rules import check as fit_check, fit_context
+                        fit = (fit_check, fit_context())
+                    except Exception:
+                        fit = None
                 values = []
                 for r in rows:
                     j = r["job"]
@@ -780,6 +787,12 @@ class DBClient:
                         lo, hi = parse_min_max(text)
                     except Exception:
                         lo, hi = None, None
+                    if fit and lo is not None and not r["flags"]:
+                        # The job passed the rules before its years were parsed: check again with them.
+                        try:
+                            r["flags"] = fit[0]({**j, "exp_min_years": lo}, *fit[1])
+                        except Exception:
+                            pass
                     checked = now if read_from_board(j["url"], j.get("source")) else None
                     pts, why = trust_score({**j, "scraped_at": now, "last_checked_at": checked,
                                             "jd_text": j.get("jd_text") or j.get("description_snippet")})
