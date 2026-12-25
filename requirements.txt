@@ -66,3 +66,6 @@ python-jobspy>=1.5.0
 
 # Contact finder: mail-server (MX) lookups for checking work addresses.
 dnspython>=2.6
+
+# MCP server (mcp_server/): Applyr from Claude, ChatGPT or any MCP client.
+mcp>=2.4.1
