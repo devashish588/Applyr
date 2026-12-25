@@ -466,7 +466,11 @@ class TestSchedulerLifecycle:
         svc.start()
         jobs = svc._scheduler.get_jobs()
         job_ids = {job.id for job in jobs}
-        assert len(jobs) == 4
+        discovery_ids = {j for j in job_ids if j.startswith("discovery_")}
+        assert discovery_ids == {"discovery_0900", "discovery_1200", "discovery_1500", "discovery_1800"}
+        for job in jobs:
+            if job.id in discovery_ids:
+                assert str(job.trigger.timezone) == "Asia/Kolkata"
         for h in [9, 12, 15, 18]:
             assert f"discovery_{h:02d}00" in job_ids
         svc.stop()
