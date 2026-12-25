@@ -137,9 +137,15 @@ def test_search_matches_fields_case_insensitive():
         assert any("Ferret" in (j["title"] or "") for j in got)
         got2 = client.get_all_jobs(limit=100, include_hidden=False, q="ZEBRATANGO")
         assert any("ZebraTango" in (j["company"] or "") for j in got2)
-        all1 = client.get_all_jobs(limit=1000, include_hidden=False, q="   ")
-        all2 = client.get_all_jobs(limit=1000, include_hidden=False, q="")
-        assert len(all1) == len(all2) >= 2
+        # A whitespace-only q is no filter at all, the same as an empty q. Checked on the
+        # shared WHERE builder: two whole-table reads can differ when another test
+        # writes to the shared applyr_test database in between.
+        from db.db_client import DBClient
+        blank = DBClient._active_jobs_where("", None, False)
+        assert DBClient._active_jobs_where("   ", None, False) == blank
+        assert blank[1] == []
+        spaced = client.get_all_jobs(limit=100, include_hidden=False, q="  ferret  ")
+        assert any("Ferret" in (j["title"] or "") for j in spaced)
     finally:
         _wipe(client, marker)
 
