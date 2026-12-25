@@ -1439,6 +1439,34 @@ class DBClient:
         finally:
             self._put_conn(conn)
 
+    def update_job_matches(self, rows) -> int:
+        """Save many (job_id, match_details_json, fit_score) rows in one transaction.
+
+        One round trip per 500 rows instead of two per row: on Neon each
+        update_job_match costs ~0.75 s, so a feed of fresh jobs took minutes.
+        A fit_score of None leaves the stored score as it is.
+        """
+        rows = [(int(j), md, fs) for j, md, fs in rows or []]
+        if not rows:
+            return 0
+        self._disk_invalidate("all_jobs")
+        conn = self._conn()
+        try:
+            with conn.cursor() as cur:
+                extras.execute_values(
+                    cur,
+                    "UPDATE jobs SET match_details_json = v.md, fit_score = COALESCE(v.fs, jobs.fit_score) "
+                    "FROM (VALUES %s) AS v(id, md, fs) WHERE jobs.id = v.id",
+                    rows, template="(%s::int, %s::text, %s::int)", page_size=500)
+            conn.commit()
+            return len(rows)
+        except Exception as e:
+            conn.rollback()
+            logger.error(f"[db] update_job_matches failed: {e}")
+            return 0
+        finally:
+            self._put_conn(conn)
+
     def get_job_by_id(self, job_id: int) -> dict | None:
         conn = self._conn()
         try:
