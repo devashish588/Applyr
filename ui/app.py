@@ -346,6 +346,22 @@ def _stamp_baseline(baseline, resume_version):
     return stamped
 
 
+def _writeback_fit_score(job, old_baseline, new_score):
+    """fit_score to save with a freshly computed rule baseline, or None to keep the stored one.
+
+    The AI pipeline saves fit_score without a baseline; that score stays. Only a
+    score an earlier baseline wrote (it equals that baseline's final_score) is refreshed."""
+    current = job.get("fit_score")
+    if current is None:
+        return new_score
+    try:
+        if isinstance(old_baseline, dict) and int(round(float(old_baseline.get("final_score")))) == int(current):
+            return new_score
+    except (TypeError, ValueError):
+        pass
+    return None
+
+
 def _model_baseline(baseline):
     """Strip internal marker keys before MatchAnalysis validation."""
     if not isinstance(baseline, dict):
@@ -2353,7 +2369,7 @@ def api_job_detail(job_id):
                 match_json = json.dumps(match_details)
             except Exception:
                 match_details = json.loads(match_json)
-            get_db().update_job_match(job_id, match_json, fit_score=int(analysis.final_score))
+            get_db().update_job_match(job_id, match_json, fit_score=_writeback_fit_score(job, _stale_details, int(analysis.final_score)))
         except Exception as e:
             logger.warning("Background match failed for job %s: %s", job_id, e)
             if _stale_details is not None:
@@ -2498,7 +2514,7 @@ def api_job_match(job_id):
             except Exception:
                 baseline = json.loads(match_json)
             try:
-                get_db().update_job_match(job_id, match_json, fit_score=int(analysis.final_score))
+                get_db().update_job_match(job_id, match_json, fit_score=_writeback_fit_score(job, _stale_baseline, int(analysis.final_score)))
             except Exception:
                 pass
         except Exception as e:
@@ -2606,7 +2622,10 @@ def _ranked_feed(company=None):
     # Phase 45: active resume version once per request for the staleness guard.
     _rv = _active_resume_version()
 
-    # Try baseline once for candidate
+    # Fresh baselines are saved in one batch after the loop: saving them one
+    # by one cost ~0.75 s per job on Neon (313 s cold after a discovery run).
+    pending_writes = []
+    svc = None
     items = []
     for job in jobs:
         job_id = job.get("id")
@@ -2628,7 +2647,8 @@ def _ranked_feed(company=None):
             baseline = None
         if baseline is None:
             try:
-                svc = _build_match_service()
+                if svc is None:
+                    svc = _build_match_service()
                 rs = job.get("required_skills", [])
                 if isinstance(rs, str):
                     try:
@@ -2639,13 +2659,11 @@ def _ranked_feed(company=None):
                     rs = []
                 analysis = svc.analyze(job_id=job_id, job_title=job.get("title",""), job_location=job.get("location",""), jd_text=job.get("jd_text",""), required_skills=rs)
                 baseline = _stamp_baseline(json.loads(svc.to_json(analysis)), _rv)
-                # Phase 44 write-through: persist freshly computed baselines
-                # (fill-if-absent only; never overwrites pipeline results)
-                # so later pages never rescore the same job.
-                try:
-                    get_db().update_job_match(job_id, json.dumps(baseline), fit_score=int(baseline.get("final_score", 0) or 0))
-                except Exception:
-                    pass
+                # Phase 44 write-through: persist freshly computed baselines so
+                # later calls never rescore the same job. The pipeline's AI
+                # fit_score is kept (see _writeback_fit_score).
+                pending_writes.append((job_id, json.dumps(baseline),
+                                       _writeback_fit_score(job, _stale, int(baseline.get("final_score", 0) or 0))))
             except Exception:
                 baseline = _stale if _stale is not None else {"final_score": job.get("fit_score",0) or 0}
 
@@ -2678,6 +2696,12 @@ def _ranked_feed(company=None):
             recruiter_email_exists=(job_id in recruiter_job_ids),
         )
         items.append((job_id, pri, job, baseline, mr))
+
+    if pending_writes:
+        try:
+            get_db().update_job_matches(pending_writes)
+        except Exception as e:
+            logger.warning("Feed: could not save %d baselines: %s", len(pending_writes), e)
 
     # Sort via service rank (tier order + recruiter + timestamp). For tie-break timestamp we may use last_seen_at for "recently observed" ordering, but tier (freshness) already decided via scraped_at.
     # Reuse service rank for ordering
@@ -2826,10 +2850,10 @@ def api_today():
             if ids:
                 conn = get_db()._conn()
                 try:
+                    conn.autocommit = True  # one read: no BEGIN/ROLLBACK round trips
                     with conn.cursor() as cur:
                         cur.execute("SELECT id FROM jobs WHERE id = ANY(%s) AND (hidden_at IS NOT NULL OR closed_at IS NOT NULL)", (ids,))
                         applied |= {r[0] for r in cur.fetchall()}
-                    conn.rollback()
                 finally:
                     get_db()._put_conn(conn)
         except Exception as e:

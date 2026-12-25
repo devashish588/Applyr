@@ -20,7 +20,6 @@ from contextlib import contextmanager
 from functools import wraps
 from typing import Optional
 
-import psycopg2
 from psycopg2.extras import RealDictCursor
 from flask import jsonify, redirect, request, session, url_for
 from google_auth_oauthlib.flow import Flow
@@ -95,14 +94,15 @@ def login_required(view_func):
     return wrapped
 
 
-# ── Connection helper (short-lived connection, matches master_resume_service._conn) ──
+# ── Connection helper (pooled connection, matches master_resume_service._conn) ──
 @contextmanager
-def db_conn():
+def db_conn(autocommit: bool = False):
     from core.services.application_service import _resolve_database_url
+    from db import pg_pool
     url = _resolve_database_url()
     if not url:
         raise RuntimeError("DATABASE_URL not set")
-    conn = psycopg2.connect(url)
+    conn = pg_pool.connect(url, autocommit=autocommit)
     try:
         yield conn
     finally:
