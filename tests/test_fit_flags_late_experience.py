@@ -36,6 +36,7 @@ def test_years_parsed_at_save_flag_a_job_that_passed_the_first_check(monkeypatch
     if not client.jobs_has_fit_flags():
         import pytest
         pytest.skip("test DB has no fit_flags column (migration 029)")
+    _exec(client, "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS needs_review INTEGER DEFAULT 0", ())
     import core.services.experience_bands as bands
     import core.services.fit_rules as fit_rules
     entry_profile = {"job_preferences": {"experience_level": "entry"}}
