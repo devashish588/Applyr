@@ -819,6 +819,63 @@ class DBClient:
         finally:
             self._put_conn(conn)
 
+    def update_job_result(self, url: str, app_result: dict = None, email: dict = None,
+                          status: str = "skipped") -> bool:
+        """Fill in a saved job's AI result: score, status and any drafted files and email.
+        Returns False when no job has this URL (the caller then inserts it)."""
+        if not url:
+            return False
+        self._disk_invalidate("all_jobs")
+        app_result, email = app_result or {}, email or {}
+        now = datetime.now().isoformat()
+        conn = self._conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute("""
+                    UPDATE jobs SET fit_score = COALESCE(%s, fit_score), status = %s,
+                           cover_letter_path = COALESCE(%s, cover_letter_path),
+                           tailored_resume_path = COALESCE(%s, tailored_resume_path),
+                           email_subject = COALESCE(%s, email_subject),
+                           email_body = COALESCE(%s, email_body),
+                           hr_email = COALESCE(hr_email, %s),
+                           applied_at = CASE WHEN %s = 'sent' THEN %s ELSE applied_at END
+                    WHERE url = %s
+                """, (app_result.get("fit_score"), status, app_result.get("cover_letter_path"),
+                      app_result.get("tailored_resume_path"), email.get("subject"), email.get("body"),
+                      email.get("to"), status, now, url))
+                hit = cur.rowcount > 0
+            conn.commit()
+            return hit
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            self._put_conn(conn)
+
+    def unscored_jobs(self, limit: int = 500, exclude_urls=()) -> list[dict]:
+        """Saved jobs still waiting for an AI score (status 'found', no fit_score),
+        newest first; hidden, closed and duplicate rows are left out."""
+        date = "posted_at, " if self.jobs_date_col() != "scraped_at" else ""
+        open_only = "AND closed_at IS NULL" if self.jobs_has_trust() else ""
+        conn = self._conn()
+        try:
+            with conn.cursor(cursor_factory=extras.RealDictCursor) as cur:
+                cur.execute(f"""
+                    SELECT title, company, url, source, location, type, hr_email, jd_text,
+                           {date}scraped_at FROM jobs
+                    WHERE status = 'found' AND fit_score IS NULL AND hidden_at IS NULL
+                      {open_only} AND is_duplicate_of IS NULL
+                      AND NOT (url = ANY(%s))
+                    ORDER BY scraped_at DESC LIMIT %s
+                """, (list(exclude_urls), limit))
+                rows = [dict(r) for r in cur.fetchall()]
+            conn.rollback()
+            for r in rows:
+                r["description_snippet"] = r.get("jd_text") or ""
+            return rows
+        finally:
+            self._put_conn(conn)
+
     def update_job_company(self, job_id: int, company: str) -> bool:
         """Set a corrected company name and clear the needs_review flag (Bug 2)."""
         self._disk_invalidate("all_jobs")
