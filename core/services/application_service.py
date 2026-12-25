@@ -2,7 +2,7 @@
 Application Service — Phase 7 P0
 ===============================
 
-Direct PostgreSQL via DATABASE_URL (psycopg2), no DBClient._conn.
+Direct PostgreSQL via DATABASE_URL (psycopg2, pooled by db.pg_pool), no DBClient._conn.
 All lifecycle operations are single transactions with SELECT FOR UPDATE.
 """
 
@@ -13,7 +13,6 @@ import os
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-import psycopg2
 from psycopg2.extras import RealDictCursor
 
 DATABASE_URL = os.getenv("DATABASE_URL", "")
@@ -147,11 +146,13 @@ def board_steps(state: str, column: str, outcome: Optional[str] = None) -> List[
     return steps
 
 
-def _conn():
+def _conn(autocommit: bool = False):
+    """A pooled connection (db.pg_pool) to the resolved URL; close() returns it to the pool."""
+    from db import pg_pool
     url = _resolve_database_url()
     if not url:
         raise RuntimeError("DATABASE_URL not set (and TEST_DATABASE_URL not set for tests)")
-    return psycopg2.connect(url)
+    return pg_pool.connect(url, autocommit=autocommit)
 
 
 def _now() -> str:
@@ -234,7 +235,7 @@ class ApplicationService:
             conn.close()
 
     def get_application(self, app_id: int, user_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
-        conn = _conn()
+        conn = _conn(autocommit=True)
         try:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
                 cur.execute("SELECT * FROM applications WHERE id = %s AND user_id IS NOT DISTINCT FROM %s", (app_id, user_id))
@@ -243,7 +244,7 @@ class ApplicationService:
             conn.close()
 
     def list_applications(self, limit: int = 50, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
-        conn = _conn()
+        conn = _conn(autocommit=True)
         try:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
                 cur.execute(
@@ -256,7 +257,7 @@ class ApplicationService:
 
     def board(self, user_id: Optional[int] = None, limit: int = 500) -> Dict[str, Any]:
         """This user's applications grouped into the five board columns."""
-        conn = _conn()
+        conn = _conn(autocommit=True)
         try:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
                 cur.execute(
@@ -294,7 +295,7 @@ class ApplicationService:
         return self.get_application(app_id, user_id=user_id)  # type: ignore
 
     def get_timeline(self, app_id: int, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
-        conn = _conn()
+        conn = _conn(autocommit=True)
         try:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
                 # Ownership check first: never leak another user's event timeline.

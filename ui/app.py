@@ -2850,10 +2850,10 @@ def api_today():
             if ids:
                 conn = get_db()._conn()
                 try:
+                    conn.autocommit = True  # one read: no BEGIN/ROLLBACK round trips
                     with conn.cursor() as cur:
                         cur.execute("SELECT id FROM jobs WHERE id = ANY(%s) AND (hidden_at IS NOT NULL OR closed_at IS NOT NULL)", (ids,))
                         applied |= {r[0] for r in cur.fetchall()}
-                    conn.rollback()
                 finally:
                     get_db()._put_conn(conn)
         except Exception as e:

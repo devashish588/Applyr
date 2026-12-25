@@ -15,7 +15,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Dict, Any, List
 
-import psycopg2
 from psycopg2.extras import RealDictCursor
 
 logger = logging.getLogger(__name__)
@@ -60,17 +59,27 @@ def _resolve_db_url() -> str:
     return _resolve_database_url()
 
 
-def _conn():
+def _conn(autocommit: bool = False):
+    """A pooled connection (db.pg_pool); close() returns it to the pool."""
+    from db import pg_pool
     url = _resolve_db_url()
     if not url:
         raise RuntimeError("DATABASE_URL not set (run migration 011_master_resume.sql)")
-    return psycopg2.connect(url)
+    return pg_pool.connect(url, autocommit=autocommit)
+
+
+_RESUMES_TABLE_SEEN: set = set()  # DSNs where the table was found; it is never dropped
 
 
 def _has_resumes_table(conn) -> bool:
+    dsn = getattr(conn, "dsn", None)
+    if isinstance(dsn, str) and dsn in _RESUMES_TABLE_SEEN:
+        return True  # skip a ~250 ms round trip on every get_active
     try:
         with conn.cursor() as cur:
             cur.execute("SELECT 1 FROM resumes LIMIT 1")
+        if isinstance(dsn, str):
+            _RESUMES_TABLE_SEEN.add(dsn)
         return True
     except Exception:
         try:
@@ -103,7 +112,8 @@ class MasterResumeService:
     """
 
     def get_active(self, user_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
-        conn = _conn()
+        # autocommit: reads, plus _claim_unowned's single UPDATE (its commit is then a no-op)
+        conn = _conn(autocommit=True)
         try:
             if not _has_resumes_table(conn):
                 logger.warning("[master_resume] resumes table missing (run migration 011_master_resume.sql); falling back to legacy resume_data")
@@ -196,7 +206,7 @@ class MasterResumeService:
             return None
 
     def list_all(self, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
-        conn = _conn()
+        conn = _conn(autocommit=True)
         try:
             if not _has_resumes_table(conn):
                 if user_id is not None:
@@ -217,7 +227,7 @@ class MasterResumeService:
                 pass
 
     def get_by_id(self, rid: int, user_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
-        conn = _conn()
+        conn = _conn(autocommit=True)
         try:
             if not _has_resumes_table(conn):
                 return None

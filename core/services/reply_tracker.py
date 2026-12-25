@@ -135,14 +135,14 @@ _OUTREACH_COLS = ("o.id, o.contact_id, o.to_email, o.subject, o.kind, o.state, o
                   "o.replied_at, o.reply_subject, c.name AS contact_name, c.role AS contact_role, c.job_id")
 
 
-def _conn():
+def _conn(autocommit: bool = False):
     from core.services.auth_service import db_conn
-    return db_conn()
+    return db_conn(autocommit=autocommit)
 
 
 def load_outreach(user_id) -> list[dict]:
     from psycopg2.extras import RealDictCursor
-    with _conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+    with _conn(autocommit=True) as c, c.cursor(cursor_factory=RealDictCursor) as cur:
         cur.execute(f"SELECT {_OUTREACH_COLS}, j.title AS job_title, j.company AS job_company "
                     "FROM outreach o LEFT JOIN contacts c ON c.id = o.contact_id "
                     "LEFT JOIN jobs j ON j.id = c.job_id "
