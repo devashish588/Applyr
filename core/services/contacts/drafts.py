@@ -57,6 +57,12 @@ def resume_facts(user_id: Optional[int]) -> dict:
     }
 
 
+# Tech names an AI tends to add on its own; shared with core/services/grounding.py.
+TECH_RE = re.compile(r"\b(?:python|java(?:script)?|typescript|react|node(?:\.js)?|go(?:lang)?|rust|c\+\+|kotlin|swift|"
+                     r"pytorch|tensorflow|langchain|langgraph|llms?|rag|aws|gcp|azure|docker|kubernetes|sql|postgres(?:ql)?|"
+                     r"mongodb|spark|kafka|flask|django|fastapi|next\.js)\b")
+
+
 def _source_text(facts: dict, job_text: str) -> str:
     return (json.dumps(facts, default=str) + "\n" + (job_text or "")).lower()
 
@@ -65,9 +71,7 @@ def unsupported(body: str, facts: dict, job_text: str) -> list[str]:
     """Numbers and known-skill words in the draft that appear in neither the resume nor the job post."""
     src = _source_text(facts, job_text)
     bad = [n for n in re.findall(r"\b\d+(?:[.,]\d+)?\+?%?", body) if n.rstrip("+%") not in src]
-    tech = re.findall(r"\b(?:python|java(?:script)?|typescript|react|node(?:\.js)?|go(?:lang)?|rust|c\+\+|kotlin|swift|"
-                      r"pytorch|tensorflow|langchain|langgraph|llms?|rag|aws|gcp|azure|docker|kubernetes|sql|postgres(?:ql)?|"
-                      r"mongodb|spark|kafka|flask|django|fastapi|next\.js)\b", body.lower())
+    tech = TECH_RE.findall(body.lower())
     bad += [t for t in tech if t not in src]
     return sorted(set(bad))
 

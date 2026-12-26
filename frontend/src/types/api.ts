@@ -311,6 +311,10 @@ export interface CopilotResponse {
   error?: string
   /** True when the AI was unreachable and this is a canned tip, not an answer. */
   offline?: boolean
+  /** The Copilot does no lookup: "job_post" when it was given the posting, else "general" AI knowledge. */
+  grounding?: "job_post" | "general"
+  /** Pay figures, numbers or tech names in the answer that the job post doesn't contain. */
+  unsourced?: string[]
 }
 
 export interface BehavioralQuestion {
@@ -330,6 +334,11 @@ export interface InterviewPrepKit {
   technical_questions: TechnicalQuestion[]
   talking_points: string[]
   company_insights: string
+  /** Insights kept because their quote is in the job post; the AI did no other research. */
+  company_insights_quotes?: { claim: string; quote: string }[]
+  /** How many AI insights were dropped for not quoting the job post. */
+  company_insights_dropped?: number
+  company_insights_source?: "job_post" | "none"
   /** true when the AI was unavailable and this is a generic backup kit */
   offline?: boolean
 }

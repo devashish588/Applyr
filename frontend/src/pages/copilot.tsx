@@ -3,6 +3,7 @@ import { Bot, Send, Sparkles, User, RefreshCw, Lightbulb, ChevronRight } from "l
 import { Topbar } from "@/components/layout/topbar"
 import { Button } from "@/components/ui/button"
 import { FormattedText } from "@/components/ui/formatted-text"
+import { AiSourceNote } from "@/components/ui/ai-source-note"
 import { askCopilot } from "@/api/copilot"
 
 interface Message {
@@ -11,6 +12,9 @@ interface Message {
   content: string
   suggestions?: string[]
   action_type?: string
+  grounding?: "job_post" | "general"
+  unsourced?: string[]
+  offline?: boolean
   timestamp: string
 }
 
@@ -66,6 +70,9 @@ export default function CopilotPage() {
         content: res.message || "I've analyzed your question.",
         suggestions: res.suggestions || [],
         action_type: res.action_type || "advice",
+        grounding: res.grounding,
+        unsourced: res.unsourced,
+        offline: res.offline,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
       }
       setMessages((prev) => [...prev, copilotMsg])
@@ -115,6 +122,12 @@ export default function CopilotPage() {
                   >
                     {msg.role === "user" ? msg.content : <FormattedText content={msg.content} />}
                   </div>
+                  {msg.role === "copilot" && msg.grounding && !msg.offline && (
+                    <AiSourceNote grounding={msg.grounding} unsourced={msg.unsourced} className="px-1" />
+                  )}
+                  {msg.offline && (
+                    <p className="px-1 text-[11px] text-amber">The AI couldn't be reached, so this is a general tip.</p>
+                  )}
 
                   {/* Suggestion Pills */}
                   {msg.suggestions && msg.suggestions.length > 0 && (
@@ -161,7 +174,7 @@ export default function CopilotPage() {
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && handleSend()}
-              placeholder="Ask Copilot about strategy, cold email wording, salary negotiation..."
+              placeholder="Ask Copilot about strategy, cold email wording, negotiation tactics..."
               className="flex-1 rounded-lg border border-border bg-white/[0.02] px-3.5 py-2 text-xs text-text-primary placeholder:text-text-faint focus:border-accent/60 focus:ring-1 focus:ring-accent/15 outline-none transition"
             />
             <Button onClick={() => handleSend()} disabled={loading || !input.trim()} size="sm" className="h-9 text-xs gap-1.5">

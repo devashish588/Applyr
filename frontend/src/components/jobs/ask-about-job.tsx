@@ -4,9 +4,13 @@ import { useMutation } from "@tanstack/react-query"
 import { MessageSquare, Send } from "lucide-react"
 import { askCopilot } from "@/api/copilot"
 import { FormattedText } from "@/components/ui/formatted-text"
+import { AiSourceNote } from "@/components/ui/ai-source-note"
 import { cn } from "@/lib/utils"
 
-interface Turn { role: "user" | "assistant"; content: string; offline?: boolean }
+interface Turn {
+  role: "user" | "assistant"; content: string; offline?: boolean
+  grounding?: "job_post" | "general"; unsourced?: string[]
+}
 
 const STARTERS = [
   "Does this job fit my resume? What's missing?",
@@ -21,7 +25,7 @@ export function AskAboutJob({ jobId }: { jobId: number }) {
   const ask = useMutation({
     mutationFn: (message: string) =>
       askCopilot({ message, job_id: jobId, history: turns.map(({ role, content }) => ({ role, content })) }),
-    onSuccess: (res) => setTurns((t) => [...t, { role: "assistant", content: res.message, offline: res.offline }]),
+    onSuccess: (res) => setTurns((t) => [...t, { role: "assistant", content: res.message, offline: res.offline, grounding: res.grounding, unsourced: res.unsourced }]),
   })
 
   const send = (text: string) => {
@@ -50,6 +54,9 @@ export function AskAboutJob({ jobId }: { jobId: number }) {
                 </p>
               )}
               {t.role === "assistant" ? <FormattedText content={t.content} /> : t.content}
+              {t.role === "assistant" && t.grounding && !t.offline && (
+                <AiSourceNote grounding={t.grounding} unsourced={t.unsourced} className="mt-1.5" />
+              )}
             </li>
           ))}
           {ask.isPending && <li className="mr-8 animate-pulse rounded-lg bg-white/[0.02] px-3 py-2 text-[13px] text-text-faint">Reading the posting…</li>}
