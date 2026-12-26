@@ -246,13 +246,18 @@ export default function InterviewPage({ embedded = false }: { embedded?: boolean
               <Card className="rounded-xl border-border">
                 <CardHeader className="py-4">
                   <CardTitle className="text-xs font-medium uppercase tracking-wider text-text-muted flex items-center gap-2">
-                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" /> Company Intelligence & Points to Emphasize
+                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" /> From the Job Post & Points to Emphasize
                   </CardTitle>
                 </CardHeader>
                 <CardContent className="space-y-3 text-xs">
                   <div className="text-text-secondary leading-relaxed bg-white/[0.02] p-3 rounded-lg border border-border/60 text-[11px]">
                     <FormattedText content={prepKit.company_insights} />
                   </div>
+                  <p className="text-[11px] text-text-faint">
+                    Not researched: the AI has no web access, so only points quoted from the job post are shown.
+                    {(prepKit.company_insights_dropped ?? 0) > 0 &&
+                      ` ${prepKit.company_insights_dropped} AI note${prepKit.company_insights_dropped === 1 ? "" : "s"} with no quote in the post ${prepKit.company_insights_dropped === 1 ? "was" : "were"} left out.`}
+                  </p>
                   <div className="space-y-1.5 pt-1">
                     {prepKit.talking_points.length > 0 && <span className="text-[11px] font-medium text-text-muted">Key Talking Points:</span>}
                     {prepKit.talking_points.map((tp, idx) => (
