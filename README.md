@@ -124,6 +124,35 @@ npm run build  # tsc -b && vite build (2909 modules, 822ms)
 
 **Scheduler:** `SCHEDULER_ENABLED=false` default `core/services/scheduler_service.py:162` safe local; set `true` to enable `09:00,12:00,15:00,18:00 IST` `scheduler_service.py:194`.
 
+## Deploying (free)
+
+Hosting costs $0. It uses three free services:
+
+- **Render** runs the backend web service and the frontend static site (`render.yaml`, applied as a Blueprint). The free web service sleeps after 15 minutes idle and wakes on the next request. In the Render dashboard, set `DATABASE_URL` (Neon), `FRONTEND_URL`, `VITE_API_URL`, `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET`, `TAVILY_API_KEY` and any server AI keys.
+- **GitHub Actions** runs scheduled discovery (`.github/workflows/scheduled-discovery.yml`) at 09:00, 12:00, 15:00 and 18:00 IST. Each run executes `scripts/run_scheduled_discovery.py` directly against Neon. This is free because the repo is public. Render Cron Jobs are not free (minimum $1/month), so `render.yaml` has none.
+- **Neon** holds the Postgres database.
+
+**Repo secrets for scheduled discovery** (Settings → Secrets and variables → Actions):
+
+| Secret | Needed | Notes |
+|---|---|---|
+| `DATABASE_URL` | yes | The Neon connection string the backend uses. Without it the run fails. |
+| `SECRET_KEY` | yes | Must be the **same value** as `SECRET_KEY` on the Render backend (Render generates it; copy it from the dashboard). Keys saved in Settings are encrypted with it. Without it the run fails. |
+| `TAVILY_API_KEY` | strongly | Without it, search-based job sources record AUTH and return nothing. The run shows a warning. |
+| `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `GEMINI_API_KEY` | see below | Server AI keys. |
+
+**Which AI keys a scheduled run uses** (`core/ai/keys.py`):
+- A scheduled run has no signed-in user.
+- If the install has exactly one account, the run uses the keys that account saved in Settings. If not, it falls back to the server env keys above.
+- If there's more than one account, set the env keys, or AI steps in scheduled runs will have no key.
+
+**Running and watching it:** to start a run by hand, open the Actions tab, choose **Scheduled discovery**, then **Run workflow**. A failed or timed-out run shows red.
+- The log shows only the run's status lines. The pipeline's own output includes your profile name, and logs on a public repo are public, so that output is never printed or uploaded. See the run's details in the app instead.
+- GitHub often starts scheduled runs 5–20 minutes late, and can skip one when Actions is busy.
+- GitHub disables scheduled workflows on a public repo after 60 days without commits. Re-enable from the Actions tab.
+
+**Deploys from CI:** `ci.yml` triggers Render deploy hooks on pushes to `main`. If `RENDER_DEPLOY_HOOK_STAGING`/`RENDER_DEPLOY_HOOK_PRODUCTION` aren't set, the deploy job passes with a **"Not deployed"** warning on the run summary rather than a silent green.
+
 ## Environment Variables
 
 Secrets in `.env` (never committed, `.gitignore:2`):
