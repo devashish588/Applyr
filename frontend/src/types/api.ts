@@ -330,6 +330,8 @@ export interface InterviewPrepKit {
   technical_questions: TechnicalQuestion[]
   talking_points: string[]
   company_insights: string
+  /** true when the AI was unavailable and this is a generic backup kit */
+  offline?: boolean
 }
 
 export interface InterviewPrepResponse {
@@ -339,7 +341,9 @@ export interface InterviewPrepResponse {
 }
 
 export interface InterviewEvaluation {
-  score: number
+  /** null when the AI was unavailable and the answer wasn't scored */
+  score: number | null
+  offline?: boolean
   feedback: string
   strengths: string[]
   areas_for_improvement: string[]

@@ -49,12 +49,12 @@ class InterviewService:
         candidate_skills: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """Generate a complete interview prep kit for a job."""
-        skills_str = ", ".join(candidate_skills[:10]) if candidate_skills else "Python, SQL, System Architecture"
+        skills_str = ", ".join(candidate_skills[:10]) if candidate_skills else "UNKNOWN (none on file)"
         prompt = (
             f"Job Title: {job_title}\n"
             f"Company: {company}\n"
             f"Candidate Skills: {skills_str}\n"
-            f"Job Description Snippet:\n{jd_text[:1500] if jd_text else 'Standard Software Engineer position'}"
+            f"Job Description Snippet:\n{jd_text[:1500] if jd_text else 'UNKNOWN (no job description on file)'}"
         )
 
         try:
@@ -95,15 +95,19 @@ class InterviewService:
         except Exception as e:
             logger.warning(f"[interview] LLM answer evaluation failed: {e}")
 
-        # Fallback heuristic evaluation
-        word_count = len(user_answer.split())
-        score = min(90, max(50, 40 + (word_count // 3)))
+        # The AI couldn't grade it. Say so instead of inventing a score or praise.
         return {
-            "score": score,
-            "feedback": f"Good effort! Your response covers key points ({word_count} words). To elevate it further, ensure you highlight exact technical tools and measurable outcomes.",
-            "strengths": ["Demonstrates relevant experience", "Directly addresses the question"],
-            "areas_for_improvement": ["Include specific metric/result metrics", "Highlight personal ownership"],
-            "sample_improved_answer": f"{user_answer} This enabled our team to deliver on schedule with enhanced system stability."
+            "score": None,
+            "offline": True,
+            "feedback": "AI feedback is unavailable right now (check your AI keys in Settings), so this answer "
+                        "wasn't scored. Use the checklist below to review it yourself.",
+            "strengths": [],
+            "areas_for_improvement": [
+                "Does it follow STAR: the situation, your task, the action you took, and the result?",
+                "Does it name the tools or technologies you actually used?",
+                "Does it give a concrete outcome, with a number if you have one?",
+            ],
+            "sample_improved_answer": "",
         }
 
     def _heuristic_prep_kit(
@@ -113,7 +117,6 @@ class InterviewService:
         skills: List[str],
     ) -> Dict[str, Any]:
         """Fallback interview prep kit when LLM is offline."""
-        top_skills = ", ".join(skills[:3]) if skills else "software engineering"
         return {
             "behavioral_questions": [
                 {
@@ -134,17 +137,16 @@ class InterviewService:
                     "expected_answer_outline": "Discuss HTTP status codes, idempotent operations, pagination, rate limiting, and structured JSON error payloads."
                 },
                 {
-                    "question": f"How do you approach writing clean, testable code in {skills[0] if skills else 'Python'}?",
+                    "question": f"How do you approach writing clean, testable code in {skills[0] if skills else 'your main language'}?",
                     "topic": "Code Quality & Testing",
                     "expected_answer_outline": "Discuss SOLID principles, dependency injection, unit testing with mocks, and linting/formatting standards."
                 }
             ],
-            "talking_points": [
-                f"Hands-on experience in {top_skills}",
-                "Proven track record of delivering clean, tested code on schedule",
-                "Strong problem-solving and cross-functional communication"
-            ],
-            "company_insights": f"Research {company}'s recent engineering blogs, public tech stack, and core values prior to the interview."
+            # Only what we actually know about the candidate; nothing made up.
+            "talking_points": [f"Your experience with {s}" for s in skills[:3]],
+            "company_insights": f"No AI research is available right now. Before the interview, read {company}'s "
+                                f"own site and the job post, and note what they build and how this role fits.",
+            "offline": True,
         }
 
 

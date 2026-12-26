@@ -155,6 +155,12 @@ export default function InterviewPage({ embedded = false }: { embedded?: boolean
         </Card>
 
         {/* Generated Kit Display */}
+        {prepKit?.offline && (
+          <div className="text-xs text-amber bg-amber/10 border border-amber/30 rounded-lg p-3">
+            AI is unavailable right now (check your AI keys in Settings), so this is a generic backup kit, not one
+            researched for this job or company.
+          </div>
+        )}
         {prepKit ? (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
 
@@ -248,7 +254,7 @@ export default function InterviewPage({ embedded = false }: { embedded?: boolean
                     <FormattedText content={prepKit.company_insights} />
                   </div>
                   <div className="space-y-1.5 pt-1">
-                    <span className="text-[11px] font-medium text-text-muted">Key Talking Points:</span>
+                    {prepKit.talking_points.length > 0 && <span className="text-[11px] font-medium text-text-muted">Key Talking Points:</span>}
                     {prepKit.talking_points.map((tp, idx) => (
                       <div key={idx} className="flex items-start gap-2 text-[11px] text-text-secondary">
                         <span className="h-1.5 w-1.5 rounded-full bg-accent mt-1.5 shrink-0" />
@@ -304,14 +310,14 @@ export default function InterviewPage({ embedded = false }: { embedded?: boolean
                         <span className="text-xs font-medium text-text-muted">Answer Quality Score</span>
                         <span className={cn(
                           "text-base font-bold",
-                          evaluation.score >= 75 ? "text-emerald-400" : evaluation.score >= 50 ? "text-amber" : "text-coral"
+                          evaluation.score == null ? "text-text-muted" : evaluation.score >= 75 ? "text-emerald-400" : evaluation.score >= 50 ? "text-amber" : "text-coral"
                         )}>
-                          {evaluation.score} / 100
+                          {evaluation.score == null ? "Not scored" : `${evaluation.score} / 100`}
                         </span>
                       </div>
 
                       <div className="text-xs leading-relaxed text-text-secondary bg-bg-secondary p-3 rounded-lg border border-border/60">
-                        <span className="font-medium text-accent block mb-1">AI Evaluation Feedback:</span>
+                        <span className="font-medium text-accent block mb-1">{evaluation.offline ? "AI feedback unavailable:" : "AI Evaluation Feedback:"}</span>
                         <FormattedText content={evaluation.feedback} />
                       </div>
 

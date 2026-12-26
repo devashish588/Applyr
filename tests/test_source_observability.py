@@ -37,7 +37,10 @@ def test_provider_raw_count_recorded():
             jobs, cat, err, provider_raw = res[:4]
             assert cat == "SUCCESS"
             assert provider_raw == 10
-            assert len(jobs) == 14
+            # The model is shown the first 8 results and returned 14 listings; only the
+            # 8 pointing at a result it was shown are kept (jobs/8..13 are dropped).
+            assert len(jobs) == 8
+            assert {j["url"] for j in jobs} == {r["url"] for r in fake_results[:8]}
 
 # 2. LLM extraction count recorded correctly (jobs_found == llm count)
 def test_llm_extracted_count_is_jobs_found():

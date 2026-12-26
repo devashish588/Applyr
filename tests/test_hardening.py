@@ -73,7 +73,7 @@ def test_multiple_provider_attempts_preserved():
             mock_llm=MagicMock()
             # Simulate success after 2 providers had failures, with provider_attempts history
             mock_resp=MagicMock()
-            mock_resp.content='[{"title":"Backend Engineer","company":"Acme","location":"Remote","url":"https://linkedin.com/jobs/123","source":"linkedin","type":"fulltime","hr_email":null,"description_snippet":"Python","required_skills":["Python"]}]'
+            mock_resp.content='[{"title":"Backend Engineer","company":"Acme","location":"Remote","url":"https://linkedin.com/jobs/1","source":"linkedin","type":"fulltime","hr_email":null,"description_snippet":"Python","required_skills":["Python"]}]'
             mock_resp.provider_attempts=[{"provider":"groq","attempts":3,"final_category":"RATE_LIMITED"},{"provider":"openrouter","attempts":1,"final_category":"PAYMENT_REQUIRED"},{"provider":"gemini","attempts":1,"final_category":"SUCCESS"}]
             mock_llm.invoke.return_value=mock_resp
             mllm.return_value=mock_llm
