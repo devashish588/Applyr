@@ -1,18 +1,24 @@
-# Render Blueprint — free-tier deployment. Apply with "New +" → "Blueprint"
+# Render Blueprint — $0 deployment. Apply with "New +" → "Blueprint"
 # in the Render dashboard, pointing at this repo.
 #
-# Why Render: it has a genuine $0 tier for all three pieces this app needs —
-# a web service (Docker, sleeps after 15 min idle, wakes on request), a
-# static site (always-on, free, no Docker needed), and a Cron Job (free,
-# spins up only to run a command on schedule, then exits). That last one
-# replaces the "ping a wake/trigger endpoint from GitHub Actions" idea from
-# the original plan: a Cron Job runs scripts/run_scheduled_discovery.py
-# directly against the shared Neon Postgres, so scheduled discovery never
-# depends on the web dyno being awake, and needs no HTTP wake-trigger at all.
+# Render's free tier covers the two always-needed pieces: the backend web
+# service (Docker, sleeps after 15 min idle, wakes on request) and the
+# frontend static site. It does NOT cover Cron Jobs: every Render cron job is
+# billed (minimum $1/month), so there is deliberately no cron service here.
+# Scheduled discovery runs from GitHub Actions instead
+# (.github/workflows/scheduled-discovery.yml), which is free for this public
+# repo and runs scripts/run_scheduled_discovery.py directly against the shared
+# Neon database — it never depends on the web service being awake.
 #
 # Database: Neon Postgres (already in use) — not Render Postgres, whose free
 # tier is deleted after 90 days. Set DATABASE_URL below to the Neon
 # connection string in the Render dashboard (secret — not committed here).
+#
+# AI keys (core/ai/keys.py): a request or a run a signed-in user started uses
+# that user's keys saved in Settings. A scheduled run has no signed-in user:
+# it uses the account's saved keys only when the install has exactly one
+# account, otherwise the server's GROQ/OPENROUTER/GEMINI env keys. Set the env
+# keys here (and as GitHub secrets for scheduled runs) on a multi-account install.
 
 services:
   - type: web
@@ -29,7 +35,7 @@ services:
       - key: REQUIRE_AUTH
         value: "true"
       - key: SCHEDULER_ENABLED
-        value: "false" # scheduled discovery runs via the Cron Job below, not in-process
+        value: "false" # scheduled discovery runs from GitHub Actions (scheduled-discovery.yml), not in-process
       - key: FRONTEND_URL
         sync: false # set to the deployed static site's URL
       - key: GOOGLE_CLIENT_ID
@@ -40,6 +46,14 @@ services:
         value: "true"
       - key: SESSION_COOKIE_SAMESITE
         value: "None" # frontend (static site) and backend (web service) are different origins on Render
+      - key: TAVILY_API_KEY
+        sync: false # search-based job sources and contact lookup record AUTH and return nothing without it
+      - key: GROQ_API_KEY
+        sync: false # server AI keys: optional when every user saves their own in Settings
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
 
   - type: web
     name: applyr-frontend
@@ -51,16 +65,3 @@ services:
     envVars:
       - key: VITE_API_URL
         sync: false # set to the backend web service's URL (frontend/src/api/client.ts reads this)
-
-  - type: cron
-    name: applyr-discovery
-    runtime: docker
-    dockerfilePath: ./Dockerfile.backend
-    dockerCommand: python scripts/run_scheduled_discovery.py
-    plan: free
-    schedule: "0 3,6,9,12 * * *" # 09:00, 12:00, 15:00, 18:00 IST (UTC+5:30)
-    envVars:
-      - key: DATABASE_URL
-        sync: false # same Neon connection string as applyr-backend
-      - key: SECRET_KEY
-        sync: false # same value as applyr-backend (BYOK key decryption depends on it)

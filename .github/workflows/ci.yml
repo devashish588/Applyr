@@ -143,8 +143,9 @@ jobs:
           tests/
 
   # Staging deploy on every push to main, once the build+test gate is green.
-  # Inert until RENDER_DEPLOY_HOOK_STAGING is added as a repo secret (Render
-  # dashboard → service → Settings → Deploy Hook).
+  # Until RENDER_DEPLOY_HOOK_STAGING is added as a repo secret (Render
+  # dashboard → service → Settings → Deploy Hook) the job passes with a
+  # "Not deployed" warning annotation, so a green run never hides a skipped deploy.
   deploy-staging:
     runs-on: ubuntu-latest
     needs: [build, test]
@@ -154,7 +155,7 @@ jobs:
       - name: Trigger Render staging deploy
         run: |
           if [ -z "${{ secrets.RENDER_DEPLOY_HOOK_STAGING }}" ]; then
-            echo "RENDER_DEPLOY_HOOK_STAGING not set — add it as a repo secret to enable staging deploys."
+            echo "::warning title=Not deployed::RENDER_DEPLOY_HOOK_STAGING is not set, so nothing was deployed to staging. Add it as a repo secret (Render dashboard → service → Settings → Deploy Hook)."
             exit 0
           fi
           curl -fsS -X POST "${{ secrets.RENDER_DEPLOY_HOOK_STAGING }}"
@@ -172,7 +173,7 @@ jobs:
       - name: Trigger Render production deploy
         run: |
           if [ -z "${{ secrets.RENDER_DEPLOY_HOOK_PRODUCTION }}" ]; then
-            echo "RENDER_DEPLOY_HOOK_PRODUCTION not set — add it as a repo secret to enable production deploys."
+            echo "::warning title=Not deployed::RENDER_DEPLOY_HOOK_PRODUCTION is not set, so nothing was deployed to production. Add it as a repo secret (Render dashboard → service → Settings → Deploy Hook)."
             exit 0
           fi
           curl -fsS -X POST "${{ secrets.RENDER_DEPLOY_HOOK_PRODUCTION }}"

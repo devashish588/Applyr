@@ -24,8 +24,8 @@ services:
       - backend
     restart: unless-stopped
 
-  # One-shot discovery run, for local parity with the hosted Cron Job
-  # (Render Cron Job in production — see render.yaml). Not started
+  # One-shot discovery run, for local parity with hosted scheduled discovery
+  # (GitHub Actions in production — see .github/workflows/scheduled-discovery.yml). Not started
   # automatically; run with `docker-compose run --rm worker`.
   worker:
     build:
