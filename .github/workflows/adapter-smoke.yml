@@ -39,6 +39,11 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install -r requirements.txt
+      # db/migrations/*.sql assumes the base schema (jobs, run_log, etc.)
+      # already exists; DBClient._init_schema() creates it on first connect
+      # (same step as ci.yml).
+      - name: Bootstrap base schema
+        run: python -c "from db.db_client import get_db; get_db()"
       - name: Apply migrations
         run: |
           for f in $(ls db/migrations/*.sql | sort); do
