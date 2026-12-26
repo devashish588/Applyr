@@ -56,6 +56,7 @@ jobs:
           raw=$(docker image inspect applyr-backend:check --format '{{.Size}}')
           packed=$(docker save applyr-backend:check | gzip -1 | wc -c)
           mb() { echo $(( $1 / 1048576 )); }
+          echo "Unpacked $(mb "$raw") MB, compressed $(mb "$packed") MB (free storage: 512 MB)"
           {
             echo "### Backend image size"
             echo "- Unpacked: $(mb "$raw") MB"
