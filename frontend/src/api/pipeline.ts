@@ -1,4 +1,5 @@
 import client from "./client"
+import type { PipelineEvent } from "@/types/api"
 
 export async function runPipeline(): Promise<{ run_id: string }> {
   const { data } = await client.post("/api/run-now")
@@ -31,4 +32,36 @@ export async function fetchRunLogs(): Promise<Record<string, unknown>[]> {
 
 export function createPipelineStream(runId: string): EventSource {
   return new EventSource(`/api/pipeline/stream/${runId}`)
+}
+
+const TERMINAL_STEPS = ["done", "error", "blocked", "timeout"]
+
+/**
+ * Follow a run's progress to its end. The server ends each stream after about
+ * 25 seconds (Firebase Hosting cuts requests at 60s, and on Cloud Run an open
+ * stream is what keeps the run's CPU on), and the browser reconnects by itself.
+ * Stops at the run's last event, after a replay from the database (a complete
+ * snapshot, nothing live to wait for), or when the server can't be reached.
+ * Returns a function that stops following.
+ */
+export function followPipelineStream(runId: string, onEvent: (ev: PipelineEvent) => void): () => void {
+  const es = createPipelineStream(runId)
+  let failures = 0
+  let finished = false
+  let replayed = false
+  es.onopen = () => { failures = 0 }
+  es.onmessage = (e) => {
+    let ev: PipelineEvent
+    try { ev = JSON.parse(e.data) } catch { return }
+    if (ev.replay) replayed = true
+    if (TERMINAL_STEPS.includes(ev.step)) finished = true
+    onEvent(ev)
+    if (finished) es.close()
+  }
+  es.onerror = () => {
+    // A stream the server ended on schedule lands here too; leaving it open lets the browser reconnect.
+    failures += 1
+    if (finished || replayed || failures >= 5) es.close()
+  }
+  return () => es.close()
 }

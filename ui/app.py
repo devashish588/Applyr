@@ -76,6 +76,15 @@ app.config["SECRET_KEY"] = _secret_key
 # Cross-site cookie config for prod (separate frontend/backend hosts); dev proxy stays "Lax".
 app.config["SESSION_COOKIE_SAMESITE"] = os.getenv("SESSION_COOKIE_SAMESITE", "Lax")
 app.config["SESSION_COOKIE_SECURE"]   = os.getenv("SESSION_COOKIE_SECURE", "false").lower() == "true"
+# Firebase Hosting forwards only a cookie named "__session" to Cloud Run, so the
+# Firebase + Cloud Run deploy sets SESSION_COOKIE_NAME=__session.
+app.config["SESSION_COOKIE_NAME"]     = os.getenv("SESSION_COOKIE_NAME", "session")
+
+
+def public_base_url() -> str:
+    """The address users reach the app at. Behind Firebase Hosting the request's
+    own host is the Cloud Run URL, so OAuth redirects use PUBLIC_URL when set."""
+    return (os.getenv("PUBLIC_URL", "").strip() or request.host_url).rstrip("/")
 
 limiter = Limiter(
     get_remote_address,
@@ -110,6 +119,14 @@ def _require_login():
     if auth_service.current_user_id() is None:
         return jsonify({"error": "Authentication required"}), 401
     return None
+
+
+@app.after_request
+def _no_shared_caching(resp):
+    """API replies are per-user. Behind a CDN (Firebase Hosting) they must not be cached."""
+    if request.path.startswith("/api/") and "Cache-Control" not in resp.headers:
+        resp.headers["Cache-Control"] = "private, no-store"
+    return resp
 
 
 @app.before_request
@@ -284,6 +301,11 @@ ALLOWED_RESUME = {"pdf", "docx", "doc", "txt"}
 
 # SSE event queues keyed by run_id
 _pipeline_queues: dict[str, queue.Queue] = {}
+# Each progress stream ends after this many seconds and the browser reconnects.
+# Firebase Hosting cuts any request at 60s, and on Cloud Run's request-billed
+# CPU an open stream is what keeps a discovery run's thread running. 0 = never.
+SSE_CYCLE_SECONDS = float(os.getenv("SSE_CYCLE_SECONDS", "25"))
+SSE_IDLE_TIMEOUT_SECONDS = 120  # no event at all for this long: tell the page
 
 # In-memory role inference cache (populated on resume upload)
 _inferred_roles: list[str] = []
@@ -635,18 +657,36 @@ def pipeline_stream(run_id):
             for event in saved:
                 yield f"data: {json.dumps(event, default=str)}\n\n"
             return
+        # The queue is dropped only once its last event is sent. A stream that
+        # ends early (cycle over, tab closed) leaves it for the reconnect.
+        finished = False
+        started = time.monotonic()
+        yield "retry: 2000\n\n"
         try:
             while True:
+                wait = 5.0
+                if SSE_CYCLE_SECONDS:
+                    left = SSE_CYCLE_SECONDS - (time.monotonic() - started)
+                    if left <= 0:
+                        return
+                    wait = min(wait, left)
                 try:
-                    event = q.get(timeout=120)
-                    yield f"data: {json.dumps(event)}\n\n"
-                    if event.get("step") in ("done", "error", "blocked", "timeout"):
-                        break
+                    event = q.get(timeout=wait)
                 except queue.Empty:
-                    yield f"data: {json.dumps({'step':'timeout','msg':'No activity','pct':0,'status':'timeout'})}\n\n"
-                    break
+                    if time.monotonic() - getattr(q, "last_put", started) > SSE_IDLE_TIMEOUT_SECONDS:
+                        finished = True
+                        yield f"data: {json.dumps({'step':'timeout','msg':'No activity','pct':0,'status':'timeout'})}\n\n"
+                        return
+                    yield ": ping\n\n"
+                    continue
+                if event.get("step") in ("done", "error", "blocked", "timeout"):
+                    finished = True
+                yield f"data: {json.dumps(event)}\n\n"
+                if finished:
+                    return
         finally:
-            _pipeline_queues.pop(run_id, None)
+            if finished:
+                _pipeline_queues.pop(run_id, None)
 
     return Response(
         stream_with_context(generate()),
@@ -667,6 +707,7 @@ def _emit_event(run_id: str, step: str, msg: str, pct: int = 0,
     q = _pipeline_queues.get(run_id)
     if q:
         q.put(event)
+        q.last_put = time.monotonic()
     # Persist to DB
     try:
         get_db().save_pipeline_event(run_id, {
@@ -799,6 +840,7 @@ def _execute_pipeline_run(run_id: str, q: queue.Queue, job_text: str = None, job
 def _run_pipeline_thread(run_id: str, job_text: str = None, job_file: str = None):
     """Run orchestrator in background, push SSE events."""
     q = queue.Queue()
+    q.last_put = time.monotonic()  # read by pipeline_stream's idle check
     _pipeline_queues[run_id] = q
 
     def _run():
@@ -4073,7 +4115,7 @@ def api_gmail_auth_url():
             "error": "Gmail credentials not found. Set GMAIL_CREDENTIALS_PATH.",
         }), 400
 
-    redirect_uri = request.host_url.rstrip("/") + "/api/gmail/callback"
+    redirect_uri = public_base_url() + "/api/gmail/callback"
     auth_url, error = gmail.get_auth_url(redirect_uri, user_id=auth_service.current_user_id())
     if error:
         return jsonify({"success": False, "error": error}), 500
@@ -4094,7 +4136,7 @@ def api_gmail_callback():
     if not code:
         return jsonify({"success": False, "error": "No authorization code received"}), 400
 
-    redirect_uri = request.host_url.rstrip("/") + "/api/gmail/callback"
+    redirect_uri = public_base_url() + "/api/gmail/callback"
     gmail = get_gmail_service()
     success, message = gmail.handle_callback(code, state or "", redirect_uri)
 
