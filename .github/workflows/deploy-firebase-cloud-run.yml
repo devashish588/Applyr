@@ -33,6 +33,20 @@ jobs:
   image-check:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: applyr
+          POSTGRES_USER: applyr
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U applyr -d applyr"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@v4
       - name: Build the backend image
@@ -53,11 +67,15 @@ jobs:
           fi
       - name: Container listens on Cloud Run's port
         run: |
-          docker run -d --name check -e PORT=8080 -p 8080:8080 applyr-backend:check
+          docker run -d --name check \
+            --add-host=host.docker.internal:host-gateway \
+            -e PORT=8080 \
+            -e DATABASE_URL=postgresql://applyr@host.docker.internal:5432/applyr \
+            -p 8080:8080 applyr-backend:check
           for i in $(seq 1 30); do
-            # No database here, so /api/healthz answers 503; any answer proves it's serving on $PORT.
+            # The temporary database lets the app boot and /api/healthz check its connection.
             code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/api/healthz || true)
-            if [ "$code" != "000" ]; then echo "Answered HTTP $code on port 8080"; exit 0; fi
+            if [ "$code" = "200" ]; then echo "Answered HTTP $code on port 8080"; exit 0; fi
             sleep 2
           done
           docker logs check
