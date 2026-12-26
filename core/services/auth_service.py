@@ -59,6 +59,9 @@ def _redirect_uri() -> str:
     configured = os.getenv("GOOGLE_OAUTH_REDIRECT_URI")
     if configured:
         return configured
+    public = os.getenv("PUBLIC_URL", "").strip().rstrip("/")
+    if public:  # behind Firebase Hosting the request host is the Cloud Run URL
+        return public + "/api/auth/callback"
     return url_for("auth_callback", _external=True)
 
 

@@ -15,3 +15,10 @@ uploads
 .env
 .env.*
 tests/data
+# Not needed in the backend image (keeps it small: Artifact Registry is free only up to 0.5 GB)
+frontend
+tests
+scratch
+docs
+resume_cache
+.claude

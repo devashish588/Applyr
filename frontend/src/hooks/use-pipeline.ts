@@ -1,7 +1,7 @@
 import { useCallback } from "react"
 import { useNavigate } from "react-router-dom"
 import { useQueryClient } from "@tanstack/react-query"
-import { runPipeline, createPipelineStream } from "@/api/pipeline"
+import { runPipeline, followPipelineStream } from "@/api/pipeline"
 import { usePipelineStore } from "@/store/pipeline-store"
 import type { PipelineEvent } from "@/types/api"
 
@@ -18,27 +18,18 @@ export function usePipeline() {
       // Immediate navigation to dedicated status page (authoritative run_id)
       navigate(`/pipeline/${id}`)
 
-      const es = createPipelineStream(id)
-      es.onmessage = (e) => {
-        try {
-          const event: PipelineEvent = JSON.parse(e.data)
-          // A replay means the run page's own stream already showed this run.
-          if (!event.replay) addEvent(event)
-          if (["done", "error", "blocked"].includes(event.step)) {
-            es.close()
-            queryClient.invalidateQueries({ queryKey: ["jobs"] })
-            queryClient.invalidateQueries({ queryKey: ["analytics"] })
-            queryClient.invalidateQueries({ queryKey: ["emailDrafts"] })
-            queryClient.invalidateQueries({ queryKey: ["recruiters"] })
-          }
-        } catch {
-          // ignore parse errors
+      // Stays open while Applyr is open in the tab, even on other pages, which
+      // on Cloud Run is what keeps the run's CPU on.
+      followPipelineStream(id, (event: PipelineEvent) => {
+        // A replay means the run page's own stream already showed this run.
+        if (!event.replay) addEvent(event)
+        if (["done", "error", "blocked"].includes(event.step)) {
+          queryClient.invalidateQueries({ queryKey: ["jobs"] })
+          queryClient.invalidateQueries({ queryKey: ["analytics"] })
+          queryClient.invalidateQueries({ queryKey: ["emailDrafts"] })
+          queryClient.invalidateQueries({ queryKey: ["recruiters"] })
         }
-      }
-      es.onerror = () => {
-        // retain state, will be recovered via GET /api/pipeline/logs/:runId on refresh
-        es.close()
-      }
+      })
     } catch (err: any) {
       const msg = err?.response?.data?.error || String(err)
       if (msg.includes("already running") || err?.response?.status === 409) {

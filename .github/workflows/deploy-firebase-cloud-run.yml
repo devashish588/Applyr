@@ -1,0 +1,223 @@
+# Deploys Applyr at $0: the backend to Cloud Run, the frontend to Firebase
+# Hosting, which forwards /api/** to Cloud Run (firebase.json). One address,
+# https://<project>.web.app, so the session cookie is first-party.
+#
+# Setup: docs/deploy-firebase-cloud-run.md. Until the GCP_* repository
+# variables exist, the deploy job skips with a "Not deployed" warning.
+#
+# Kept inside Cloud Run's free tier by: max 1 instance, scale to zero, and CPU
+# only while a request is open (request-based billing). On pull requests that
+# touch the image, it builds it and reports its size, because image storage
+# is free only up to 0.5 GB.
+name: Deploy (Firebase + Cloud Run)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - Dockerfile.backend
+      - requirements.txt
+      - .dockerignore
+      - .github/workflows/deploy-firebase-cloud-run.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  SERVICE: applyr-backend
+  AR_REPO: applyr
+
+jobs:
+  image-check:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the backend image
+        run: docker build -f Dockerfile.backend -t applyr-backend:check .
+      - name: Report its size
+        run: |
+          raw=$(docker image inspect applyr-backend:check --format '{{.Size}}')
+          packed=$(docker save applyr-backend:check | gzip -1 | wc -c)
+          mb() { echo $(( $1 / 1048576 )); }
+          {
+            echo "### Backend image size"
+            echo "- Unpacked: $(mb "$raw") MB"
+            echo "- Compressed (about what Artifact Registry stores): $(mb "$packed") MB"
+            echo "- Free storage: 512 MB per billing account. Each new deploy adds only the layers that changed."
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$packed" -gt $((450 * 1048576)) ]; then
+            echo "::warning title=Image near the free limit::Compressed image is $(mb "$packed") MB; Artifact Registry is free up to 512 MB."
+          fi
+      - name: Container listens on Cloud Run's port
+        run: |
+          docker run -d --name check -e PORT=8080 -p 8080:8080 applyr-backend:check
+          for i in $(seq 1 30); do
+            # No database here, so /api/healthz answers 503; any answer proves it's serving on $PORT.
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/api/healthz || true)
+            if [ "$code" != "000" ]; then echo "Answered HTTP $code on port 8080"; exit 0; fi
+            sleep 2
+          done
+          docker logs check
+          exit 1
+
+  deploy:
+    if: github.event_name != 'pull_request' && github.repository == 'devashish588/Applyr'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: deploy-firebase-cloud-run
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+      REGION: ${{ vars.GCP_REGION || 'us-central1' }}
+      WIF_PROVIDER: ${{ vars.GCP_WIF_PROVIDER }}
+      DEPLOY_SA: ${{ vars.GCP_DEPLOY_SA }}
+      PUBLIC_URL: ${{ vars.PUBLIC_URL }}
+      MEMORY: ${{ vars.CLOUD_RUN_MEMORY || '1Gi' }}
+    steps:
+      - name: Check setup
+        id: setup
+        env:
+          HAS_DATABASE_URL: ${{ secrets.DATABASE_URL != '' }}
+          HAS_SECRET_KEY: ${{ secrets.SECRET_KEY != '' }}
+          HAS_GOOGLE_ID: ${{ secrets.GOOGLE_CLIENT_ID != '' }}
+        run: |
+          if [ -z "$PROJECT_ID" ] || [ -z "$WIF_PROVIDER" ] || [ -z "$DEPLOY_SA" ]; then
+            echo "::warning title=Not deployed::Set the GCP_PROJECT_ID, GCP_WIF_PROVIDER and GCP_DEPLOY_SA repository variables (docs/deploy-firebase-cloud-run.md)."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$HAS_DATABASE_URL" != "true" ] || [ "$HAS_SECRET_KEY" != "true" ] || [ "$HAS_GOOGLE_ID" != "true" ]; then
+            echo "::error title=Missing secrets::DATABASE_URL, SECRET_KEY and GOOGLE_CLIENT_ID (plus GOOGLE_CLIENT_SECRET) must be repository secrets."
+            exit 1
+          fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      - if: steps.setup.outputs.ready == 'true'
+        uses: actions/checkout@v4
+
+      - if: steps.setup.outputs.ready == 'true'
+        uses: google-github-actions/auth@v3
+        with:
+          project_id: ${{ env.PROJECT_ID }}
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.DEPLOY_SA }}
+
+      - if: steps.setup.outputs.ready == 'true'
+        uses: google-github-actions/setup-gcloud@v3
+
+      - name: Build and push the backend image
+        if: steps.setup.outputs.ready == 'true'
+        run: |
+          IMAGE="$REGION-docker.pkg.dev/$PROJECT_ID/$AR_REPO/$SERVICE:$GITHUB_SHA"
+          gcloud auth configure-docker "$REGION-docker.pkg.dev" --quiet
+          docker build -f Dockerfile.backend -t "$IMAGE" .
+          docker push "$IMAGE"
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+
+      - name: Write the backend's settings
+        if: steps.setup.outputs.ready == 'true'
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          SECRET_KEY: ${{ secrets.SECRET_KEY }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          HUNTER_API_KEY: ${{ secrets.HUNTER_API_KEY }}
+          APOLLO_API_KEY: ${{ secrets.APOLLO_API_KEY }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          SCRAPINGBEE_API_KEY: ${{ secrets.SCRAPINGBEE_API_KEY }}
+        run: |
+          # JSON is valid YAML, and json.dump quotes any value safely.
+          python3 - <<'PY'
+          import json, os
+          public = (os.environ.get("PUBLIC_URL") or f"https://{os.environ['PROJECT_ID']}.web.app").rstrip("/")
+          env = {
+              "REQUIRE_AUTH": "true",
+              "SCHEDULER_ENABLED": "false",  # scheduled discovery runs on GitHub Actions
+              "SESSION_COOKIE_NAME": "__session",  # the only cookie Firebase Hosting forwards
+              "SESSION_COOKIE_SECURE": "true",
+              "SESSION_COOKIE_SAMESITE": "Lax",  # same site: frontend and /api share one address
+              "PUBLIC_URL": public,
+              "FRONTEND_URL": public,
+          }
+          for key in ("DATABASE_URL", "SECRET_KEY", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET",
+                      "TAVILY_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY",
+                      "HUNTER_API_KEY", "APOLLO_API_KEY", "RESEND_API_KEY", "SCRAPINGBEE_API_KEY"):
+              value = os.environ.get(key, "").strip()
+              if value:
+                  env[key] = value
+          path = os.path.join(os.environ["RUNNER_TEMP"], "cloud-run-env.yaml")
+          with open(path, "w") as f:
+              json.dump(env, f)
+          with open(os.environ["GITHUB_ENV"], "a") as f:
+              f.write(f"ENV_FILE={path}\n")
+          PY
+
+      - name: Deploy the backend to Cloud Run
+        if: steps.setup.outputs.ready == 'true'
+        run: |
+          # --cpu-throttling: CPU (and billing) only while a request is open.
+          # --max-instances 1: one instance holds the in-memory run state, and caps cost.
+          gcloud run deploy "$SERVICE" \
+            --image "$IMAGE" \
+            --region "$REGION" \
+            --allow-unauthenticated \
+            --ingress all \
+            --cpu 1 --memory "$MEMORY" \
+            --min-instances 0 --max-instances 1 \
+            --concurrency 20 --timeout 300 \
+            --cpu-throttling --cpu-boost \
+            --env-vars-file "$ENV_FILE" \
+            --quiet
+
+      - name: Remove the settings file
+        if: always() && env.ENV_FILE != ''
+        run: rm -f "$ENV_FILE"
+
+      - if: steps.setup.outputs.ready == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build the frontend
+        if: steps.setup.outputs.ready == 'true'
+        working-directory: frontend
+        run: npm ci && npm run build  # no VITE_API_URL: /api is the same address
+
+      - name: Deploy the frontend to Firebase Hosting
+        if: steps.setup.outputs.ready == 'true'
+        run: |
+          # Point the /api rewrite at the region the backend was deployed to.
+          python3 - <<'PY'
+          import json, os
+          cfg = json.load(open("firebase.json"))
+          for r in cfg["hosting"]["rewrites"]:
+              if "run" in r:
+                  r["run"]["region"] = os.environ["REGION"]
+          json.dump(cfg, open("firebase.json", "w"), indent=2)
+          PY
+          npx --yes firebase-tools@latest deploy --only hosting --project "$PROJECT_ID" --non-interactive
+
+      - name: Check the live site
+        if: steps.setup.outputs.ready == 'true'
+        run: |
+          url="${PUBLIC_URL:-https://$PROJECT_ID.web.app}"
+          url="${url%/}/api/healthz"
+          for i in $(seq 1 10); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "$url" || true)
+            if [ "$code" = "200" ]; then echo "Live: $url answered 200"; exit 0; fi
+            echo "Attempt $i: HTTP $code"; sleep 6
+          done
+          echo "::error title=Site not healthy::$url did not answer 200. Check DATABASE_URL and the Cloud Run logs."
+          exit 1

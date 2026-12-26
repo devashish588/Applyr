@@ -7,7 +7,7 @@ import { Button, Badge } from "@/components/ui"
 import { usePipeline } from "@/hooks/use-pipeline"
 import { useJobs } from "@/hooks/use-jobs"
 import { useDashboard } from "@/hooks/use-dashboard"
-import { createPipelineStream } from "@/api/pipeline"
+import { followPipelineStream } from "@/api/pipeline"
 import { usePipelineStore } from "@/store/pipeline-store"
 import { cn } from "@/lib/utils"
 
@@ -34,24 +34,15 @@ export default function PipelineRunPage() {
     if (!runId) return
     if (usePipelineStore.getState().runId !== runId) usePipelineStore.getState().loadRun(runId)
     let replaying = false
-    const es = createPipelineStream(runId)
-    es.onmessage = (e) => {
-      try {
-        const ev = JSON.parse(e.data)
-        const s = usePipelineStore.getState()
-        // The database is authoritative: a replay replaces what's on screen.
-        if (ev.replay && !replaying) {
-          replaying = true
-          s.loadRun(runId)
-        }
-        s.addEvent(ev)
-      } catch {}
-    }
-    es.onerror = () => {
-      // server ended the stream (or it dropped): keep what's shown
-      es.close()
-    }
-    return () => es.close()
+    return followPipelineStream(runId, (ev) => {
+      const s = usePipelineStore.getState()
+      // The database is authoritative: a replay replaces what's on screen.
+      if (ev.replay && !replaying) {
+        replaying = true
+        s.loadRun(runId)
+      }
+      s.addEvent(ev)
+    })
   }, [runId])
 
   useEffect(() => {
@@ -110,7 +101,7 @@ export default function PipelineRunPage() {
             <div className="flex items-center gap-2 text-[11px] font-medium uppercase tracking-wider text-text-muted">
               <Terminal className="h-3.5 w-3.5 text-accent" /> Activity
             </div>
-            <span className="font-mono text-[10px] text-text-faint">live</span>
+            <span className="font-mono text-[10px] text-text-faint">{isRunning ? "live · keep Applyr open until it finishes" : "live"}</span>
           </div>
           <div ref={logRef} className="h-[300px] overflow-y-auto p-4 font-mono text-[11px] space-y-1">
             {store.events.map((e, i) => {
