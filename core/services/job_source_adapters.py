@@ -215,6 +215,50 @@ def _to_job(title: str, company: str, url: str, source: str, snippet: str = "", 
         "required_skills": [],
     }
 
+
+def _norm_result_url(url: str) -> str:
+    """Compare URLs without scheme case, host case, a trailing slash or a #fragment."""
+    p = urlparse((url or "").strip())
+    if not p.netloc:
+        return ""
+    return f"{p.netloc.lower().removeprefix('www.')}{p.path.rstrip('/')}" + (f"?{p.query}" if p.query else "")
+
+
+def _grounded_listings(listings: list, results: list, host: str) -> list[dict]:
+    """Keep only model-extracted listings that point at a page the search actually returned.
+
+    The model reads search snippets and may invent or rewrite a URL; a job whose link
+    isn't one of the results is dropped. What we store comes from the search result
+    itself: its URL and its snippet text (not the model's summary). Skills and location
+    are kept only when that snippet text contains them.
+    """
+    by_url = {}
+    for r in results:
+        key = _norm_result_url(r.get("url") or "")
+        if key:
+            by_url.setdefault(key, r)
+    out, seen = [], set()
+    for j in listings:
+        if not isinstance(j, dict):
+            continue
+        key = _norm_result_url(str(j.get("url") or ""))
+        r = by_url.get(key)
+        if r is None or key in seen:
+            continue
+        seen.add(key)
+        real_text = " ".join(str(r.get(k) or "") for k in ("title", "content", "snippet")).strip()
+        low = real_text.lower()
+        loc = str(j.get("location") or "").strip()
+        job = _to_job(j.get("title") or r.get("title") or "", j.get("company") or "", r["url"], host,
+                      snippet=real_text[:1200], location=loc if loc and loc.lower() in low else "",
+                      jd_text=real_text)
+        job["required_skills"] = [s for s in (j.get("required_skills") or [])
+                                  if isinstance(s, str) and s.strip() and s.strip().lower() in low]
+        job["type"] = j.get("type") if j.get("type") in ("fulltime", "internship", "contract") else "fulltime"
+        out.append(job)
+    return out
+
+
 def generic_html_adapter(source) -> Tuple[list[dict], str, str | None, int]:
     url = source.url
     status, html, cat = _http_get(url)
@@ -826,16 +870,11 @@ Return ONLY the JSON array, no other text."""
                 return [], "NO_RESULTS", "LLM extracted 0 jobs", provider_raw, provider_attempts
             logger.warning("[search_adapter] unparseable model output from %s: %d chars", host, len(raw_json))
             return [], "PARSER_ERROR", "LLM output could not be parsed", provider_raw, provider_attempts
-        # normalize to standard shape
-        out = []
-        for j in listings[:15]:
-            out.append(_to_job(j.get("title","Unknown Role"), j.get("company","Company unknown"),
-                               j.get("url", f"https://{host}"), host,
-                               snippet=j.get("description_snippet","")[:1200],
-                               location=j.get("location","Remote"),
-                               jd_text=j.get("description_snippet","") ))
-            out[-1]["required_skills"] = j.get("required_skills", [])
-            out[-1]["type"] = j.get("type", "fulltime")
+        out = _grounded_listings(listings[:15], results[:8], host)
+        if not out:
+            logger.warning("[search_adapter] %d model listings from %s matched no search result URL; all dropped",
+                           len(listings), host)
+            return [], "NO_RESULTS", "Model listings matched no search result URL", provider_raw, provider_attempts
         return out, "SUCCESS", None, provider_raw, provider_attempts
     except Exception as e:
         # Preserve highest-confidence failure taxonomy without exposing secrets

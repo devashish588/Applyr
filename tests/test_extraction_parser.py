@@ -136,3 +136,29 @@ def test_production_matches_canonical_counts():
         assert len(_parse_json_safely(text)) == expected, name
         jobs, cat, err, raw, pa = _run_adapter(text)
         assert len(jobs) == expected, name
+
+
+# -- grounding: the model may only point at pages the search returned --
+def test_model_listing_with_invented_url_is_dropped():
+    raw = json.dumps([
+        {"title": "Backend Engineer", "company": "Acme", "url": "https://linkedin.com/jobs/3/",
+         "location": "Remote", "description_snippet": "model summary", "required_skills": ["Python", "Rust"]},
+        {"title": "Made Up Role", "company": "Ghost", "url": "https://linkedin.com/jobs/999",
+         "location": "Remote", "description_snippet": "invented", "required_skills": []},
+    ])
+    jobs, cat, err, provider_raw, _ = _run_adapter(raw)
+    assert cat == "SUCCESS" and provider_raw == 10
+    assert [j["url"] for j in jobs] == ["https://linkedin.com/jobs/3"]  # the search result's own URL
+    job = jobs[0]
+    # stored text is the search result's snippet, not the model's summary
+    assert job["jd_text"].startswith("Job 3") and "model summary" not in job["jd_text"]
+    # skills and location the snippet doesn't contain are not kept
+    assert job["required_skills"] == []
+    assert job["location"] == ""
+
+
+def test_model_listings_matching_no_result_return_no_results():
+    raw = json.dumps([{"title": "Ghost", "company": "G", "url": "https://example.com/x",
+                       "description_snippet": "", "required_skills": []}])
+    jobs, cat, err, _, _ = _run_adapter(raw)
+    assert jobs == [] and cat == "NO_RESULTS"

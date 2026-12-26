@@ -106,7 +106,8 @@ class InterviewPrepService:
                 kit_dict = {"error": str(e), "behavioral_questions": [], "technical_questions": [], "company_insights": "", "talking_points": []}
                 status = "PARTIAL"
             else:
-                status = "READY"
+                # A backup kit (AI unavailable) is generic, so don't call it ready.
+                status = "PARTIAL" if kit_dict.get("offline") else "READY"
 
         # Enrich with application-specific context
         result = {
