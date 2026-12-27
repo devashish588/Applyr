@@ -9,7 +9,9 @@ from __future__ import annotations
 import html as html_lib
 import json
 import logging
+import os
 import re
+import threading
 import time
 from typing import Tuple
 from urllib.parse import urlparse, urljoin
@@ -266,6 +268,22 @@ def generic_html_adapter(source) -> Tuple[list[dict], str, str | None, int]:
         return [], cat, f"HTTP {status} {cat}" if status else cat, 0
     if not html or len(html.strip()) < 80:
         return [], "NO_RESULTS", "Empty HTML", 0
+    result = _extract_html_jobs(html, source, url)
+    if result[0] or not _looks_js_rendered(html):
+        return result
+    # The page answered but its jobs are drawn by JavaScript: try once in a browser,
+    # only where scheduled discovery turned that on (see _browser_render).
+    rendered = _browser_render(url, getattr(source, "host", "") or "")
+    if rendered:
+        again = _extract_html_jobs(rendered, source, url)
+        if again[0]:
+            logger.info("[html_adapter] %s: %d jobs after browser rendering", getattr(source, "host", ""), len(again[0]))
+            return again
+    return result
+
+
+def _extract_html_jobs(html: str, source, url: str) -> Tuple[list[dict], str, str | None, int]:
+    """Job links (or a single job description) from one page's HTML."""
     # Minimal parse: use BeautifulSoup if available else regex
     try:
         from bs4 import BeautifulSoup
@@ -318,6 +336,61 @@ def generic_html_adapter(source) -> Tuple[list[dict], str, str | None, int]:
         return [], "NO_RESULTS", "No job links (no bs4)", 0
     except Exception as e:
         return [], "PARSER_ERROR", str(e)[:500], 0
+
+
+# -- Browser rendering for careers pages whose jobs are drawn by JavaScript --------
+# Off unless APPLYR_BROWSER_FETCH=1, which only the scheduled-discovery GitHub
+# Actions run sets (the Cloud Run image has no browser and no room for one).
+# It renders a page that already answered a plain request: robots.txt is checked,
+# the request carries Applyr's own user agent, Cloudflare solving stays off, and a
+# challenge page counts as nothing found. Job boards that refuse scraping are
+# never rendered; they are reached through search instead.
+_SPA_MARKERS = ('id="root"', "id='root'", 'id="__next"', 'id="app"', "id='app'", "ng-version", "data-reactroot",
+                "__NUXT__", "window.__INITIAL_STATE__")
+_NO_BROWSER_HOSTS = ("linkedin.", "indeed.", "glassdoor.", "naukri.", "dice.com", "wellfound.", "arc.dev")
+_CHALLENGE_MARKERS = ("cf-challenge", "challenge-platform", "captcha", "are you a robot", "access denied",
+                      "verify you are human")
+_browser_lock = threading.Lock()
+_browser_used = 0
+
+
+def _looks_js_rendered(html: str) -> bool:
+    """A page with almost no text, or an empty app shell, is likely drawn by JavaScript."""
+    low = (html or "").lower()
+    if any(m.lower() in low for m in _SPA_MARKERS):
+        return True
+    text = re.sub(r"(?is)<(script|style|noscript)[^>]*>.*?</\1>", " ", html or "")
+    text = re.sub(r"(?s)<[^>]+>", " ", text)
+    return len(" ".join(text.split())) < 1500
+
+
+def _browser_render(url: str, host: str) -> str | None:
+    """Rendered HTML of one page, or None when off, over budget, refused or failed."""
+    global _browser_used
+    if os.getenv("APPLYR_BROWSER_FETCH", "").strip().lower() not in ("1", "true", "yes"):
+        return None
+    h = (host or urlparse(url).netloc).lower()
+    if any(b in h for b in _NO_BROWSER_HOSTS) or not _robots_allowed(url):
+        return None
+    limit = int(os.getenv("APPLYR_BROWSER_FETCH_MAX", "10") or 10)
+    with _browser_lock:
+        if _browser_used >= limit:
+            return None
+        _browser_used += 1
+    try:
+        from scrapling.fetchers import StealthyFetcher
+        page = StealthyFetcher.fetch(url, headless=True, useragent=UA, network_idle=True, disable_resources=True,
+                                     block_ads=True, solve_cloudflare=False, timeout=30000)
+    except Exception as e:  # browser not installed (Cloud Run), timeout, crash
+        logger.info("[html_adapter] browser rendering unavailable for %s: %s", h, type(e).__name__)
+        return None
+    if getattr(page, "status", 0) != 200:
+        return None
+    rendered = str(getattr(page, "html_content", "") or "")
+    if any(m in rendered.lower() for m in _CHALLENGE_MARKERS):
+        return None
+    return rendered or None
+
 
 def rss_adapter(source) -> Tuple[list[dict], str, str | None, int]:
     url = source.url
