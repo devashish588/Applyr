@@ -7,8 +7,8 @@
 #
 # It is safe to run again. It creates only free-tier things:
 #   - turns on the APIs the deploy uses
-#   - an Artifact Registry repo for the backend image that keeps only the 2
-#     newest versions (storage is free up to 0.5 GB)
+#   - an Artifact Registry repo for the backend image that keeps only the
+#     newest version (storage is free up to 0.5 GB and the image is ~400 MB)
 #   - a deploy service account, and Workload Identity Federation so GitHub
 #     Actions in this one repo can deploy without any stored key
 # At the end it prints the values to add as GitHub repository variables.
@@ -32,15 +32,19 @@ gcloud services enable \
   iamcredentials.googleapis.com sts.googleapis.com cloudresourcemanager.googleapis.com \
   firebase.googleapis.com firebasehosting.googleapis.com
 
-echo "==> Artifact Registry repo '${AR_REPO}' (keeps the 2 newest images)"
+echo "==> Artifact Registry repo '${AR_REPO}' (keeps only the newest image)"
 if ! gcloud artifacts repositories describe "${AR_REPO}" --location="${REGION}" >/dev/null 2>&1; then
   gcloud artifacts repositories create "${AR_REPO}" --repository-format=docker \
     --location="${REGION}" --description="Applyr backend images"
 fi
+# One image is ~400 MB of the 512 MB free. Two images that differ in their
+# package layer (after a requirements.txt change) would go over, so keep only
+# the newest. Older ones go once they're a day old, so a deploy in progress
+# never loses the image it's using.
 POLICY_FILE="$(mktemp)"
 cat >"${POLICY_FILE}" <<'JSON'
 [
-  {"name": "keep-2-newest", "action": {"type": "Keep"}, "mostRecentVersions": {"keepCount": 2}},
+  {"name": "keep-newest", "action": {"type": "Keep"}, "mostRecentVersions": {"keepCount": 1}},
   {"name": "delete-older", "action": {"type": "Delete"}, "condition": {"tagState": "any", "olderThan": "1d"}}
 ]
 JSON
