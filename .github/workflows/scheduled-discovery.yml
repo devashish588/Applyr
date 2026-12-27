@@ -67,7 +67,19 @@ jobs:
           cache: pip
       - run: pip install -r requirements.txt
 
+      # Careers pages that draw their jobs with JavaScript come back empty to a
+      # plain request. Here (not on Cloud Run, which has no room for a browser)
+      # discovery may render up to 10 such pages in Chromium per run. If the
+      # install fails, discovery still runs without it.
+      - name: Install browser for JavaScript-only careers pages
+        id: browser
+        continue-on-error: true
+        run: python -m patchright install --with-deps chromium
+
       - name: Run discovery
+        env:
+          APPLYR_BROWSER_FETCH: ${{ steps.browser.outcome == 'success' && '1' || '' }}
+          APPLYR_BROWSER_FETCH_MAX: "10"
         run: |
           set +e
           python scripts/run_scheduled_discovery.py > discovery.log 2>&1
