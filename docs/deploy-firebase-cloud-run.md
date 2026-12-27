@@ -15,7 +15,7 @@ automatically (`.github/workflows/deploy-firebase-cloud-run.yml`).
 | Piece | Free allowance (per month) | What keeps Applyr inside it |
 |---|---|---|
 | Cloud Run | 2 million requests, 180,000 vCPU-seconds, 360,000 GiB-seconds (request-based billing, us-central1) | CPU only while a request is open, at most 1 instance, sleeps when idle |
-| Artifact Registry (the backend image) | 0.5 GB of storage | Keeps only the 2 newest images. Each pull request that changes the image reports its size |
+| Artifact Registry (the backend image) | 0.5 GB of storage | Keeps only the newest image (about 400 MB). Each pull request that changes the image reports its size |
 | Firebase Hosting | 10 GB of storage, 10 GB of traffic | The frontend is a few MB |
 | Neon | 1 GB of storage per project, 100 compute-hours | Unchanged |
 
@@ -71,7 +71,7 @@ bash scripts/gcp/setup_firebase_cloud_run.sh YOUR_PROJECT_ID YOUR_REGION
 
 The script:
 - turns on the APIs the deploy uses
-- creates the image store, set to keep only the 2 newest images
+- creates the image store, set to keep only the newest image
 - creates a deploy account that only GitHub Actions in this repo can use (no keys stored anywhere)
 
 At the end it prints five values for the next step.
