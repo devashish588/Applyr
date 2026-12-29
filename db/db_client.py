@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import sqlite3
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -33,6 +34,7 @@ class DBClient:
         if not database_url:
             raise ValueError("DATABASE_URL environment variable is required for PostgreSQL")
         self._init_disk_cache()
+        self._warm_service_pool_in_background()  # overlaps the setup below
         self._init_pool()
         self._init_schema()
         self._ensure_recruiter_email_unique()
@@ -108,17 +110,30 @@ class DBClient:
             logger.debug("[db] Disk cache invalidate failed: %s", e)
 
     def _warmup(self):
-        """Ping the database — also starts a background keepalive thread."""
-        try:
-            conn = self._conn()
-            with conn.cursor() as cur:
-                cur.execute("SELECT 1")
-            conn.commit()
-            self._put_conn(conn)
-            logger.info("[db] Connection pool warmed up")
-        except Exception as e:
-            logger.warning("[db] Warmup ping failed (non-fatal): %s", e)
+        """Start the keepalive thread. The schema check has just used this pool, so it needs no ping."""
         self._start_keepalive()
+
+    def _warm_service_pool_in_background(self):
+        """Open the services' connection pool while this client sets itself up.
+
+        The services that read resumes, applications and users borrow from
+        db.pg_pool, and its first connection is a ~1.5-3 s TLS handshake to Neon
+        that a fresh server's first request used to wait for."""
+        import sys
+        if "pytest" in sys.modules:
+            return  # tests count and stub connections; don't open any behind their back
+        threading.Thread(target=self._warm_service_pool, name="pg-pool-warmup", daemon=True).start()
+
+    @staticmethod
+    def _warm_service_pool():
+        try:
+            from core.services.application_service import _resolve_database_url
+            from db import pg_pool
+            url = _resolve_database_url()
+            if url:
+                pg_pool.connect(url, autocommit=True).close()  # close() returns it to the pool
+        except Exception as e:
+            logger.debug("[db] Service pool warmup skipped: %s", type(e).__name__)
 
     def _start_keepalive(self):
         """Ping Neon every 120s to prevent serverless idle timeout."""
@@ -172,6 +187,32 @@ class DBClient:
 
     def _put_conn(self, conn):
         DBClient._connection_pool.putconn(conn)
+
+    def _read_conn(self):
+        """A pooled connection for reads only. In autocommit psycopg2 sends no BEGIN
+        and the pool needs no ROLLBACK when it comes back: one Neon round trip per
+        query instead of three. _conn() turns autocommit off again for the next user."""
+        conn = DBClient._connection_pool.getconn()
+        conn.autocommit = True
+        return conn
+
+    def _probe_job_columns(self):
+        """Which optional jobs columns the migrations have added, in one query.
+
+        The three checks below used to cost a query each (plus BEGIN/ROLLBACK) on
+        a fresh process's first feed. On failure nothing is cached, so the next
+        call checks again."""
+        conn = self._read_conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT column_name FROM information_schema.columns WHERE table_name = 'jobs' "
+                            "AND column_name IN ('real_score', 'fit_flags', 'posted_at')")
+                cols = {r[0] for r in cur.fetchall()}
+        finally:
+            self._put_conn(conn)
+        self._trust_cols = "real_score" in cols
+        self._fit_cols = "fit_flags" in cols
+        self._posted_at_col = "posted_at" in cols
 
     def _init_schema(self):
         conn = self._conn()
@@ -486,6 +527,21 @@ class DBClient:
         mid-DDL. Never raises — recruiter discovery must not be blocked by it.
         """
         import time
+        # Once the index exists, both insert paths (save_recruiter, save_company_contact)
+        # store normalized emails and the index keeps them unique, so the full-table
+        # UPDATE and DELETE below would change nothing. Skipping them takes ~1 s off
+        # every start.
+        try:
+            conn = self._read_conn()
+            try:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT to_regclass('uq_recruiters_email') IS NOT NULL")
+                    if cur.fetchone()[0]:
+                        return
+            finally:
+                self._put_conn(conn)
+        except Exception:
+            pass  # fall through to the full check
         for attempt in range(3):
             conn = self._conn()
             try:
@@ -1097,14 +1153,7 @@ class DBClient:
         """True once migration 028 has added closed_at / real_score."""
         if getattr(self, "_trust_cols", None) is None:
             try:
-                conn = self._conn()
-                try:
-                    with conn.cursor() as cur:
-                        cur.execute("SELECT 1 FROM information_schema.columns "
-                                    "WHERE table_name = 'jobs' AND column_name = 'real_score'")
-                        self._trust_cols = cur.fetchone() is not None
-                finally:
-                    self._put_conn(conn)
+                self._probe_job_columns()
             except Exception:
                 return False  # retry detection next call
         return self._trust_cols
@@ -1113,14 +1162,7 @@ class DBClient:
         """True once migration 029 has added fit_flags."""
         if getattr(self, "_fit_cols", None) is None:
             try:
-                conn = self._conn()
-                try:
-                    with conn.cursor() as cur:
-                        cur.execute("SELECT 1 FROM information_schema.columns "
-                                    "WHERE table_name = 'jobs' AND column_name = 'fit_flags'")
-                        self._fit_cols = cur.fetchone() is not None
-                finally:
-                    self._put_conn(conn)
+                self._probe_job_columns()
             except Exception:
                 return False
         return self._fit_cols
@@ -1139,19 +1181,10 @@ class DBClient:
     def jobs_date_col(self) -> str:
         """COALESCE(posted_at, scraped_at) once migration 026 has added posted_at."""
         if getattr(self, "_posted_at_col", None) is None:
-            has = False
             try:
-                conn = self._conn()
-                try:
-                    with conn.cursor() as cur:
-                        cur.execute("SELECT 1 FROM information_schema.columns "
-                                    "WHERE table_name = 'jobs' AND column_name = 'posted_at'")
-                        has = cur.fetchone() is not None
-                finally:
-                    self._put_conn(conn)
+                self._probe_job_columns()
             except Exception:
                 return "scraped_at"  # retry detection next call
-            self._posted_at_col = has
         return "COALESCE(posted_at, scraped_at)" if self._posted_at_col else "scraped_at"
 
     def shown_where(self) -> str:
@@ -1218,7 +1251,7 @@ class DBClient:
         if _where:
             _sql += " WHERE " + _where
         _sql += " ORDER BY id ASC"
-        conn, close = self._resolve_conn(conn)
+        conn, close = (conn, False) if conn is not None else (self._read_conn(), True)
         try:
             with conn.cursor(cursor_factory=extras.RealDictCursor) as cur:
                 cur.execute(_sql, tuple(_params))
@@ -1668,7 +1701,7 @@ class DBClient:
         cached = self._disk_get("all_recruiters", ttl=300) if limit <= 100 else None
         if cached is not None:
             return cached[:limit]
-        conn, close = self._resolve_conn(conn)
+        conn, close = (conn, False) if conn is not None else (self._read_conn(), True)
         try:
             with conn.cursor(cursor_factory=extras.RealDictCursor) as cur:
                 cur.execute(
@@ -1944,8 +1977,15 @@ class DBClient:
 _db_instance = None
 
 
+_db_instance_lock = threading.Lock()
+
+
 def get_db() -> DBClient:
+    """The process-wide client. Safe to call from several threads at once (the
+    feed reads in parallel): only one of them builds the client."""
     global _db_instance
     if _db_instance is None:
-        _db_instance = DBClient()
+        with _db_instance_lock:
+            if _db_instance is None:
+                _db_instance = DBClient()
     return _db_instance

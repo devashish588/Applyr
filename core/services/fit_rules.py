@@ -122,13 +122,12 @@ def fit_context(max_age: float = 300.0) -> tuple[dict, dict, RoleMatcher]:
     try:
         from db.db_client import get_db
         db = get_db()
-        conn = db._conn()
+        conn = db._read_conn()  # one read: no BEGIN/ROLLBACK round trips
         try:
             with conn.cursor() as cur:
                 cur.execute("SELECT roles_json, parsed_json FROM resumes WHERE active = TRUE "
                             "ORDER BY uploaded_at DESC LIMIT 1")
                 row = cur.fetchone()
-            conn.rollback()
         finally:
             db._put_conn(conn)
         if row:

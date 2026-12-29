@@ -496,6 +496,15 @@ class CandidateIntelligenceService:
         try:
             from core.services.master_resume_service import get_master_resume_service
             active = get_master_resume_service().get_active(user_id=user_id)
+        except Exception as e:
+            logger.warning(f"[candidate_service] Master resume lookup failed, falling back: {type(e).__name__}")
+            return self._legacy_resume_data(user_id)
+        return self.resume_data_from_active(active, user_id=user_id)
+
+    def resume_data_from_active(self, active: Optional[Dict[str, Any]], user_id: Optional[int] = None) -> Dict[str, Any]:
+        """The resume_data-shaped dict for an active resume record the caller already
+        fetched with get_active(user_id), so one request needn't read it twice."""
+        try:
             if active and active.get("status") == "READY":
                 # Normalize to resume_data shape for existing pipeline (UNKNOWN preserved when absent)
                 return {
@@ -513,6 +522,9 @@ class CandidateIntelligenceService:
                 return {}
         except Exception as e:
             logger.warning(f"[candidate_service] Master resume lookup failed, falling back: {type(e).__name__}")
+        return self._legacy_resume_data(user_id)
+
+    def _legacy_resume_data(self, user_id: Optional[int] = None) -> Dict[str, Any]:
         if user_id is not None:
             # The resume_data table below is a single GLOBAL legacy row — it
             # is never a valid fallback for a specific authenticated user.
