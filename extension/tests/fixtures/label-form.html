@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Apply: ML Engineer (label-style form)</title></head>
+<body>
+  <h1>ML Engineer</h1>
+  <form id="app" onsubmit="window.__submitted = true; event.preventDefault();">
+    <div><label for="first_name">First Name *</label><input id="first_name" name="first_name" required></div>
+    <div><label for="last_name">Last Name *</label><input id="last_name" name="last_name" required></div>
+    <div><label for="email">Email *</label><input id="email" name="email" type="email" required></div>
+    <div><label for="phone">Phone</label><input id="phone" name="phone" type="tel"></div>
+    <div><label for="already">Location (City)</label><input id="already" name="location" value="Typed by me"></div>
+    <div><label for="resume">Resume/CV *</label><input id="resume" name="resume" type="file" accept=".pdf,.doc,.docx" required></div>
+    <div><label for="cover">Cover Letter</label><input id="cover" name="cover_letter" type="file"></div>
+    <div><label for="li">LinkedIn Profile</label><input id="li" name="urls[LinkedIn]"></div>
+    <div><label for="ref">Referrer name</label><input id="ref" name="referrer"></div>
+    <div>
+      <label for="auth">Are you legally authorized to work in India? *</label>
+      <select id="auth" name="auth" required><option value="">Select...</option><option value="1">Yes</option><option value="0">No</option></select>
+    </div>
+    <fieldset>
+      <legend>Will you now or in the future require visa sponsorship? *</legend>
+      <label><input type="radio" name="sponsor" value="yes" required> Yes</label>
+      <label><input type="radio" name="sponsor" value="no"> No</label>
+    </fieldset>
+    <div><label for="notice">Notice period (in days) *</label><input id="notice" name="notice" required></div>
+    <div><label for="pw">Create a password</label><input id="pw" name="pw" type="password"></div>
+    <div><label for="consent"><input id="consent" type="checkbox" name="consent"> I agree to the privacy policy</label></div>
+    <button type="submit">Submit application</button>
+  </form>
+</body>
+</html>

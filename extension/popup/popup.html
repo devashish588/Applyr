@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Applyr Autofill</title>
+  <link rel="stylesheet" href="../ui.css">
+</head>
+<body class="popup">
+  <header>
+    <strong>Applyr Autofill</strong>
+    <a href="#" id="options" class="muted">Settings</a>
+  </header>
+
+  <p id="status" class="muted">Checking Applyr…</p>
+
+  <button id="fill" class="primary">Fill this page</button>
+  <p class="muted small">Shortcut: Alt+Shift+F. Applyr never submits. Check the form, then click Submit yourself.</p>
+
+  <section id="result" hidden>
+    <p id="summary"></p>
+    <div id="needs" hidden>
+      <p class="small"><strong>Needs you</strong> (outlined in red). Applyr will remember what you type:</p>
+      <ul id="needsList" class="small"></ul>
+    </div>
+    <p class="small legend">
+      <span class="dot" style="background:#16a34a"></span>profile
+      <span class="dot" style="background:#2563eb"></span>saved answer
+      <span class="dot" style="background:#d97706"></span>check this
+      <span class="dot" style="background:#dc2626"></span>needs you
+    </p>
+  </section>
+
+  <p id="error" class="error" hidden></p>
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Apply: Software Engineer (sibling-label form, framework-controlled inputs)</title></head>
+<body>
+  <form id="app" onsubmit="window.__submitted = true; event.preventDefault();">
+    <ul>
+      <li class="application-question">
+        <div class="application-label">Full name<span class="required">✱</span></div>
+        <div class="application-field"><input type="text" name="name" required></div>
+      </li>
+      <li class="application-question">
+        <div class="application-label">Email<span class="required">✱</span></div>
+        <div class="application-field"><input type="text" name="email" required></div>
+      </li>
+      <li class="application-question">
+        <div class="application-label">Current company</div>
+        <div class="application-field"><input type="text" name="org"></div>
+      </li>
+      <li class="application-question">
+        <div class="application-label">GitHub URL</div>
+        <div class="application-field"><input type="text" name="urls[GitHub]"></div>
+      </li>
+      <li class="application-question">
+        <div class="application-label">Why do you want to join us?</div>
+        <div class="application-field"><textarea name="why"></textarea></div>
+      </li>
+    </ul>
+    <button type="submit">Submit application</button>
+  </form>
+  <script>
+    // Like React: the app keeps its own copy of each value, updated only by input events,
+    // and the instance value setter is wrapped so plain `el.value = x` doesn't notify it.
+    window.__state = {};
+    document.querySelectorAll("input, textarea").forEach((el) => {
+      el.addEventListener("input", () => { window.__state[el.name] = el.value; });
+      const proto = Object.getPrototypeOf(el);
+      const desc = Object.getOwnPropertyDescriptor(proto, "value");
+      Object.defineProperty(el, "value", {
+        get() { return desc.get.call(this); },
+        set(v) { desc.set.call(this, v); this.__trackerStale = true; },
+        configurable: true,
+      });
+    });
+  </script>
+</body>
+</html>
