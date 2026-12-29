@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Applyr Autofill settings</title>
+  <link rel="stylesheet" href="../ui.css">
+</head>
+<body class="options">
+  <h1>Applyr Autofill</h1>
+  <p class="muted">Fills job application forms from your Applyr profile and resume. It never submits a form: you check it and click Submit.</p>
+
+  <h2>Applyr backend</h2>
+  <p class="muted small">Where your Applyr backend runs. Locally that is usually http://localhost:5000. For a hosted Applyr, use its address and sign in there in this browser first.</p>
+  <div class="row">
+    <input type="url" id="backend" placeholder="http://localhost:5000">
+    <button id="save">Save and test</button>
+  </div>
+  <p id="backendStatus" class="small"></p>
+
+  <h2>Saved answers</h2>
+  <p class="muted small">Answers you typed into questions your profile doesn't cover. They stay in this browser only and fill the same question next time. Passwords, ID numbers and bank or card details are never saved.</p>
+  <p id="empty" class="muted small" hidden>No saved answers yet.</p>
+  <table id="answers" hidden>
+    <thead><tr><th>Question</th><th>Your answer</th><th>Site</th><th></th></tr></thead>
+    <tbody></tbody>
+  </table>
+  <p><button id="clearAll" hidden>Delete all saved answers</button></p>
+  <script src="options.js"></script>
+</body>
+</html>
