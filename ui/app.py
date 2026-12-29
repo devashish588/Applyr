@@ -310,7 +310,26 @@ SSE_IDLE_TIMEOUT_SECONDS = 120  # no event at all for this long: tell the page
 # In-memory role inference cache (populated on resume upload)
 _inferred_roles: list[str] = []
 _search_strategy: dict = {}
-_startup_service = StartupDiscoveryService()
+
+
+class _LazyStartupService:
+    """Creates StartupDiscoveryService on first use: building it reads the resume
+    from the database, which used to add a round trip to every server start."""
+    _svc = None
+    _lock = threading.Lock()
+
+    def __getattr__(self, name):
+        if _LazyStartupService._svc is None:
+            with _LazyStartupService._lock:
+                if _LazyStartupService._svc is None:
+                    _LazyStartupService._svc = StartupDiscoveryService()
+        return getattr(_LazyStartupService._svc, name)
+
+
+_startup_service = _LazyStartupService()
+# Open the database pool and check the schema while the server starts, as building
+# the startup service used to, so the first request doesn't wait for it.
+get_db()
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -344,11 +363,15 @@ def _active_resume_version():
     """Return the active resume version (int) or None. Never raises."""
     try:
         from core.services.master_resume_service import get_master_resume_service
-        rec = get_master_resume_service().get_active()
-        v = (rec or {}).get("version")
-        return v if isinstance(v, int) and not isinstance(v, bool) else None
+        return _resume_version_of(get_master_resume_service().get_active())
     except Exception:
         return None
+
+
+def _resume_version_of(rec):
+    """The version (int) of an active resume record, or None."""
+    v = (rec or {}).get("version")
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
 
 
 def _baseline_is_fresh(baseline, resume_version) -> bool:
@@ -2636,6 +2659,20 @@ def api_job_match(job_id):
     return jsonify(resp)
 
 
+def _in_parallel(*fns):
+    """Run independent reads at the same time and return their results in order.
+
+    Each read is one or two Neon round trips; one after another they were most
+    of a fresh server's first Today call. Each runs in a copy of the caller's
+    context, so the Flask request and the signed-in user's AI keys carry over.
+    An exception from a read is raised here, as if it had run inline."""
+    import contextvars
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=len(fns)) as ex:
+        futures = [ex.submit(contextvars.copy_context().run, fn) for fn in fns]
+        return [f.result() for f in futures]
+
+
 def _ranked_feed(company=None):
     """Rank the full eligible job feed (Phase 44 semantics); returns (items, filtered_total).
 
@@ -2644,25 +2681,47 @@ def _ranked_feed(company=None):
     from core.services.match_engine_adapters import CandidateAdapter, JobAdapter
     from core.services.match_engine2 import MatchEngine2
     from core.services.job_intelligence_service import get_job_intelligence_service
+    from core.services.candidate_intelligence_service import get_candidate_intelligence_service
+    from core.services.master_resume_service import get_master_resume_service
     from core.models import MatchAnalysis as _MA
-    # Phase 44: full eligible universe (canonical + visible + company
-    # filter applied BEFORE ranking). Never a recency-capped subset.
-    jobs = get_db().get_feed_candidates(company=company)
-    filtered_total = len(jobs)
-    # Preload recruiters for tie-breaker
-    try:
-        recruiters = get_db().get_all_recruiters()
-        recruiter_job_ids = {r.get("job_id") for r in recruiters if r.get("job_id") and r.get("email")}
-    except Exception:
-        recruiter_job_ids = set()
 
-    cand_input = CandidateAdapter().adapt_safe()
+    def _recruiter_job_ids():
+        # Preload recruiters for tie-breaker
+        try:
+            recruiters = get_db().get_all_recruiters()
+            return {r.get("job_id") for r in recruiters if r.get("job_id") and r.get("email")}
+        except Exception:
+            return set()
+
+    def _active_resume():
+        # Read once for both the candidate profile and the staleness guard below.
+        try:
+            return get_master_resume_service().get_active(), None
+        except Exception as e:
+            return None, e
+
+    def _jobs_and_recruiters():
+        # Phase 44: full eligible universe (canonical + visible + company
+        # filter applied BEFORE ranking). Never a recency-capped subset.
+        # One after the other on purpose: both use the DB client's pool, which keeps
+        # a single idle connection, and a second one would cost a ~2 s handshake.
+        return get_db().get_feed_candidates(company=company), _recruiter_job_ids()
+
+    # The resume comes from the services' own pool (db.pg_pool), so it overlaps.
+    (jobs, recruiter_job_ids), (active, active_err) = _in_parallel(_jobs_and_recruiters, _active_resume)
+    filtered_total = len(jobs)
+
+    if active_err is None:
+        cand_input = CandidateAdapter().adapt_safe(
+            resume_data=get_candidate_intelligence_service().resume_data_from_active(active))
+    else:
+        cand_input = CandidateAdapter().adapt_safe()  # its own lookup and legacy fallback
     j_service = get_job_intelligence_service()
     engine = MatchEngine2()
     pri_service = get_priority_service()
 
     # Phase 45: active resume version once per request for the staleness guard.
-    _rv = _active_resume_version()
+    _rv = _resume_version_of(active) if active_err is None else None
 
     # Fresh baselines are saved in one batch after the loop: saving them one
     # by one cost ~0.75 s per job on Neon (313 s cold after a discovery run).
@@ -2860,8 +2919,8 @@ def api_today():
             size = int(request.args.get("size", DEFAULT_SIZE))
         except (TypeError, ValueError):
             return jsonify({"success": False, "error": "size must be an integer"}), 400
-        # Ranking reads the database ~10 times (~5-10 s on Neon), so keep it for
-        # 10 minutes; applications are re-read on every call so an applied job drops at once.
+        # Ranking takes a few seconds (Neon round trips plus scoring every job), so keep
+        # it for 10 minutes; applications are re-read on every call so an applied job drops at once.
         refresh = request.args.get("refresh") == "1"
         cached = _TODAY_CACHE.get("ranked")
         if refresh or not cached or time.time() - cached[0] > _TODAY_TTL:
