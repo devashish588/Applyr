@@ -129,9 +129,10 @@ npm run build  # tsc -b && vite build (2909 modules, 822ms)
 
 ## Deploying (free)
 
-Hosting costs $0. It uses three free services:
+Hosting costs $0 and needs no card. It uses four free services. Step-by-step setup: [docs/deploy-vercel-render.md](docs/deploy-vercel-render.md).
 
-- **Render** runs the backend web service and the frontend static site (`render.yaml`, applied as a Blueprint). The free web service sleeps after 15 minutes idle and wakes on the next request. In the Render dashboard, set `DATABASE_URL` (Neon), `FRONTEND_URL`, `VITE_API_URL`, `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET`, `TAVILY_API_KEY` and any server AI keys.
+- **Vercel** serves the frontend (`frontend/vercel.json`) and forwards every `/api/*` request to Render, so the browser sees one address and sign-in uses a first-party cookie.
+- **Render** runs the backend web service (`render.yaml`, applied as a Blueprint). The free web service sleeps after 15 minutes idle and wakes on the next request (about a minute). In the Render dashboard, set `DATABASE_URL` (Neon), `FRONTEND_URL` and `PUBLIC_URL` (both the Vercel address), `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET`, `TAVILY_API_KEY` and any server AI keys.
 - **GitHub Actions** runs scheduled discovery (`.github/workflows/scheduled-discovery.yml`) at 09:00, 12:00, 15:00 and 18:00 IST. Each run executes `scripts/run_scheduled_discovery.py` directly against Neon. This is free because the repo is public. Render Cron Jobs are not free (minimum $1/month), so `render.yaml` has none.
 - **Neon** holds the Postgres database.
 
