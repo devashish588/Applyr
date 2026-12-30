@@ -10,7 +10,55 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { getNextActionForApplication } from "@/lib/next-action"
 import { useState } from "react"
 import { ArrowLeft, Briefcase, Calendar, Clock, Sparkles, Send, CheckCircle2 } from "lucide-react"
-import { cn, sanitizeCompany } from "@/lib/utils"
+import { cn, errorReason, sanitizeCompany } from "@/lib/utils"
+
+/** The rounds the server accepts (ALLOWED_STAGES in interview_store_service.py). */
+const INTERVIEW_STAGES: Record<string, string> = {
+  PHONE_SCREEN: "Phone screen",
+  TECHNICAL: "Technical",
+  BEHAVIORAL: "Behavioural",
+  MANAGER: "Hiring manager",
+  PANEL: "Panel",
+  FINAL: "Final",
+  OTHER: "Other",
+}
+
+function AddInterview({ appId }: { appId: number }) {
+  const create = useCreateInterview()
+  const [stage, setStage] = useState("PHONE_SCREEN")
+  const [when, setWhen] = useState("")
+  const field = "h-8 rounded-lg border border-border bg-white/[0.02] px-3 text-xs text-text-primary outline-none focus:border-accent/60"
+
+  return (
+    <form
+      className="space-y-2"
+      onSubmit={(e) => {
+        e.preventDefault()
+        create.mutate(
+          { appId, payload: { stage, scheduled_at: when ? new Date(when).toISOString() : null } },
+          { onSuccess: () => setWhen("") },
+        )
+      }}
+    >
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="space-y-1 text-[11px] text-text-secondary">
+          <span className="block">Round</span>
+          <select value={stage} onChange={(e) => setStage(e.target.value)} className={field}>
+            {Object.entries(INTERVIEW_STAGES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select>
+        </label>
+        <label className="space-y-1 text-[11px] text-text-secondary">
+          <span className="block">Date and time (optional)</span>
+          <input type="datetime-local" value={when} onChange={(e) => setWhen(e.target.value)} className={cn(field, "[color-scheme:dark]")} />
+        </label>
+        <Button type="submit" size="sm" variant="outline" disabled={create.isPending} className="h-8 text-xs">
+          {create.isPending ? "Adding…" : "Add interview"}
+        </Button>
+      </div>
+      {create.isError && <p role="alert" className="text-[11px] text-coral">Interview not added. {errorReason(create.error)}</p>}
+    </form>
+  )
+}
 
 export default function ApplicationDetailPage() {
   const { appId } = useParams()
@@ -28,7 +76,6 @@ export default function ApplicationDetailPage() {
   const updateState = useUpdateApplicationState()
   const apply = useApplyApplication()
   const postOutcome = usePostOutcome()
-  const createInterview = useCreateInterview()
   const completeInterview = useCompleteInterview()
   const cancelInterview = useCancelInterview()
   const createFollowUp = useCreateFollowUp()
@@ -179,7 +226,7 @@ export default function ApplicationDetailPage() {
                       {interviews.map((iv: any) => (
                         <div key={iv.id} className="p-3 rounded-lg border border-border bg-bg-secondary flex justify-between items-center">
                           <div>
-                            <div className="font-semibold text-text-primary">{iv.stage} Round · <span className="text-accent">{iv.status}</span></div>
+                            <div className="font-semibold text-text-primary">{INTERVIEW_STAGES[iv.stage] ?? iv.stage} · <span className="text-accent">{iv.status}</span></div>
                             <div className="text-[11px] text-text-muted">{iv.scheduled_at ? new Date(iv.scheduled_at).toLocaleString() : "Date TBD"}</div>
                             {iv.notes && <div className="text-[11px] text-text-muted mt-1">{iv.notes}</div>}
                           </div>
@@ -195,9 +242,7 @@ export default function ApplicationDetailPage() {
                       ))}
                     </div>
                   )}
-                  <Button size="sm" variant="outline" disabled={createInterview.isPending} onClick={() => createInterview.mutate({ appId: app.id, payload: { stage: "TECHNICAL", scheduled_at: new Date().toISOString() } })} className="h-8 text-xs">
-                    Schedule Technical Round
-                  </Button>
+                  <AddInterview appId={app.id} />
                 </div>
 
                 <div className="pt-4 border-t border-border/50 space-y-3">
@@ -241,11 +286,11 @@ export default function ApplicationDetailPage() {
                           <span className="font-semibold text-text-primary">{f.follow_up_type} · {f.channel}</span>
                           <Badge variant={f.status === "APPROVED" ? "accent" : "outline"}>{f.status}</Badge>
                         </div>
-                        <div className="text-[11px] text-text-muted italic">{f.message_preview?.slice(0, 150)}...</div>
+                        {f.message_preview && <div className="whitespace-pre-wrap text-[11px] text-text-secondary">{f.message_preview}</div>}
                         <div className="flex gap-2 pt-1">
                           {f.status === "DRAFT" && <Button size="sm" variant="outline" disabled={reviewFU.isPending} onClick={() => reviewFU.mutate(f.id)} className="h-7 text-xs">Move to Review</Button>}
                           {f.status === "REVIEW" && <Button size="sm" disabled={approveFU.isPending} onClick={() => approveFU.mutate(f.id)} className="h-7 text-xs">Approve</Button>}
-                          {f.status === "APPROVED" && <Button size="sm" disabled={sendFU.isPending} onClick={() => sendFU.mutate(f.id)} className="h-7 text-xs">Dispatch Send</Button>}
+                          {f.status === "APPROVED" && <Button size="sm" disabled={sendFU.isPending} onClick={() => sendFU.mutate(f.id)} className="h-7 text-xs">Mark as sent</Button>}
                         </div>
                       </div>
                     ))}
@@ -254,7 +299,7 @@ export default function ApplicationDetailPage() {
                 <Button size="sm" variant="outline" disabled={createFollowUp.isPending} onClick={() => createFollowUp.mutate({ appId: app.id, payload: { follow_up_type: "POST_APPLICATION", channel: "EMAIL", scheduled_at: new Date().toISOString() } })} className="h-8 text-xs">
                   Draft Post-Application Follow-up
                 </Button>
-                <p className="text-[11px] text-text-faint">State progression: DRAFT → REVIEW → APPROVED → SENT. Manual confirmation required.</p>
+                <p className="text-[11px] text-text-faint">Applyr doesn't send follow-ups. Send yours yourself, then mark it as sent here.</p>
               </div>
             )}
 

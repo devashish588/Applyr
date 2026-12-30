@@ -6,7 +6,7 @@ import { useConfig, useSetupStatus, useGmailStatus } from "@/hooks/use-settings"
 import { useEmailStatus, useSystemStatus } from "@/hooks/use-dashboard"
 import { useSendTestEmail } from "@/hooks/use-emails"
 import { fetchGmailAuthUrl } from "@/api/settings"
-import { cn } from "@/lib/utils"
+import { cn, errorReason } from "@/lib/utils"
 import { useState, useRef } from "react"
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query"
 import { fetchJobSources, createJobSource, updateJobSource, deleteJobSource, testJobSource, fetchJobSourcesHealth } from "@/api/job_sources"
@@ -164,7 +164,7 @@ export default function SettingsPage() {
 
               {/* Test Email */}
               <div className="mt-4 border-t border-border/60 pt-4 space-y-2">
-                <label className="text-[11px] font-medium text-text-muted block">Send Test Dispatch</label>
+                <label className="text-[11px] font-medium text-text-muted block">Send a test email</label>
                 <div className="flex gap-2">
                   <input
                     type="email"
@@ -182,8 +182,8 @@ export default function SettingsPage() {
                     <Send className="h-3.5 w-3.5" /> Test
                   </Button>
                 </div>
-                {testMutation.isSuccess && <p className="text-[11px] text-emerald-400 flex items-center gap-1"><CheckCircle2 className="h-3 w-3" /> Test email sent successfully!</p>}
-                {testMutation.isError && <p className="text-[11px] text-coral">Failed to send test email.</p>}
+                {testMutation.isSuccess && <p className="text-[11px] text-emerald-400 flex items-center gap-1"><CheckCircle2 className="h-3 w-3" /> Test email sent to {String(testMutation.data?.to ?? "you")}</p>}
+                {testMutation.isError && <p className="text-[11px] text-coral">Test email not sent. {errorReason(testMutation.error)}</p>}
               </div>
             </div>
 

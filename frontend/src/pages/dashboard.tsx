@@ -271,10 +271,10 @@ export default function DashboardPage() {
   )
 }
 
-function Rate({ num, den }: { num: number | null | undefined; den: number | null | undefined }) {
-  if (!den || den === 0 || num == null) return <span className="text-text-faint">Not enough data yet</span>
-  const pct = Math.round((num / den) * 100)
-  return <span className="font-mono text-text-primary">{pct}%</span>
+/** `rate` is a fraction from the server, null while there is nothing to divide by. */
+function Rate({ rate }: { rate: number | null | undefined }) {
+  if (rate == null) return <span className="text-text-faint">Not enough data yet</span>
+  return <span className="font-mono text-text-primary">{Math.round(rate * 100)}%</span>
 }
 
 function OutcomeSection({
@@ -309,10 +309,10 @@ function OutcomeSection({
   }
 
   const rateRows = [
-    { label: "Apply → Screening", num: funnel.application_to_screening_rate, den: funnel.applications_submitted },
-    { label: "Apply → Interview", num: funnel.application_to_interview_rate, den: funnel.applications_submitted },
-    { label: "Interview → Offer", num: funnel.final_to_offer_rate, den: funnel.interview_count },
-    { label: "Offer → Accepted", num: funnel.offer_to_acceptance_rate, den: funnel.offer_count },
+    { label: "Apply → Screening", rate: funnel.application_to_screening_rate },
+    { label: "Apply → Interview", rate: funnel.application_to_interview_rate },
+    { label: "Interview → Offer", rate: funnel.interview_to_offer_rate },
+    { label: "Offer → Accepted", rate: funnel.offer_to_acceptance_rate },
   ]
 
   const topInsights = (ins?.insights || []).filter((i) => i.confidence === "OBSERVED").slice(0, 2)
@@ -347,7 +347,7 @@ function OutcomeSection({
             {rateRows.map((r) => (
               <div key={r.label} className="flex items-center justify-between text-[12px]">
                 <span className="text-text-muted">{r.label}</span>
-                <Rate num={r.num} den={r.den} />
+                <Rate rate={r.rate} />
               </div>
             ))}
           </div>

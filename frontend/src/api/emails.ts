@@ -17,6 +17,8 @@ export async function sendEmails(items: { id: number; subject?: string; body?: s
 
 export async function sendTestEmail(to?: string): Promise<Record<string, unknown>> {
   const { data } = await client.post("/api/email/test", to ? { to } : {})
+  // The server answers 200 even when the provider refused the message.
+  if (!data.success) throw new Error(data.error || "The email provider didn't accept the message.")
   return data
 }
 

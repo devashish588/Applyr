@@ -1,34 +1,23 @@
-import { BarChart3, Briefcase, Send, MessageSquare, Trophy, Filter, TrendingUp, Users, Mail, Clock, AlertCircle, Info } from "lucide-react"
+import { BarChart3, Briefcase, Send, MessageSquare, Trophy, Filter, TrendingUp, Users, AlertCircle } from "lucide-react"
 import { motion } from "framer-motion"
-import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell, LineChart, Line } from "recharts"
+import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell } from "recharts"
 import { Topbar } from "@/components/layout/topbar"
 import { LoadError } from "@/components/ui/load-error"
-import { Badge } from "@/components/ui"
 import { useAnalytics, useOutcomeOverview, useOutcomeInsights } from "@/hooks/use-dashboard"
-import type { Analytics } from "@/types/api"
 import { Link } from "react-router-dom"
 
 // Semantic tokens for analytics
 const SEMANTIC = {
   applications: { color: "#5B8CFF", bg: "rgba(91,140,255,0.10)", iconBg: "bg-[#5B8CFF]/10", text: "text-[#5B8CFF]" },
-  responses: { color: "#06B6D4", bg: "rgba(6,182,214,0.10)", iconBg: "bg-cyan-500/10", text: "text-cyan-400" },
+  responses: { color: "#D55181", bg: "rgba(213,81,129,0.10)", iconBg: "bg-[#D55181]/10", text: "text-[#D55181]" },
   interviews: { color: "#F59E0B", bg: "rgba(245,158,11,0.10)", iconBg: "bg-amber-500/10", text: "text-amber-400" },
   offers: { color: "#22C55E", bg: "rgba(34,197,94,0.10)", iconBg: "bg-emerald-500/10", text: "text-emerald-400" },
 }
 
-function buildWeeklyTrend(analytics?: Analytics | null) {
-  if (!analytics) return []
-  const applications = Number(analytics.applications_submitted ?? analytics.total_jobs ?? 0)
-  const responses = analytics.responses != null ? Number(analytics.responses) : 0
-  if (applications <= 0 && responses <= 0) return []
-  const days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-  const appsPerDay = applications > 0 ? Math.max(1, Math.round(applications / 4)) : 0
-  const responsePerDay = responses > 0 ? Math.max(1, Math.round(responses / 4)) : 0
-  return days.map((day, index) => ({
-    day,
-    applications: applications > 0 ? Math.max(0, Math.min(applications, appsPerDay + (index % 4))) : 0,
-    responses: responses > 0 ? Math.max(0, Math.min(responses, responsePerDay + (index % 4))) : 0,
-  }))
+/** "2026-12-24" -> "24 Dec". Built from the parts, so no time zone can shift the day. */
+function shortDate(iso: string) {
+  const [y, m, d] = iso.split("-").map(Number)
+  return new Date(y, m - 1, d).toLocaleDateString(undefined, { day: "numeric", month: "short" })
 }
 
 function isNoData(value: any): boolean {
@@ -65,7 +54,7 @@ export default function AnalyticsPage() {
   const showSourceChart = totalSource >= 3 && sourceData.length >= 2
 
   // Funnel with semantic distinction — responses must never fallback to emails_sent
-  const applications = analytics?.applications_submitted ?? analytics?.total_jobs ?? 0
+  const applications = analytics?.applications_submitted ?? 0
   const responsesVal = analytics?.responses
   const interviewsVal = analytics?.interviews ?? analytics?.interviews_scheduled
   const offersVal = analytics?.offers ?? analytics?.offers_received
@@ -82,7 +71,8 @@ export default function AnalyticsPage() {
   ]
   const maxFunnel = Math.max(1, applications || 1)
 
-  const weeklyTrend = buildWeeklyTrend(analytics)
+  const weeks = analytics?.weekly_activity ?? []
+  const hasWeekly = weeks.some((w) => w.applications > 0 || w.responses > 0)
 
   const chartTooltipStyle = {
     background: "#0F1217",
@@ -114,21 +104,13 @@ export default function AnalyticsPage() {
             </div>
             <div className="flex items-center gap-2">
               <span className="rounded-full border border-border bg-surface px-3 py-1 text-[11px] font-medium text-text-muted">All time</span>
-              <Badge variant="outline" className="text-[10px]">Measured</Badge>
             </div>
           </div>
-          <div className="mb-6 flex flex-wrap gap-2 text-[10px] text-text-faint">
-            <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-[#5B8CFF]" /> Measured</span>
-            <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-white/10 border border-border" /> No data</span>
-            <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-amber-500/30" /> Insufficient data</span>
-            <span className="inline-flex items-center gap-1.5"><Info className="h-3 w-3" /> Derived</span>
-          </div>
-
           {/* KPI Row — semantic, colorful */}
           <div className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
             <KpiCard label="Applications" value={applications || "—"} sub="Submitted" icon={Briefcase} semantic="applications" emptyText="No applications yet" />
-            <KpiCard label="Responses" value={hasResponses ? (responsesVal as number) : "—"} sub={hasResponses ? "Replies" : "No response data yet"} icon={MessageSquare} semantic="responses" emptyText="No response data yet" />
-            <KpiCard label="Interviews" value={hasInterviews ? (interviewsVal as number) : "—"} sub={hasInterviews ? "Scheduled" : "No interviews yet"} icon={Send} semantic="interviews" emptyText="No interviews yet" />
+            <KpiCard label="Responses" value={hasResponses ? (responsesVal as number) : "—"} sub={hasResponses ? "Companies that answered" : "No response data yet"} icon={MessageSquare} semantic="responses" emptyText="No response data yet" />
+            <KpiCard label="Interviews" value={hasInterviews ? (interviewsVal as number) : "—"} sub={hasInterviews ? "Reached an interview" : "No interviews yet"} icon={Send} semantic="interviews" emptyText="No interviews yet" />
             <KpiCard label="Offers" value={hasOffers ? (offersVal as number) : "—"} sub={hasOffers ? "Received" : "No offers yet"} icon={Trophy} semantic="offers" emptyText="No offers yet" />
           </div>
 
@@ -166,13 +148,13 @@ export default function AnalyticsPage() {
               {!hasAnalytics && <p className="mt-3 text-center text-[11px] text-text-faint">No funnel data yet</p>}
             </div>
 
-            {/* Opportunities by Source — adaptive */}
+            {/* Applications by Source — adaptive */}
             <div className="rounded-xl border border-border bg-surface p-5">
-              <div className="mb-4 text-[11px] font-semibold uppercase tracking-wider text-text-faint">Opportunities by Source</div>
+              <div className="mb-4 text-[11px] font-semibold uppercase tracking-wider text-text-faint">Applications by Source</div>
               {sourceData.length === 0 ? (
                 <div className="py-10 text-center">
                   <p className="text-[12px] font-medium text-text-primary">No source distribution yet</p>
-                  <p className="mx-auto mt-1 max-w-[28ch] text-[11px] text-text-faint">Discover and save more jobs to see where your opportunities are coming from.</p>
+                  <p className="mx-auto mt-1 max-w-[28ch] text-[11px] text-text-faint">Apply to a few jobs to see which sources they came from.</p>
                 </div>
               ) : !showSourceChart ? (
                 <div className="space-y-2">
@@ -209,9 +191,9 @@ export default function AnalyticsPage() {
               <div className="mb-4 text-[11px] font-semibold uppercase tracking-wider text-text-faint">Conversion</div>
               <div className="space-y-4">
                 {[
-                  { label: "Company Response", hasData: hasResponses && applications>0, value: hasResponses && applications>0 ? Math.round(((responsesVal as number)/applications)*100) : null, denom: hasResponses ? `${responsesVal} / ${applications} applications` : "No response data yet", color: SEMANTIC.responses.color },
-                  { label: "Interview Conversion", hasData: hasInterviews && hasResponses && (responsesVal as number)>0, value: hasInterviews && hasResponses && (responsesVal as number)>0 ? Math.round(((interviewsVal as number)/(responsesVal as number))*100) : null, denom: hasInterviews && hasResponses ? `${interviewsVal} / ${responsesVal} responses` : "No interview data yet", color: SEMANTIC.interviews.color },
-                  { label: "Referral Success", hasData: !isNoData(analytics?.referral_success_rate), value: !isNoData(analytics?.referral_success_rate) ? Math.round(analytics!.referral_success_rate) : null, denom: !isNoData(analytics?.referral_success_rate) ? "Measured" : "No referral outcomes yet", color: SEMANTIC.offers.color },
+                  { label: "Applications answered", hasData: hasResponses && applications>0, value: applications>0 ? Math.round(((responsesVal ?? 0)/applications)*100) : null, denom: applications>0 ? `${responsesVal} of ${applications} applications` : "No applications yet", color: SEMANTIC.responses.color },
+                  { label: "Applications to interview", hasData: hasInterviews && applications>0, value: applications>0 ? Math.round(((interviewsVal ?? 0)/applications)*100) : null, denom: applications>0 ? `${interviewsVal} of ${applications} applications` : "No applications yet", color: SEMANTIC.interviews.color },
+                  { label: "Interviews to offer", hasData: hasOffers && !!interviewsVal, value: interviewsVal ? Math.round(((offersVal ?? 0)/interviewsVal)*100) : null, denom: interviewsVal ? `${offersVal} of ${interviewsVal} interviews` : "No interviews yet", color: SEMANTIC.offers.color },
                 ].map((r) => (
                   <div key={r.label}>
                     <div className="mb-1.5 flex items-center justify-between">
@@ -263,28 +245,56 @@ export default function AnalyticsPage() {
               </div>
             </div>
 
-            {/* Weekly Trend — derived label kept */}
+            {/* Weekly activity, from the dates applications were sent and first answered */}
             <div className="rounded-xl border border-border bg-surface p-5">
-              <div className="mb-4 flex items-center justify-between">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-text-faint">
                   <TrendingUp className="h-3.5 w-3.5" /> Weekly Activity
                 </div>
-                <Badge variant="accent" status="dot">Live</Badge>
+                <div className="flex gap-3 text-[11px] text-text-secondary">
+                  {(["applications", "responses"] as const).map((key) => (
+                    <span key={key} className="inline-flex items-center gap-1.5">
+                      <span className="h-2 w-2 rounded-sm" style={{ background: SEMANTIC[key].color }} />
+                      {key === "applications" ? "Applications" : "Responses"}
+                    </span>
+                  ))}
+                </div>
               </div>
-              <p className="mb-2 text-[10px] text-text-faint">Derived estimate from totals — not measured daily history</p>
-              {weeklyTrend.length > 0 ? (
-                <ResponsiveContainer width="100%" height={200}>
-                  <LineChart data={weeklyTrend} margin={{ top: 5, right: 0, left: -20, bottom: 0 }}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.03)" />
-                    <XAxis dataKey="day" tick={{ fontSize: 10, fill: "#5C6370" }} tickLine={false} axisLine={false} />
-                    <YAxis tick={{ fontSize: 10, fill: "#5C6370" }} tickLine={false} axisLine={false} allowDecimals={false} />
-                    <Tooltip contentStyle={chartTooltipStyle} labelStyle={{ color: "#EDEEF0" }} />
-                    <Line type="monotone" dataKey="applications" stroke={SEMANTIC.applications.color} strokeWidth={1.5} dot={false} name="Applications" strokeOpacity={0.9} />
-                    <Line type="monotone" dataKey="responses" stroke={SEMANTIC.responses.color} strokeWidth={1.5} dot={false} name="Responses" strokeOpacity={0.9} />
-                  </LineChart>
-                </ResponsiveContainer>
+              {hasWeekly ? (
+                <>
+                  <ResponsiveContainer width="100%" height={200}>
+                    <BarChart data={weeks} barGap={2} margin={{ top: 5, right: 0, left: -20, bottom: 0 }}>
+                      <CartesianGrid vertical={false} stroke="rgba(255,255,255,0.04)" />
+                      <XAxis dataKey="to" tickFormatter={shortDate} tick={{ fontSize: 10, fill: "#8B919C" }} tickLine={false} axisLine={false} />
+                      <YAxis tick={{ fontSize: 10, fill: "#8B919C" }} tickLine={false} axisLine={false} allowDecimals={false} />
+                      <Tooltip
+                        cursor={{ fill: "rgba(255,255,255,0.03)" }}
+                        contentStyle={chartTooltipStyle}
+                        labelStyle={{ color: "#EDEEF0" }}
+                        itemStyle={{ color: "#EDEEF0" }}
+                        labelFormatter={(to) => {
+                          const week = weeks.find((w) => w.to === to)
+                          return week ? `${shortDate(week.from)} to ${shortDate(week.to)}` : ""
+                        }}
+                      />
+                      <Bar dataKey="applications" name="Applications" fill={SEMANTIC.applications.color} maxBarSize={16} radius={[4, 4, 0, 0]} />
+                      <Bar dataKey="responses" name="Responses" fill={SEMANTIC.responses.color} maxBarSize={16} radius={[4, 4, 0, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                  <details className="mt-3 text-[11px] text-text-secondary">
+                    <summary className="cursor-pointer">Show as a table</summary>
+                    <table className="mt-2 w-full text-left tabular-nums">
+                      <thead><tr><th className="font-medium">Week</th><th className="font-medium">Applications</th><th className="font-medium">Responses</th></tr></thead>
+                      <tbody>
+                        {weeks.map((w) => (
+                          <tr key={w.to}><td>{shortDate(w.from)} to {shortDate(w.to)}</td><td>{w.applications}</td><td>{w.responses}</td></tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </details>
+                </>
               ) : (
-                <p className="py-8 text-center text-[12px] text-text-faint">Not enough data yet — run discovery to see your weekly trend</p>
+                <p className="py-8 text-center text-[12px] text-text-secondary">No applications or responses in the last 8 weeks</p>
               )}
             </div>
 
@@ -294,7 +304,7 @@ export default function AnalyticsPage() {
                 <Filter className="h-3 w-3" /> Conversion Funnel
               </div>
               {(() => {
-                const apps = analytics?.applications_submitted ?? analytics?.total_jobs ?? 0
+                const apps = applications
                 const resps = hasResponses ? (responsesVal as number) : 0
                 const intervs = hasInterviews ? (interviewsVal as number) : 0
                 const offs = hasOffers ? (offersVal as number) : 0
@@ -305,7 +315,7 @@ export default function AnalyticsPage() {
                   { name: "Offers", value: offs, hasData: hasOffers, color: SEMANTIC.offers.color },
                 ].filter(s => s.hasData || s.value>0)
                 const punch2 = Math.max(1, ...funnel2.map(s=>s.value))
-                if (funnel2.length===0) return <p className="py-8 text-center text-[12px] text-text-faint">No funnel data yet — submit an application</p>
+                if (funnel2.length===0) return <p className="py-8 text-center text-[12px] text-text-faint">No funnel data yet. Submit an application first.</p>
                 return (
                   <div className="space-y-2.5">
                     {funnel2.map((stage, i) => {
@@ -359,7 +369,7 @@ function OutcomeLearningMini() {
   if (overview.isLoading) return <div className="h-16 animate-shimmer rounded-lg" />
   if (!funnel || funnel.applications_started === 0) return <p className="text-[12px] text-text-muted">Not enough data yet — complete applications to see learning</p>
   const rates = [
-    { label: "Applications", val: funnel.applications_started, color: SEMANTIC.applications.color },
+    { label: "Started", val: funnel.applications_started, color: SEMANTIC.applications.color },
     { label: "Screenings", val: funnel.screening_count, color: SEMANTIC.responses.color },
     { label: "Interviews", val: funnel.interview_count, color: SEMANTIC.interviews.color },
     { label: "Offers", val: funnel.offer_count, color: SEMANTIC.offers.color },

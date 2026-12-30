@@ -573,9 +573,6 @@ function JobDetailPanel({ job, match, onClose }: { job: Job; match: MatchDetails
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
-          <select className="rounded-lg border border-border bg-white/[0.02] px-3 py-1.5 text-[12px] text-text-primary">
-            <option>Devashish_June_July (default)</option>
-          </select>
           <button onClick={startGeneratePackage} disabled={generating} className="rounded-lg bg-accent/90 px-3 py-1.5 text-[12px] font-medium text-white transition hover:bg-accent disabled:opacity-40">{generating ? 'Generating…' : 'Generate Package'}</button>
           <button onClick={startRunFullPipeline} disabled={running} className="rounded-lg border border-border bg-white/[0.02] px-3 py-1.5 text-[12px] font-medium text-text-primary transition hover:bg-white/[0.04] disabled:opacity-40">{running ? 'Starting…' : 'Run pipeline'}</button>
           <button onClick={() => window.location.href = '/settings'} className="rounded-lg border border-border px-2.5 py-1.5 text-[11px] text-text-muted transition-colors hover:text-text-secondary">Edit templates</button>
