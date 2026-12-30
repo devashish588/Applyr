@@ -19,15 +19,18 @@ export async function fetchEmailStatus(): Promise<EmailStatus> {
 export interface FunnelData {
   applications_started: number
   applications_submitted: number
+  response_count: number
   screening_count: number
   interview_count: number
   final_count: number
   offer_count: number
   accepted_count: number
   rejected_count: number
+  /** Rates are fractions: 0.25 means 25%. */
   application_to_screening_rate: number | null
   application_to_interview_rate: number | null
   interview_to_final_rate: number | null
+  interview_to_offer_rate: number | null
   final_to_offer_rate: number | null
   offer_to_acceptance_rate: number | null
   application_to_offer_rate: number | null

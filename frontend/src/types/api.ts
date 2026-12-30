@@ -159,9 +159,10 @@ export interface Analytics {
   offers_received: number
   applications_by_source: Record<string, number>
   application_status_breakdown: Record<string, number>
-  referral_success_rate: number
   interview_conversion_rate: number
   company_response_rate: number
+  /** The last eight weeks, oldest first; the last one ends today. */
+  weekly_activity?: { from: string; to: string; applications: number; responses: number }[]
   dry_run: boolean
 }
 

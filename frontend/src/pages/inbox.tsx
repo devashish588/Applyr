@@ -5,7 +5,7 @@ import { Topbar } from "@/components/layout/topbar"
 import { Button } from "@/components/ui/button"
 import { useEmailDrafts, useSendEmails, useSendTestEmail } from "@/hooks/use-emails"
 import { useEmailStatus } from "@/hooks/use-dashboard"
-import { cn, sanitizeCompany, scoreColor } from "@/lib/utils"
+import { cn, errorReason, sanitizeCompany, scoreColor } from "@/lib/utils"
 import type { EmailDraft } from "@/types/api"
 
 export default function InboxPage({ embedded = false }: { embedded?: boolean }) {
@@ -29,7 +29,8 @@ export default function InboxPage({ embedded = false }: { embedded?: boolean }) 
     const items = Array.from(approved).map((id) => ({ id }))
     if (items.length === 0) return
     sendMutation.mutate(items, {
-      onSuccess: () => setApproved(new Set()),
+      // Drafts that weren't sent stay selected.
+      onSuccess: (result) => setApproved(new Set(result.failed.map((f) => f.id))),
     })
   }
 
@@ -43,17 +44,8 @@ export default function InboxPage({ embedded = false }: { embedded?: boolean }) 
           <div className="mb-6 flex items-center justify-between">
             <div>
               <h2 className="text-base font-semibold text-text-primary tracking-tight">Outreach Inbox & Draft Review</h2>
-              <p className="text-xs text-text-muted">Review, approve, and dispatch personalized recruiter messages</p>
+              <p className="text-xs text-text-muted">Review, approve and send your messages to recruiters</p>
             </div>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => testMutation.mutate(undefined)}
-              disabled={testMutation.isPending}
-              className="h-8 text-xs gap-1.5"
-            >
-              <Send className="h-3.5 w-3.5" /> Test Dispatch
-            </Button>
           </div>
 
           {/* Status Cards */}
@@ -92,6 +84,16 @@ export default function InboxPage({ embedded = false }: { embedded?: boolean }) 
                 </Button>
               </div>
             </div>
+
+            {sendMutation.data && (
+              <div role="status" className="rounded-lg border border-border bg-white/[0.02] p-3 text-xs text-text-secondary space-y-1">
+                <p className="text-text-primary">{sendMutation.data.sent} of {sendMutation.data.total} sent</p>
+                {sendMutation.data.failed.map((f) => (
+                  <p key={f.id}><span className="text-coral">Not sent:</span> {sanitizeCompany(f.company ?? null) || `Draft ${f.id}`}. {f.reason}</p>
+                ))}
+              </div>
+            )}
+            {sendMutation.isError && <p role="alert" className="text-xs text-coral">Nothing was sent. {errorReason(sendMutation.error)}</p>}
 
             {isLoading ? (
               <div className="space-y-3">{[1, 2, 3].map((i) => <div key={i} className="h-16 animate-pulse rounded-lg bg-white/[0.02]" />)}</div>
@@ -138,8 +140,8 @@ export default function InboxPage({ embedded = false }: { embedded?: boolean }) 
                 Send Test
               </Button>
             </div>
-            {testMutation.isSuccess && <p className="text-[11px] text-emerald-400 flex items-center gap-1"><CheckCircle2 className="h-3 w-3" /> Test email sent!</p>}
-            {testMutation.isError && <p className="text-[11px] text-coral">Failed to send test email</p>}
+            {testMutation.isSuccess && <p className="text-[11px] text-emerald-400 flex items-center gap-1"><CheckCircle2 className="h-3 w-3" /> Test email sent to {String(testMutation.data?.to ?? "you")}</p>}
+            {testMutation.isError && <p className="text-[11px] text-coral">Test email not sent. {errorReason(testMutation.error)}</p>}
           </div>
 
         </motion.div>
