@@ -25,6 +25,7 @@ export function usePipeline() {
         if (!event.replay) addEvent(event)
         if (["done", "error", "blocked"].includes(event.step)) {
           queryClient.invalidateQueries({ queryKey: ["jobs"] })
+          queryClient.invalidateQueries({ queryKey: ["latest-run"] })
           queryClient.invalidateQueries({ queryKey: ["analytics"] })
           queryClient.invalidateQueries({ queryKey: ["emailDrafts"] })
           queryClient.invalidateQueries({ queryKey: ["recruiters"] })

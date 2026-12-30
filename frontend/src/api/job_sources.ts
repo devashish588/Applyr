@@ -19,7 +19,7 @@ export type JobSource = {
   last_error?: string | null
 }
 
-export async function fetchJobSources(): Promise<{ sources: JobSource[]; total: number }> {
+export async function fetchJobSources(): Promise<{ sources: JobSource[]; total: number; can_edit: boolean }> {
   const { data } = await client.get("/api/job-sources")
   return data
 }
@@ -51,7 +51,7 @@ export async function fetchJobSourcesHealth() {
 
 export async function fetchJobSourcesForJob(jobId: number) {
   const { data } = await client.get(`/api/jobs/${jobId}/sources`)
-  return data as { success: boolean; job_id: number; sources: { source_id: string; name: string; host: string; mode: string; adapter: string; url: string; first_seen: string; last_seen: string }[]; primary: any; count: number }
+  return data as { success: boolean; job_id: number; sources: { source_id: string; name: string; label: string; through_search: boolean; host: string; mode: string; adapter: string; url: string; first_seen: string; last_seen: string }[]; primary: any; count: number }
 }
 
 export async function fetchDiversity() {
@@ -59,7 +59,21 @@ export async function fetchDiversity() {
   return data as { success: boolean; total_canonical: number; diversity: { source: string; count: number; pct: number }[]; concentration_warning: string | null; new_jobs_last_run: number }
 }
 
-export async function fetchDiagnostics() {
-  const { data } = await client.get("/api/sources/diagnostics")
-  return data as { success: boolean; diagnostics: any[] }
+type Named = { id: string; name: string }
+
+/** The latest discovery run; every text here is already in plain words. */
+export type LatestRun = {
+  run: { run_id: string; started_at: string | null; finished_at: string | null } | null
+  warnings: { code: string; text: string; at?: string | null }[]
+  counts: { tried: number; read: number; skipped: number; failed: number; off: number; not_in_run: number }
+  failed: (Named & { reason: string; backup: string | null; last_worked: string | null })[]
+  skipped: { reason: string; count: number; names: string[] }[]
+  read: (Named & { jobs: number })[]
+  off: (Named & { never_run: boolean })[]
+  not_in_run: Named[]
+}
+
+export async function fetchLatestRun(): Promise<LatestRun> {
+  const { data } = await client.get("/api/sources/latest-run")
+  return data
 }

@@ -9,7 +9,8 @@ import { usePipeline } from "@/hooks/use-pipeline"
 import { useJobs } from "@/hooks/use-jobs"
 import { cn, sanitizeCompany } from "@/lib/utils"
 import { useQuery } from "@tanstack/react-query"
-import { fetchDiversity, fetchDiagnostics } from "@/api/job_sources"
+import { fetchDiversity } from "@/api/job_sources"
+import { LatestRunCard } from "@/components/sources/latest-run-card"
 
 const agentIcons: Record<string, React.ElementType> = {
   orchestrator: Rocket, web_research: Search, resume_parser: FileText,
@@ -45,11 +46,6 @@ export default function PipelinePage({ embedded = false }: { embedded?: boolean 
   const failureCat = results.failure_category || (results.errors?.some((er:string)=> er.includes("TAVILY_API_KEY") || er.includes("All AI providers")) ? "provider_unavailable" : null)
   const isProviderFailure = failureCat === "provider_unavailable" || results.status === "blocked"
   const isFailed = !!errorEvent || results.status === "failed" || (failureCat === "discovery_failed" && jobsFound===0)
-  const perSource = (results.sources || []) as Array<{source_id:string;status:string;adapter:string;mode?:string;jobs_found:number;provider_raw_count?:number;llm_extracted_count?:number;jobs_normalized?:number;non_job_filtered?:number;site_mismatch_count?:number;site_mismatch_examples?:Array<{title:string;url:string;host:string;classification?:string}>;provider_attempts?:Array<{provider:string;attempts:number;final_category:string}>;source_native_count?:number;alternate_domain_count?:number;external_result_count?:number;failure_category:string;error?:string;duration_ms:number;host?:string;fallback_used?:boolean}>
-  const sourcesConfigured = results.sources_configured ?? perSource.length
-  const sourcesAttempted = results.sources_attempted ?? perSource.length
-  const sourcesSucceeded = results.sources_succeeded ?? perSource.filter(s=> s.status==="success" && s.failure_category==="SUCCESS").length
-  const sourcesFailed = results.sources_failed ?? perSource.filter(s=> s.status==="failed" || !["SUCCESS","NO_RESULTS"].includes(s.failure_category)).length
   const completedEmpty = done && jobsFound === 0 && !isProviderFailure && !isFailed
   const completedWithFallbackEmpty = done && jobsFound===0 && fallbackUsed && !isProviderFailure
   const completedWithFallbackJobs = done && jobsFound>0 && fallbackUsed
@@ -88,6 +84,8 @@ export default function PipelinePage({ embedded = false }: { embedded?: boolean 
               </Button>
             </div>
           </div>
+
+          <LatestRunCard />
 
           {/* Outcome banners — 5-state UX */}
           {outcome==="completed_empty" && !isRunning && (
@@ -255,61 +253,7 @@ export default function PipelinePage({ embedded = false }: { embedded?: boolean 
                 )}
               </div>
 
-              {/* Per-Source Health (Configured/Attempted/Succeeded/Failed) */}
-              {done && perSource.length > 0 && (
-                <div className="rounded-xl border border-border bg-bg-secondary p-5 space-y-3">
-                  <div className="text-[11px] font-medium uppercase tracking-wider text-text-muted">Source Health</div>
-                  <div className="grid grid-cols-4 gap-2 text-center">
-                    <div className="rounded-lg bg-white/[0.02] border border-border/40 p-2"><div className="text-[10px] text-text-faint">Configured</div><div className="text-sm font-mono font-semibold text-text-primary">{sourcesConfigured}</div></div>
-                    <div className="rounded-lg bg-white/[0.02] border border-border/40 p-2"><div className="text-[10px] text-text-faint">Attempted</div><div className="text-sm font-mono font-semibold text-text-primary">{sourcesAttempted}</div></div>
-                    <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/20 p-2"><div className="text-[10px] text-emerald-400">Succeeded</div><div className="text-sm font-mono font-semibold text-emerald-400">{sourcesSucceeded}</div></div>
-                    <div className="rounded-lg bg-red/10 border border-red/20 p-2"><div className="text-[10px] text-red">Failed</div><div className="text-sm font-mono font-semibold text-red">{sourcesFailed}</div></div>
-                  </div>
-                  <div className="max-h-[220px] overflow-y-auto space-y-1 pt-1">
-                    {perSource.map((s) => {
-                      const modeLabel = ({SEARCH:"Search discovery",HTML:"Direct source",RSS:"RSS feed",JSON:"JSON/API",ATS:"ATS/API"} as any)[(s as any).mode] || s.adapter
-                      const isSearch = (s as any).mode === "SEARCH"
-                      return (
-                      <div key={s.source_id} className="flex flex-col rounded-lg px-3 py-1.5 border border-border/30 bg-white/[0.01] text-[11px] gap-1">
-                        <div className="flex items-center justify-between">
-                          <div className="min-w-0 pr-2">
-                            <div className="truncate font-medium text-text-primary">{(s as any).host || s.source_id} <span className="text-text-faint font-normal">• {modeLabel}</span>{(s as any).fallback_used ? <span className="ml-1 rounded bg-amber/10 px-1 py-0.5 text-[9px] text-amber">fallback</span> : null}</div>
-                            <div className="truncate text-[10px] text-text-faint">{(s as any).mode || s.adapter} • {s.failure_category}{s.error ? ` • ${s.error.slice(0,80)}` : ""}</div>
-                          </div>
-                          <span className={cn("shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium border", s.status==="success" && s.failure_category==="SUCCESS" ? "bg-emerald-500/15 text-emerald-400 border-emerald-500/20" : s.failure_category==="NO_RESULTS" ? "bg-amber/10 text-amber border-amber/20" : "bg-red/10 text-red border-red/20")}>
-                            {s.jobs_found} jobs • {s.duration_ms}ms
-                          </span>
-                        </div>
-                        <div className="flex flex-wrap gap-2 text-[10px] font-mono text-text-faint">
-                          {isSearch && s.provider_raw_count !== undefined && <span>Provider: {s.provider_raw_count}</span>}
-                          {s.llm_extracted_count !== undefined && <span>Extracted: {s.llm_extracted_count}</span>}
-                          {s.jobs_normalized !== undefined && <span>Gate eligible: {s.jobs_normalized}</span>}
-                          {s.non_job_filtered !== undefined && s.non_job_filtered > 0 && <span className="text-amber">Non-job: {s.non_job_filtered}</span>}
-                          {s.site_mismatch_count !== undefined && s.site_mismatch_count > 0 && <span className="text-amber">Site mismatch: {s.site_mismatch_count}</span>}
-                          {s.source_native_count !== undefined && s.external_result_count !== undefined && (s.source_native_count + (s.alternate_domain_count||0) + s.external_result_count) >0 && (
-                            <span className="text-text-faint">Native:{s.source_native_count} Alt:{s.alternate_domain_count||0} Ext:{s.external_result_count}</span>
-                          )}
-                          {s.failure_category && !["SUCCESS","NO_RESULTS"].includes(s.failure_category) && <span className="text-red">Failure: {s.failure_category}</span>}
-                        </div>
-                        {s.provider_attempts && s.provider_attempts.length >0 && (
-                          <div className="flex flex-wrap gap-1.5 text-[10px] font-mono text-text-faint">
-                            {s.provider_attempts.map((pa:any, idx:number)=> (
-                              <span key={idx} className={pa.final_category==="SUCCESS" ? "text-emerald-400" : pa.final_category==="RATE_LIMITED" ? "text-amber" : pa.final_category==="PAYMENT_REQUIRED" ? "text-red" : "text-text-faint"}>
-                                {pa.provider}:{pa.attempts} {pa.final_category}
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                        {s.site_mismatch_examples && s.site_mismatch_examples.length > 0 && (
-                          <div className="text-[10px] text-text-faint truncate">Ex: {s.site_mismatch_examples[0].host} • {s.site_mismatch_examples[0].url.slice(0,40)} {s.site_mismatch_examples[0].classification ? `• ${s.site_mismatch_examples[0].classification}` : ""}</div>
-                        )}
-                      </div>
-                    )})}
-                  </div>
-                </div>
-              )}
-
-              {/* Diversity + New Jobs + Diagnostics (33.5/33.6/33.7) */}
+              {/* Diversity + New Jobs (33.5/33.6) */}
               {done && <DiversityPanel />}
 
               {/* Top Matches Preview */}
@@ -378,7 +322,6 @@ function scoreAvg(jobs: { fit_score: number | null }[]): string {
 
 function DiversityPanel() {
   const { data: div } = useQuery({ queryKey: ["diversity"], queryFn: fetchDiversity, enabled: true })
-  const { data: diag } = useQuery({ queryKey: ["diagnostics"], queryFn: fetchDiagnostics, enabled: true })
   if (!div) return null
   return (
     <div className="space-y-3">
@@ -401,28 +344,6 @@ function DiversityPanel() {
         </div>
         {div.new_jobs_last_run >0 && <a href="/discover" className="inline-flex mt-2 rounded-md bg-emerald-500/10 border border-emerald-500/20 px-3 py-1.5 text-xs text-emerald-400">View {div.new_jobs_last_run} New Jobs</a>}
       </div>
-      {diag?.diagnostics?.length ? (
-        <div className="rounded-xl border border-border bg-bg-secondary p-5 space-y-2">
-          <div className="text-[11px] font-medium uppercase tracking-wider text-text-muted">Source Diagnostics (33.7)</div>
-          <div className="max-h-[180px] overflow-y-auto space-y-1 pt-1">
-            {diag.diagnostics.slice(0,8).map((d:any, i:number)=> (
-              <div key={i} className="rounded px-2 py-1 bg-white/[0.01] border border-border/30 text-[11px] flex flex-col gap-0.5">
-                <div className="flex justify-between">
-                  <span className="truncate">{d.host} • {d.mode || d.adapter} • {d.failure_category} • {d.jobs_found} found/{d.jobs_normalized} norm</span>
-                  <span className="shrink-0 font-mono text-text-faint">{d.duration_ms}ms</span>
-                </div>
-                {(d.provider_raw_count !== undefined || d.site_mismatch_count !== undefined) && (
-                  <div className="flex gap-2 text-[10px] font-mono text-text-faint">
-                    {d.provider_raw_count !== undefined && <span>Raw: {d.provider_raw_count}</span>}
-                    {d.site_mismatch_count !== undefined && d.site_mismatch_count > 0 && <span className="text-amber">Mismatch: {d.site_mismatch_count}</span>}
-                    {d.failure_category && !["SUCCESS","NO_RESULTS"].includes(d.failure_category) && <span className="text-red">{d.failure_category}</span>}
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-        </div>
-      ) : null}
     </div>
   )
 }

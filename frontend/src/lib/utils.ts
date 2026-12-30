@@ -18,6 +18,11 @@ export function formatDate(dateStr: string | null | undefined): string {
   }
 }
 
+/** "30 Dec", in the viewer's own time zone. */
+export function shortDate(iso: string): string {
+  return new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short" })
+}
+
 export function formatRelativeTime(dateStr: string | null | undefined): string {
   if (!dateStr) return ""
   try {

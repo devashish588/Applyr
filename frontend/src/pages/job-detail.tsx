@@ -3,6 +3,8 @@ import { useQuery } from "@tanstack/react-query"
 import { useJobDetail, useHideJob } from "@/hooks/use-jobs"
 import { fetchOpportunityIntelligence } from "@/api/opportunity"
 import { useApplications, useCreateApplication } from "@/hooks/use-applications"
+import { FoundOn } from "@/components/jobs/found-on"
+import { JobSources } from "@/components/jobs/job-sources"
 import { AskAboutJob } from "@/components/jobs/ask-about-job"
 import { Topbar } from "@/components/layout/topbar"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -102,6 +104,12 @@ export default function JobDetailPage() {
                   )}
                   {job.salary && <span>· {job.salary}</span>}
                 </div>
+                {job.found_on && (job.found_on.others > 0 ? (
+                  <details className="mt-1.5 text-xs text-text-muted">
+                    <summary className="cursor-pointer hover:text-text-primary"><FoundOn value={job.found_on} /></summary>
+                    <div className="mt-2"><JobSources jobId={job.id} /></div>
+                  </details>
+                ) : <p className="mt-1.5 text-xs text-text-muted"><FoundOn value={job.found_on} link /></p>)}
               </div>
 
               <div className="flex flex-wrap items-center gap-2">

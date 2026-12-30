@@ -118,6 +118,7 @@ def test_many_jobs_need_one_query(w, monkeypatch):
     jobs = [w.job() for _ in range(12)]
     for j in jobs:
         w.seen(j, "board", 30)
+    add_found_on([w.job()])  # the shared database client sets itself up on first use
     opened = []
     real = type(w.db)._conn
     monkeypatch.setattr(type(w.db), "_conn", lambda self: opened.append(1) or real(self))

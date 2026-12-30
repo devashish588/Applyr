@@ -19,6 +19,15 @@ export interface AuthStatus {
   user?: AuthUser
 }
 
+/** Where a job was found, from its first saved source record. */
+export interface FoundOn {
+  name: string
+  through_search: boolean
+  url: string | null
+  first_seen: string | null
+  others: number
+}
+
 export interface Job {
   id: number
   title: string | null
@@ -56,6 +65,7 @@ export interface Job {
   last_checked_at?: string | null
   /** Rule-based reasons the job doesn't suit you (migration 029); empty = passes. */
   fit_flags?: string[]
+  found_on?: FoundOn | null
 }
 
 export interface MatchDetails {
