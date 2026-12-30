@@ -335,6 +335,7 @@ class Orchestrator:
             "emails_drafted":       0,
             "emails_sent":          0,
             "skipped":              0,
+            "basic_scored":         0,  # jobs scored by simple rules because AI was unavailable
             "errors":               [],
             "status":               "pending",  # SUCCESS/SUCCESS_EMPTY/SUCCESS_WITH_FALLBACK/FAILED_*
             "applications":         [],
@@ -1116,6 +1117,7 @@ class Orchestrator:
             # Agent 18: tailor resume + cover letter
             resume_dict = self.parsed_resume.model_dump() if hasattr(self.parsed_resume, 'model_dump') else self.parsed_resume
             app_result = self.job_agent.process(job, self.profile, resume_dict)
+            self._count_basic_score(app_result)
 
             if not app_result.get("should_apply"):
                 reason = app_result.get("reason", "below fit threshold")
@@ -1195,6 +1197,12 @@ class Orchestrator:
             self._emit("job_error", f"Error on {company}: {e}", agent="orchestrator", status="error", error=str(e))
             self.results["errors"].append(f"{company} ({title}): {e}")
             return False
+
+    def _count_basic_score(self, app_result):
+        m = app_result.get("materials") or {}
+        # The same rules also replace a low AI score; AI did answer then.
+        if m.get("fallback_used") and "llm_score_overridden" not in m:
+            self.results["basic_scored"] += 1
 
     # Email sending
     def _send_email(self, email, app_result):

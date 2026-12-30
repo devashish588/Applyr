@@ -2091,6 +2091,17 @@ def api_job_sources_for_job(job_id):
         logger.error("Job sources for job failed: %s", e, exc_info=True)
         return jsonify({"error": "Internal server error"}), 500
 
+@app.route("/api/sources/latest-run", methods=["GET"])
+def api_sources_latest_run():
+    """What the latest discovery run read, skipped and failed to read, in plain words."""
+    try:
+        from core.services.source_status import latest_run_status
+        return jsonify({"success": True, **latest_run_status()})
+    except Exception as e:
+        logger.error("Latest run status failed: %s", e, exc_info=True)
+        return jsonify({"error": "Internal server error"}), 500
+
+
 # 33.5 / 33.6 Diversity + New Jobs
 @app.route("/api/sources/diversity", methods=["GET"])
 def api_sources_diversity():
