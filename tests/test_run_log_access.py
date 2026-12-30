@@ -182,14 +182,90 @@ def test_a_run_still_starts_before_the_migration(web):
         web.sql("ALTER TABLE run_log RENAME COLUMN user_id_away TO user_id")
 
 
-def test_run_lists_do_not_name_the_account(web):
-    """/api/logs and /api/scheduler/* show every account the same rows."""
-    from core.services.scheduler_service import SchedulerService
-    rid = finished_run(web, web.starter)
-    web.sql("UPDATE run_log SET status = 'SUCCEEDED', started_at = '9999' WHERE run_id = %s", (rid,))
+# ── lists of runs ────────────────────────────────────────────────────────────
+
+LISTS = ["/api/logs", "/api/scheduler/runs", "/api/scheduler/status"]
+
+
+@pytest.fixture
+def lists(web):
+    """The starter's run, then a newer one nobody started: the two newest runs saved."""
     web.db._disk_invalidate("recent_run_logs")
-    svc = SchedulerService()
-    rows = [web.db.get_recent_run_logs(limit=1)[0], svc.get_run_history(limit=1)[0], svc._get_last_run()]
+    web.mine, web.scheduled = finished_run(web, web.starter), finished_run(web, None, triggered_by="cron")
+    for rid, started in ((web.mine, "9998"), (web.scheduled, "9999")):
+        web.sql("UPDATE run_log SET status = 'SUCCEEDED', started_at = %s, error_summary = %s WHERE run_id = %s",
+                (started, SECRET, rid))
+    yield web
     web.db._disk_invalidate("recent_run_logs")
-    assert [r["run_id"] for r in rows] == [rid] * 3
-    assert not any("user_id" in r for r in rows)
+
+
+def listed(c, path):
+    r = c.get(path)
+    assert r.status_code == 200
+    body = r.get_json()
+    return body["runs"] if "runs" in body else [body["last_run"]] if body["last_run"] else []
+
+
+def ids(runs):
+    return [r["run_id"] for r in runs]
+
+
+@pytest.mark.parametrize("path", LISTS)
+def test_another_account_is_not_shown_the_run(lists, path):
+    assert listed(client(lists, lists.other), path) == []
+
+
+@pytest.mark.parametrize("path", LISTS)
+def test_the_starter_is_shown_only_their_own_run(lists, path):
+    assert ids(listed(client(lists, lists.starter), path)) == [lists.mine]
+
+
+@pytest.mark.parametrize("path", LISTS)
+def test_the_owner_is_shown_every_run(lists, path):
+    newest = [lists.scheduled, lists.mine]
+    assert ids(listed(client(lists, lists.owner), path))[:2] == newest[:1 if "status" in path else 2]
+
+
+@pytest.mark.parametrize("path", LISTS)
+def test_a_local_install_is_shown_every_run(lists, monkeypatch, path):
+    monkeypatch.setattr(lists, "REQUIRE_AUTH", False)
+    newest = [lists.scheduled, lists.mine]
+    assert ids(listed(client(lists), path))[:2] == newest[:1 if "status" in path else 2]
+
+
+@pytest.mark.parametrize("path", LISTS)
+def test_a_signed_out_visitor_is_shown_no_list(lists, path):
+    assert client(lists).get(path).status_code == 401
+
+
+def test_one_accounts_saved_list_is_not_served_to_another(lists):
+    """/api/logs keeps the full list on disk for five minutes."""
+    see = lambda who: ids(listed(client(lists, who), "/api/logs"))
+    everything = see(lists.owner)
+    assert see(lists.other) == [] and see(lists.starter) == [lists.mine]
+    lists.db._disk_invalidate("recent_run_logs")
+    assert see(lists.starter) == [lists.mine]  # read first this time
+    assert see(lists.owner) == everything
+
+
+def test_analytics_counts_only_the_runs_an_account_may_see(lists):
+    total = lambda who: client(lists, who).get("/api/analytics").get_json()["analytics"]["total_runs"]
+    assert (total(lists.other), total(lists.starter)) == (0, 1)
+    assert total(lists.owner) >= 2
+
+
+@pytest.mark.parametrize("path", LISTS)
+def test_before_the_migration_only_the_owner_is_shown_runs(lists, path):
+    lists.sql("ALTER TABLE run_log RENAME COLUMN user_id TO user_id_away")
+    try:
+        assert listed(client(lists, lists.starter), path) == []
+        assert ids(listed(client(lists, lists.owner), path))[0] == lists.scheduled
+        assert client(lists, lists.starter).get("/api/analytics").get_json()["analytics"]["total_runs"] == 0
+    finally:
+        lists.sql("ALTER TABLE run_log RENAME COLUMN user_id_away TO user_id")
+
+
+@pytest.mark.parametrize("path", LISTS)
+def test_run_lists_do_not_name_the_account(lists, path):
+    runs = listed(client(lists, lists.owner), path)
+    assert runs and not any("user_id" in r for r in runs)

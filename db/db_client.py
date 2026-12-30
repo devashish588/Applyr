@@ -1576,23 +1576,31 @@ class DBClient:
         finally:
             self._put_conn(conn)
 
-    def get_recent_run_logs(self, limit: int = 20, conn=None) -> list[dict]:
+    def get_recent_run_logs(self, limit: int = 20, conn=None, started_by: int | None = None) -> list[dict]:
+        """The newest runs: all of them, or only those the account `started_by` started."""
         # Authoritative runtime is run_log (singular) — run_logs (plural) is legacy SQLite per db/schema.sql:53
-        cached = self._disk_get("recent_run_logs", ttl=300) if limit <= 50 else None
+        # The saved copy is the full list, so an account's own list is never read from it or saved to it.
+        use_cache = limit <= 50 and started_by is None
+        cached = self._disk_get("recent_run_logs", ttl=300) if use_cache else None
         if cached is not None:
             return cached[:limit]
         conn, close = self._resolve_conn(conn)
         try:
             with conn.cursor(cursor_factory=extras.RealDictCursor) as cur:
-                cur.execute(
-                    "SELECT * FROM run_log ORDER BY started_at DESC LIMIT %s", (limit,)
-                )
+                if started_by is None:
+                    cur.execute("SELECT * FROM run_log ORDER BY started_at DESC LIMIT %s", (limit,))
+                else:
+                    cur.execute("SELECT * FROM run_log WHERE user_id = %s ORDER BY started_at DESC LIMIT %s",
+                                (started_by, limit))
                 rows = [dict(r) for r in cur.fetchall()]
                 for r in rows:
-                    r.pop("user_id", None)  # every account sees this list
-                if limit <= 50:
+                    r.pop("user_id", None)
+                if use_cache:
                     self._disk_set("recent_run_logs", rows, ttl=300)
                 return rows
+        except psycopg2.errors.UndefinedColumn:
+            conn.rollback()
+            return []  # before migration 032 no run has an account
         finally:
             if close:
                 self._put_conn(conn)
