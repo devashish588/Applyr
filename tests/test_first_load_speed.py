@@ -180,12 +180,12 @@ def test_startup_service_is_built_on_first_use(monkeypatch):
         def __init__(self):
             built.append(1)
 
-        def get_tracker(self):
+        def discover(self):
             return ["ok"]
 
     monkeypatch.setattr(app, "StartupDiscoveryService", Fake)
     monkeypatch.setattr(app._LazyStartupService, "_svc", None)
     lazy = app._LazyStartupService()
     assert built == []
-    assert lazy.get_tracker() == ["ok"] and lazy.get_tracker() == ["ok"]
+    assert lazy.discover() == ["ok"] and lazy.discover() == ["ok"]
     assert built == [1]

@@ -11,7 +11,7 @@ import copy
 import logging
 import os
 import re
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from db.db_client import get_db
@@ -261,21 +261,3 @@ class StartupDiscoveryService:
         if len(words) <= max_words:
             return message
         return " ".join(words[:max_words]).rstrip(" ,;.") + "..."
-
-    def create_application_tracker_entry(self, item: dict) -> dict:
-        follow_up = item.get("follow_up_date") or (datetime.now() + timedelta(days=6)).isoformat()
-        second_follow_up = item.get("second_follow_up_date") or (datetime.now() + timedelta(days=17)).isoformat()
-        payload = {
-            **item,
-            "follow_up_date": follow_up,
-            "second_follow_up_date": second_follow_up,
-            "updated_at": datetime.now().isoformat(),
-        }
-        self.db.upsert_application_tracker(payload)
-        return payload
-
-    def get_tracker(self) -> list[dict]:
-        return self.db.get_application_tracker()
-
-    def get_followups_due(self) -> list[dict]:
-        return self.db.get_followups_due()
