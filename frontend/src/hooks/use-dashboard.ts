@@ -59,6 +59,8 @@ export function useDashboard() {
     resume: resume.data,
     email: email.data,
     isLoading: analytics.isLoading || status.isLoading || resume.isLoading,
-    error: analytics.error || status.error,
+    // Only when there is nothing to show: a failed refresh keeps the numbers already on screen.
+    error: (!analytics.data && analytics.error) || (!status.data && status.error) || null,
+    retry: () => { analytics.refetch(); status.refetch() },
   }
 }

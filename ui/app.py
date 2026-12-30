@@ -32,6 +32,7 @@ from flask import Flask, Response, jsonify, request, session, redirect, stream_w
 from flask_cors import CORS
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
+from markupsafe import escape
 from werkzeug.utils import secure_filename
 from psycopg2.extras import RealDictCursor
 
@@ -173,46 +174,59 @@ def healthz():
     return jsonify({"status": "ok"}), 200
 
 
+def _frontend_url() -> str:
+    return os.getenv("FRONTEND_URL", "http://localhost:5173").rstrip("/")
+
+
+def _sign_in_stopped(reason: str):
+    """Back to the app's sign-in page, which explains the reason: cancelled, expired, busy or failed."""
+    return redirect(f"{_frontend_url()}/?signin={reason}")
+
+
 @app.route("/api/auth/login")
-@limiter.limit("20 per hour")
+@limiter.limit("20 per hour", on_breach=lambda _limit: _sign_in_stopped("busy"))
 def auth_login():
-    flow = auth_service.build_auth_flow()
-    authorization_url, state = flow.authorization_url(
-        access_type="offline", include_granted_scopes="true", prompt="select_account"
-    )
+    try:
+        flow = auth_service.build_auth_flow()
+        authorization_url, state = flow.authorization_url(
+            access_type="offline", include_granted_scopes="true", prompt="select_account"
+        )
+    except Exception:
+        logger.exception("[auth] Could not start Google sign-in")
+        return _sign_in_stopped("failed")
     session["oauth_state"] = state
     session["oauth_code_verifier"] = getattr(flow.oauth2session, "_code_verifier", None)
     return redirect(authorization_url)
 
 
 @app.route("/api/auth/callback")
-@limiter.limit("20 per hour")
+@limiter.limit("20 per hour", on_breach=lambda _limit: _sign_in_stopped("busy"))
 def auth_callback():
     state = session.get("oauth_state")
     if not state or request.args.get("state") != state:
-        return jsonify({"error": "Invalid OAuth state"}), 400
+        return _sign_in_stopped("expired")
+    if request.args.get("error") == "access_denied":
+        return _sign_in_stopped("cancelled")
     code = request.args.get("code")
     if not code:
-        return jsonify({"error": "No authorization code received"}), 400
+        return _sign_in_stopped("failed")
     try:
         flow = auth_service.build_auth_flow(state=state)
         flow.oauth2session._code_verifier = session.get("oauth_code_verifier")
         flow.fetch_token(code=code)
         claims = auth_service.verify_id_token(flow.credentials.id_token)
+        with auth_service.db_conn() as conn:
+            user_id = auth_service.upsert_user(
+                conn, google_sub=claims["sub"], email=claims.get("email", ""), name=claims.get("name")
+            )
+            conn.commit()
     except Exception:
         logger.exception("[auth] Google OAuth callback failed")
-        return jsonify({"error": "Login failed"}), 400
-
-    with auth_service.db_conn() as conn:
-        user_id = auth_service.upsert_user(
-            conn, google_sub=claims["sub"], email=claims.get("email", ""), name=claims.get("name")
-        )
-        conn.commit()
+        return _sign_in_stopped("failed")
 
     session.clear()
     session["user_id"] = user_id
-    frontend_url = os.getenv("FRONTEND_URL", "http://localhost:5173")
-    return redirect(frontend_url)
+    return redirect(_frontend_url())
 
 
 @app.route("/api/auth/logout", methods=["POST"])
@@ -224,16 +238,18 @@ def auth_logout():
 @app.route("/api/auth/me")
 @limiter.exempt  # every visitor's page asks this first
 def auth_me():
+    # login_required tells the page a signed-out visitor from a local install without sign-in.
+    signed_out = {"authenticated": False, "login_required": REQUIRE_AUTH}
     user_id = auth_service.current_user_id()
     if user_id is None:
-        return jsonify({"authenticated": False}), 200
+        return jsonify(signed_out), 200
     with auth_service.db_conn() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("SELECT id, email, name, llm_provider FROM users WHERE id=%s", (user_id,))
             row = cur.fetchone()
     if not row:
         session.clear()
-        return jsonify({"authenticated": False}), 200
+        return jsonify(signed_out), 200
     return jsonify({"authenticated": True, "user": dict(row)})
 
 
@@ -4169,38 +4185,36 @@ def api_gmail_auth_url():
     return jsonify({"success": True, "auth_url": auth_url})
 
 
+def _gmail_result_page(title: str, message: str, status: int = 200):
+    """What the tab Google returns to shows. It closes itself when Gmail was connected."""
+    close = "<script>window.close()</script>" if status == 200 else ""
+    return (
+        "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width, initial-scale=1'>"
+        f"<title>{escape(title)} - Applyr</title></head>"
+        "<body style='background:#0B0D10;color:#EDEEF0;display:flex;align-items:center;justify-content:center;"
+        "min-height:100vh;margin:0;padding:24px;box-sizing:border-box;font-family:sans-serif;flex-direction:column;"
+        "gap:8px;text-align:center'>"
+        f"<h1 style='font-size:18px;margin:0'>{escape(title)}</h1>"
+        f"<p style='font-size:14px;color:#8B919A;margin:0'>{escape(message)}</p>{close}</body></html>"
+    ), status, {"Content-Type": "text/html; charset=utf-8"}
+
+
 @app.route("/api/gmail/callback", methods=["GET"])
 def api_gmail_callback():
     """Handle Gmail OAuth callback — exchange code for token."""
+    failed = "Gmail wasn't connected"
     code = request.args.get("code")
-    state = request.args.get("state")
-    error = request.args.get("error")
+    if request.args.get("error") or not code:
+        return _gmail_result_page(
+            failed, "Google didn't give Applyr access. To try again, open Settings and choose Connect Gmail.", 400)
 
-    if error:
-        return jsonify({"success": False, "error": f"Google returned error: {error}"})
-
-    if not code:
-        return jsonify({"success": False, "error": "No authorization code received"}), 400
-
-    redirect_uri = public_base_url() + "/api/gmail/callback"
-    gmail = get_gmail_service()
-    success, message = gmail.handle_callback(code, state or "", redirect_uri)
-
-    if success:
-        # Return a small HTML page that closes itself or shows success
-        return (
-            "<html><body style='background:#0a0a0f;color:#e4e4e7;display:flex;align-items:center;"
-            "justify-content:center;height:100vh;font-family:sans-serif;flex-direction:column;gap:8px;'>"
-            "<div style='font-size:40px'>✅</div>"
-            "<div style='font-size:16px;font-weight:600'>Gmail Connected</div>"
-            f"<div style='font-size:12px;color:#a1a1aa'>{message}</div>"
-            "<div style='font-size:11px;color:#71717a;margin-top:12px'>"
-            "You can close this tab and return to Applyr</div>"
-            "<script>window.close()</script>"
-            "</body></html>"
-        ), 200, {"Content-Type": "text/html; charset=utf-8"}
-    else:
-        return jsonify({"success": False, "error": message}), 500
+    success, message = get_gmail_service().handle_callback(
+        code, request.args.get("state") or "", public_base_url() + "/api/gmail/callback")
+    if not success:  # the service has logged why
+        return _gmail_result_page(
+            failed, "The link may have expired. Open Settings and choose Connect Gmail again.", 400)
+    return _gmail_result_page("Gmail connected", f"{message}. You can close this tab and return to Applyr.")
 
 
 @app.route("/api/gmail/status", methods=["GET"])

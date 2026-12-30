@@ -1,7 +1,8 @@
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom"
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { MutationCache, QueryCache, QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import type { AxiosError } from "axios"
 import { ErrorBoundary } from "@/components/error-boundary"
+import { AuthGate } from "@/components/auth-gate"
 import { AppLayout } from "@/components/layout/app-layout"
 import DashboardPage from "@/pages/dashboard"
 import JobsPage from "@/pages/jobs"
@@ -15,9 +16,16 @@ import CopilotPage from "@/pages/copilot"
 import StudioPage from "@/pages/studio"
 import JobDetailPage from "@/pages/job-detail"
 import ApplicationDetailPage from "@/pages/application-detail"
+import NotFoundPage from "@/pages/not-found"
 
+/** A 401 can mean the session ended: ask again who is signed in, and AuthGate shows the sign-in page. */
+function checkSession(err: unknown) {
+  if ((err as AxiosError)?.response?.status === 401) queryClient.invalidateQueries({ queryKey: ["auth", "me"] })
+}
 
-const queryClient = new QueryClient({
+const queryClient: QueryClient = new QueryClient({
+  queryCache: new QueryCache({ onError: checkSession }),
+  mutationCache: new MutationCache({ onError: checkSession }),
   defaultOptions: {
     queries: {
       // Asking again right away can't fix "sign in first" or "too many requests".
@@ -42,6 +50,7 @@ export default function App() {
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
         <Routes>
+          <Route element={<AuthGate />}>
           <Route element={<AppLayout />}>
             <Route path="/" element={<DashboardPage />} />
             <Route path="/discover" element={<JobsPage />} />
@@ -60,6 +69,10 @@ export default function App() {
 
             <Route path="/settings" element={<SettingsPage />} />
           </Route>
+          </Route>
+          <Route path="/login" element={<Navigate to="/" replace />} />
+          <Route path="/jobs" element={<Navigate to="/discover" replace />} />
+          <Route path="*" element={<NotFoundPage />} />
         </Routes>
       </BrowserRouter>
     </QueryClientProvider>
