@@ -1992,28 +1992,6 @@ class DBClient:
             if close:
                 self._put_conn(conn)
 
-    # ── Application tracker ─────────────────────────────────────────────────
-    # Legacy: rows here have no owner, so never return them to an account. New
-    # code uses `applications`. /api/analytics is the last reader.
-    def get_application_tracker(self, limit: int = 100, conn=None) -> list[dict]:
-        cached = self._disk_get("application_tracker", ttl=300) if limit <= 200 else None
-        if cached is not None:
-            return cached[:limit]
-        conn, close = self._resolve_conn(conn)
-        try:
-            with conn.cursor(cursor_factory=extras.RealDictCursor) as cur:
-                cur.execute(
-                    "SELECT * FROM application_tracker ORDER BY coalesce(date_applied, created_at) DESC LIMIT %s",
-                    (limit,)
-                )
-                rows = [dict(r) for r in cur.fetchall()]
-                if limit <= 200:
-                    self._disk_set("application_tracker", rows, ttl=300)
-                return rows
-        finally:
-            if close:
-                self._put_conn(conn)
-
 
 # ── Singleton ─────────────────────────────────────────────────────────────────
 _db_instance = None

@@ -490,7 +490,6 @@ def alices_tracker_row(world):
     world.sql("INSERT INTO application_tracker (company, role, job_url, notes, application_status, follow_up_date, "
               "date_applied, created_at) VALUES ('AliceCo','Dev',%s,'Alice private note','applied',"
               "'2020-01-01','2999-01-01','2020-01-01')", (url,))
-    world.db._disk_invalidate("application_tracker")
     yield url
     world.sql("DELETE FROM application_tracker WHERE job_url LIKE %s", (f"%{world.tag}%",))
 
