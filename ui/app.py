@@ -723,6 +723,12 @@ def _may_read_run(run_id: str) -> bool:
     return (get_db().get_run_log(run_id) or {}).get("user_id") == user_id
 
 
+def _runs_shown_to() -> int | None:
+    """Whose runs the signed-in account may list: only its own, or everyone's (None) for the owner."""
+    user_id = auth_service.current_user_id()
+    return None if auth_service.is_owner(user_id) else user_id
+
+
 @app.route("/api/pipeline/stream/<run_id>")
 def pipeline_stream(run_id):
     def generate():
@@ -3539,7 +3545,7 @@ def api_emails_send():
 @app.route("/api/logs")
 def api_logs():
     try:
-        runs = get_db().get_recent_run_logs(limit=20)
+        runs = get_db().get_recent_run_logs(limit=20, started_by=_runs_shown_to())
         return jsonify({"success": True, "runs": runs})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
@@ -3582,9 +3588,10 @@ def api_analytics():
     conn = None
     try:
         db       = get_db()
+        shown_to = _runs_shown_to()  # before taking a connection: it uses its own
         conn     = db._conn()
         all_jobs = db.get_all_jobs(limit=100, conn=conn)
-        runs     = db.get_recent_run_logs(limit=50, conn=conn)
+        runs     = db.get_recent_run_logs(limit=50, conn=conn, started_by=shown_to)
         startups = db.get_startup_companies(limit=100, conn=conn)
         user_id  = auth_service.current_user_id()
 
@@ -3766,7 +3773,7 @@ def api_feedback():
 def api_scheduler_status():
     try:
         from core.services.scheduler_service import get_scheduler_service
-        return jsonify({"success": True, **get_scheduler_service().get_status()})
+        return jsonify({"success": True, **get_scheduler_service().get_status(_runs_shown_to())})
     except Exception as e:
         logger.error("Scheduler status failed: %s", e, exc_info=True)
         return jsonify({"error": "Internal server error"}), 500
@@ -3777,7 +3784,7 @@ def api_scheduler_runs():
     try:
         from core.services.scheduler_service import get_scheduler_service
         limit = min(int(request.args.get("limit", 20)), 50)
-        runs = get_scheduler_service().get_run_history(limit=limit)
+        runs = get_scheduler_service().get_run_history(limit=limit, started_by=_runs_shown_to())
         return jsonify({"success": True, "runs": runs, "total": len(runs)})
     except Exception as e:
         logger.error("Scheduler runs failed: %s", e, exc_info=True)

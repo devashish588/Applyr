@@ -94,8 +94,13 @@ def _sanitize_error(msg: str) -> str:
 
 
 def _shown_run(row) -> Dict[str, Any]:
-    """A run as every account sees it in the run list: without whose it was."""
+    """A run as the run list shows it: without whose it was."""
     return {k: v for k, v in row.items() if k != "user_id"}
+
+
+def _started_by(user_id: Optional[int]) -> tuple:
+    """The SQL condition and its values for one account's runs, or for every run."""
+    return ("TRUE", ()) if user_id is None else ("user_id = %s", (user_id,))
 
 
 def _parse_dt(s: Optional[str]) -> Optional[datetime]:
@@ -557,9 +562,9 @@ class SchedulerService:
 
     # ── Status / history ─────────────────────────────────────────────────────
 
-    def get_status(self) -> Dict[str, Any]:
-        """Get scheduler status."""
-        last_run = self._get_last_run()
+    def get_status(self, started_by: Optional[int] = None) -> Dict[str, Any]:
+        """Get scheduler status. `started_by` limits the last run to one that account started."""
+        last_run = self._get_last_run(started_by)
         enabled = os.getenv("SCHEDULER_ENABLED", "false").lower() == "true"
         return {
             "enabled": enabled,
@@ -571,32 +576,37 @@ class SchedulerService:
             "stuck_timeout_minutes": STUCK_RUN_TIMEOUT_MINUTES,
         }
 
-    def get_run_history(self, limit: int = 20) -> List[Dict[str, Any]]:
-        """Get bounded run history."""
+    def get_run_history(self, limit: int = 20, started_by: Optional[int] = None) -> List[Dict[str, Any]]:
+        """Get bounded run history: every run, or only those the account `started_by` started."""
         limit = min(max(1, limit), MAX_RUN_HISTORY)
         conn = _conn()
         try:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                where, args = _started_by(started_by)
                 cur.execute(
-                    "SELECT * FROM run_log ORDER BY started_at DESC LIMIT %s",
-                    (limit,),
+                    f"SELECT * FROM run_log WHERE {where} ORDER BY started_at DESC LIMIT %s",
+                    (*args, limit),
                 )
                 return [_shown_run(r) for r in cur.fetchall()]
+        except psycopg2.errors.UndefinedColumn:
+            return []  # before migration 032 no run has an account
         except Exception as e:
             logger.error("Get run history failed: %s", _sanitize_error(str(e)))
             return []
         finally:
             conn.close()
 
-    def _get_last_run(self) -> Optional[Dict[str, Any]]:
+    def _get_last_run(self, started_by: Optional[int] = None) -> Optional[Dict[str, Any]]:
         """Get the most recent completed run."""
         conn = _conn()
         try:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                where, args = _started_by(started_by)
                 cur.execute(
-                    """SELECT * FROM run_log
-                       WHERE status IN ('SUCCEEDED','PARTIAL','FAILED','TIMED_OUT')
-                       ORDER BY started_at DESC LIMIT 1"""
+                    f"""SELECT * FROM run_log
+                       WHERE status IN ('SUCCEEDED','PARTIAL','FAILED','TIMED_OUT') AND {where}
+                       ORDER BY started_at DESC LIMIT 1""",
+                    args,
                 )
                 row = cur.fetchone()
                 return _shown_run(row) if row else None
