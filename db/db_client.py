@@ -20,6 +20,18 @@ from dotenv import load_dotenv
 load_dotenv()
 
 logger  = logging.getLogger(__name__)
+
+# Written by a run for one person, but stored on the shared jobs row when the app
+# is used without accounts. Signed-in accounts keep these in job_drafts instead.
+PERSONAL_JOB_COLS = ("email_subject", "email_body", "tailored_resume_path", "cover_letter_path")
+
+
+def _acting_user() -> int | None:
+    """The account the current request or run is for; None without accounts."""
+    from core.ai import keys as ai_keys
+    return ai_keys.current_user()
+
+
 DATABASE_URL = os.getenv("DATABASE_URL", "")
 CACHE_DB = os.getenv("CACHE_DB_PATH", str(Path(__file__).parent.parent / "cache.db"))
 
@@ -965,7 +977,11 @@ class DBClient:
             self._put_conn(conn)
 
     def mark_job_applied(self, job_id: int, subject: str = None, body: str = None) -> bool:
-        """Mark a job as sent/applied (Bug 3), persisting any edited email content."""
+        """Mark a job as sent/applied (Bug 3), persisting any edited email content.
+        For a signed-in account only its own draft is marked, not the shared job."""
+        uid = _acting_user()
+        if uid is not None:
+            return self.save_job_draft(job_id, uid, status="sent", email_subject=subject, email_body=body)
         self._disk_invalidate("all_jobs")
         now = datetime.now().isoformat()
         conn = self._conn()
@@ -1019,9 +1035,14 @@ class DBClient:
         return self.url_exists(url)
 
     def email_exists_for_company(self, company: str) -> bool:
+        uid = _acting_user()
         conn = self._conn()
         try:
             with conn.cursor() as cur:
+                if uid is not None:
+                    cur.execute("SELECT 1 FROM job_drafts d JOIN jobs j ON j.id = d.job_id "
+                                "WHERE d.user_id = %s AND lower(j.company) = lower(%s) LIMIT 1", (uid, company))
+                    return cur.fetchone() is not None
                 cur.execute("""
                     SELECT id FROM jobs
                     WHERE lower(company) = lower(%s)
@@ -1041,7 +1062,7 @@ class DBClient:
                     WHERE lower(company) = lower(%s)
                     ORDER BY scraped_at DESC
                 """, (company,))
-                return [dict(r) for r in cur.fetchall()]
+                return self.own_view([dict(r) for r in cur.fetchall()], conn)
         finally:
             self._put_conn(conn)
 
@@ -1107,7 +1128,7 @@ class DBClient:
         if not _filtered:
             cached = self._disk_get(_ckey, ttl=300) if limit <= 100 else None
             if cached is not None:
-                return cached[:limit] if limit < len(cached) else cached
+                return self.own_view(cached[:limit], conn)
         _sql = "SELECT * FROM jobs"
         if _where:
             _sql += " WHERE " + _where
@@ -1123,7 +1144,7 @@ class DBClient:
                 rows = [dict(r) for r in cur.fetchall()]
                 if limit <= 100 and not _filtered:
                     self._disk_set(_ckey, rows, ttl=300)
-                return rows
+                return self.own_view(rows, conn)
         finally:
             if close:
                 self._put_conn(conn)
@@ -1228,7 +1249,7 @@ class DBClient:
                     tuple(_params) + (_size, (_page - 1) * _size),
                 )
                 rows = [dict(r) for r in cur.fetchall()]
-                return {"jobs": rows, "filtered_total": total, "page": _page, "page_size": _size}
+                return {"jobs": self.own_view(rows, conn), "filtered_total": total, "page": _page, "page_size": _size}
         finally:
             self._put_conn(conn)
 
@@ -1255,7 +1276,7 @@ class DBClient:
         try:
             with conn.cursor(cursor_factory=extras.RealDictCursor) as cur:
                 cur.execute(_sql, tuple(_params))
-                return [dict(r) for r in cur.fetchall()]
+                return self.own_view([dict(r) for r in cur.fetchall()], conn)
         finally:
             if close:
                 self._put_conn(conn)
@@ -1365,7 +1386,95 @@ class DBClient:
         finally:
             self._put_conn(conn)
 
+    # ── Per-account drafts (migration 031) ────────────────────────────────────
+    def save_job_draft(self, job_id: int, user_id: int, status: str = "draft", **fields) -> bool:
+        """Create or update this account's draft for a job. Fields left out (or None) keep their value."""
+        vals = [fields.pop(c, None) for c in PERSONAL_JOB_COLS]
+        if fields:
+            raise TypeError(f"unknown draft fields: {sorted(fields)}")
+        cols = ", ".join(PERSONAL_JOB_COLS)
+        keep = ", ".join(f"{c} = COALESCE(EXCLUDED.{c}, job_drafts.{c})" for c in PERSONAL_JOB_COLS)
+        conn = self._conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"INSERT INTO job_drafts (user_id, job_id, status, sent_at, {cols}) "
+                    "VALUES (%s, %s, %s, CASE WHEN %s = 'sent' THEN NOW() END, %s, %s, %s, %s) "
+                    f"ON CONFLICT (user_id, job_id) DO UPDATE SET status = EXCLUDED.status, "
+                    f"sent_at = COALESCE(EXCLUDED.sent_at, job_drafts.sent_at), updated_at = NOW(), {keep}",
+                    (user_id, job_id, status, status, *vals))
+            conn.commit()
+            return True
+        except Exception as e:
+            conn.rollback()
+            logger.error("[db] save_job_draft failed (has migration 031 been run?): %s", type(e).__name__)
+            return False
+        finally:
+            self._put_conn(conn)
+
+    def _own_drafts(self, user_id: int, job_ids: list[int], conn=None) -> dict[int, dict]:
+        """{job_id: draft} for this account. Empty before migration 031."""
+        conn, close = self._resolve_conn(conn)
+        try:
+            with conn.cursor(cursor_factory=extras.RealDictCursor) as cur:
+                cur.execute(f"SELECT job_id, status, sent_at, {', '.join(PERSONAL_JOB_COLS)} FROM job_drafts "
+                            "WHERE user_id = %s AND job_id = ANY(%s)", (user_id, job_ids))
+                return {r["job_id"]: dict(r) for r in cur.fetchall()}
+        except psycopg2.Error as e:
+            conn.rollback()
+            logger.warning("[db] drafts unavailable (has migration 031 been run?): %s", type(e).__name__)
+            return {}
+        finally:
+            if close:
+                self._put_conn(conn)
+
+    def own_view(self, jobs: list[dict], conn=None) -> list[dict]:
+        """Shared job rows as the acting account may see them (edited in place).
+
+        Drafts, documents and sent status come from its own job_drafts row, and a
+        saved match made from someone else's resume is dropped (it is then worked
+        out again). Without accounts the rows are returned untouched."""
+        uid = _acting_user()
+        if uid is None or not jobs:
+            return jobs
+        from core.ai import keys as ai_keys
+        drafts = self._own_drafts(uid, [j["id"] for j in jobs], conn)
+        mine, anyones = f'"_resume_version": "u{uid}r', '"_resume_version": "u'
+        only_account = ai_keys.single_user_id() == uid
+        for j in jobs:
+            for c in PERSONAL_JOB_COLS:
+                j[c] = None
+            if j.get("status") in ("draft", "ready", "sent"):
+                j["status"], j["applied_at"] = "found", None
+            match = j.get("match_details_json")
+            if match and mine not in match and not (only_account and anyones not in match):
+                j["match_details_json"] = None
+            d = drafts.get(j["id"])
+            if d:
+                j.update({c: d[c] for c in PERSONAL_JOB_COLS}, status=d["status"])
+                j["applied_at"] = d["sent_at"].isoformat() if d["sent_at"] else None
+        return jobs
+
+    def _own_unsent_emails(self, user_id: int) -> list[dict]:
+        conn = self._conn()
+        try:
+            with conn.cursor(cursor_factory=extras.RealDictCursor) as cur:
+                cur.execute("SELECT j.* FROM job_drafts d JOIN jobs j ON j.id = d.job_id "
+                            "WHERE d.user_id = %s AND d.status IN ('draft','ready') AND d.email_body IS NOT NULL "
+                            "ORDER BY d.updated_at DESC", (user_id,))
+                rows = [dict(r) for r in cur.fetchall()]
+        except psycopg2.errors.UndefinedTable:
+            conn.rollback()
+            logger.warning("[db] job_drafts is missing: run db/migrations/031_per_user_data.sql")
+            return []
+        finally:
+            self._put_conn(conn)
+        return self.own_view([r for r in rows if not r.get("needs_review")])
+
     def get_unsent_emails(self) -> list[dict]:
+        uid = _acting_user()
+        if uid is not None:
+            return self._own_unsent_emails(uid)
         conn = self._conn()
         try:
             with conn.cursor(cursor_factory=extras.RealDictCursor) as cur:
@@ -1380,11 +1489,33 @@ class DBClient:
         finally:
             self._put_conn(conn)
 
+    def sent_count(self, conn=None) -> int:
+        """Emails sent so far, by this account when signed in."""
+        uid = _acting_user()
+        conn, close = self._resolve_conn(conn)
+        try:
+            with conn.cursor() as cur:
+                if uid is None:
+                    cur.execute("SELECT COUNT(*) FROM jobs WHERE status = 'sent'")
+                else:
+                    cur.execute("SELECT COUNT(*) FROM job_drafts WHERE user_id = %s AND status = 'sent'", (uid,))
+                return cur.fetchone()[0]
+        except psycopg2.errors.UndefinedTable:
+            conn.rollback()
+            return 0
+        finally:
+            if close:
+                self._put_conn(conn)
+
     def daily_sent_count(self) -> int:
         today = datetime.now().strftime("%Y-%m-%d")
+        uid = _acting_user()
         conn = self._conn()
         try:
             with conn.cursor() as cur:
+                if uid is not None:
+                    cur.execute("SELECT COUNT(*) FROM job_drafts WHERE user_id = %s AND sent_at >= %s", (uid, today))
+                    return cur.fetchone()[0]
                 cur.execute(
                     "SELECT COUNT(*) FROM jobs WHERE applied_at >= %s AND status='sent'",
                     (today,)
@@ -1519,12 +1650,16 @@ class DBClient:
             with conn.cursor(cursor_factory=extras.RealDictCursor) as cur:
                 cur.execute("SELECT * FROM jobs WHERE id = %s", (job_id,))
                 row = cur.fetchone()
-                return dict(row) if row else None
+                return self.own_view([dict(row)], conn)[0] if row else None
         finally:
             self._put_conn(conn)
 
     # ── Resume data ──────────────────────────────────────────────────────────
+    # One global row from before accounts existed. It is nobody's resume to a
+    # signed-in account, which gets its own active resume here instead.
     def save_resume_data(self, data: dict):
+        if _acting_user() is not None:
+            return
         self._cache_clear("resume_data")
         self._disk_invalidate("resume_data")
         conn = self._conn()
@@ -1565,6 +1700,11 @@ class DBClient:
         return self._conn(), True
 
     def get_resume_data(self, conn=None) -> dict | None:
+        uid = _acting_user()
+        if uid is not None:
+            from core.services.master_resume_service import get_master_resume_service
+            rec = get_master_resume_service().get_active(user_id=uid)
+            return {**rec, "parse_status": "success"} if rec and rec.get("parsed_json") else None
         cached = self._cache_get("resume_data")
         if cached is not None:
             return cached

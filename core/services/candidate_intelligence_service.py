@@ -125,7 +125,7 @@ class CandidateIntelligenceService:
         NULL user_id, legacy resume_data fallback). Pass the logged-in user's
         id to scope to their own resume only.
         """
-        profile = self._load_default_profile() if profile_data is None else profile_data
+        profile = self._load_default_profile(user_id) if profile_data is None else profile_data
         resume = self._load_default_resume_data(user_id=user_id) if resume_data is None else resume_data
 
         pj = resume.get("parsed_json", {}) if resume else {}
@@ -479,17 +479,14 @@ class CandidateIntelligenceService:
 
         return 0.0
 
-    def _load_default_profile(self) -> Dict[str, Any]:
-        """Load user profile from profile.json fallback."""
-        from pathlib import Path
-        profile_path = os.getenv("PROFILE_PATH", "profile.json")
-        if os.path.exists(profile_path):
-            try:
-                with open(profile_path) as f:
-                    return json.load(f)
-            except Exception as e:
-                logger.warning(f"[candidate_service] Failed to read {profile_path}: {e}")
-        return {}
+    def _load_default_profile(self, user_id: Optional[int] = None) -> Dict[str, Any]:
+        """The acting account's profile, or profile.json without accounts."""
+        from core.services import profile_store
+        try:
+            return profile_store.load(user_id)
+        except Exception as e:
+            logger.warning(f"[candidate_service] Failed to load profile: {type(e).__name__}")
+            return {}
 
     def _load_default_resume_data(self, user_id: Optional[int] = None) -> Dict[str, Any]:
         """Load parsed resume from active master resume (TEST-aware), fallback to legacy."""

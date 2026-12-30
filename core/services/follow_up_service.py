@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 import psycopg2
 from psycopg2.extras import RealDictCursor
-from core.services.application_service import _resolve_database_url, _now
+from core.services.application_service import NotFoundError, _resolve_database_url, _now
 
 ALLOWED_TYPES = {"POST_APPLICATION","POST_SCREENING","POST_INTERVIEW","POST_OFFER"}
 ALLOWED_CHANNELS = {"EMAIL","LINKEDIN","OTHER"}
@@ -14,7 +14,7 @@ def _conn():
     return psycopg2.connect(_resolve_database_url())
 
 class FollowUpService:
-    def create(self, application_id: int, follow_up_type: str="POST_APPLICATION", channel: str="EMAIL", scheduled_at: Optional[str]=None, subject: Optional[str]=None, message_preview: Optional[str]=None) -> Dict[str,Any]:
+    def create(self, application_id: int, follow_up_type: str="POST_APPLICATION", channel: str="EMAIL", scheduled_at: Optional[str]=None, subject: Optional[str]=None, message_preview: Optional[str]=None, user_id: Optional[int]=None) -> Dict[str,Any]:
         if follow_up_type not in ALLOWED_TYPES:
             raise ValueError(f"Invalid follow_up_type {follow_up_type}")
         if channel not in ALLOWED_CHANNELS:
@@ -25,25 +25,26 @@ class FollowUpService:
         try:
             with conn:
                 with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                    cur.execute("SELECT id FROM applications WHERE id=%s FOR UPDATE", (application_id,))
+                    cur.execute("SELECT id FROM applications WHERE id=%s AND user_id IS NOT DISTINCT FROM %s FOR UPDATE", (application_id, user_id))
                     if not cur.fetchone():
-                        raise ValueError("Application not found")
-                    cur.execute("INSERT INTO follow_ups (application_id, follow_up_type, channel, status, scheduled_at, subject, message_preview, created_at, updated_at) VALUES (%s,%s,%s,'DRAFT',%s,%s,%s,%s,%s) RETURNING *",
-                                (application_id, follow_up_type, channel, scheduled_at, subject, message_preview, _now(), _now()))
+                        raise NotFoundError("Application not found")
+                    cur.execute("INSERT INTO follow_ups (application_id, follow_up_type, channel, status, scheduled_at, subject, message_preview, created_at, updated_at, user_id) VALUES (%s,%s,%s,'DRAFT',%s,%s,%s,%s,%s,%s) RETURNING *",
+                                (application_id, follow_up_type, channel, scheduled_at, subject, message_preview, _now(), _now(), user_id))
                     row=cur.fetchone()
                     # No event yet — only when sent
             return dict(row)
         finally:
             conn.close()
 
-    def review(self, follow_up_id: int) -> Dict[str,Any]:
+    def review(self, follow_up_id: int, user_id: Optional[int]=None) -> Dict[str,Any]:
         conn=_conn()
         try:
             with conn:
                 with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                    cur.execute("SELECT status FROM follow_ups WHERE id=%s FOR UPDATE", (follow_up_id,))
+                    cur.execute("SELECT t.status FROM follow_ups t JOIN applications a ON a.id = t.application_id "
+                                "WHERE t.id=%s AND a.user_id IS NOT DISTINCT FROM %s FOR UPDATE OF t", (follow_up_id, user_id))
                     r=cur.fetchone()
-                    if not r: raise ValueError("Follow-up not found")
+                    if not r: raise NotFoundError("Follow-up not found")
                     if r["status"] != "DRAFT":
                         raise ValueError(f"Cannot review from {r['status']}")
                     cur.execute("UPDATE follow_ups SET status='REVIEW', updated_at=%s WHERE id=%s RETURNING *", (_now(), follow_up_id))
@@ -52,14 +53,15 @@ class FollowUpService:
         finally:
             conn.close()
 
-    def approve(self, follow_up_id: int) -> Dict[str,Any]:
+    def approve(self, follow_up_id: int, user_id: Optional[int]=None) -> Dict[str,Any]:
         conn=_conn()
         try:
             with conn:
                 with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                    cur.execute("SELECT status, application_id FROM follow_ups WHERE id=%s FOR UPDATE", (follow_up_id,))
+                    cur.execute("SELECT t.status, t.application_id FROM follow_ups t JOIN applications a ON a.id = t.application_id "
+                                "WHERE t.id=%s AND a.user_id IS NOT DISTINCT FROM %s FOR UPDATE OF t", (follow_up_id, user_id))
                     r=cur.fetchone()
-                    if not r: raise ValueError("Follow-up not found")
+                    if not r: raise NotFoundError("Follow-up not found")
                     if r["status"] != "REVIEW":
                         raise ValueError(f"Cannot approve from {r['status']}: must be REVIEW")
                     cur.execute("UPDATE follow_ups SET status='APPROVED', updated_at=%s WHERE id=%s RETURNING *", (_now(), follow_up_id))
@@ -68,14 +70,15 @@ class FollowUpService:
         finally:
             conn.close()
 
-    def mark_sent(self, follow_up_id: int) -> Dict[str,Any]:
+    def mark_sent(self, follow_up_id: int, user_id: Optional[int]=None) -> Dict[str,Any]:
         conn=_conn()
         try:
             with conn:
                 with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                    cur.execute("SELECT status, application_id FROM follow_ups WHERE id=%s FOR UPDATE", (follow_up_id,))
+                    cur.execute("SELECT t.status, t.application_id FROM follow_ups t JOIN applications a ON a.id = t.application_id "
+                                "WHERE t.id=%s AND a.user_id IS NOT DISTINCT FROM %s FOR UPDATE OF t", (follow_up_id, user_id))
                     r=cur.fetchone()
-                    if not r: raise ValueError("Follow-up not found")
+                    if not r: raise NotFoundError("Follow-up not found")
                     if r["status"] != "APPROVED":
                         raise ValueError("Must be APPROVED before SENT")
                     cur.execute("UPDATE follow_ups SET status='SENT', sent_at=%s, updated_at=%s WHERE id=%s RETURNING *", (_now(), _now(), follow_up_id))
@@ -90,10 +93,13 @@ class FollowUpService:
         finally:
             conn.close()
 
-    def list_for_application(self, application_id: int) -> List[Dict[str,Any]]:
+    def list_for_application(self, application_id: int, user_id: Optional[int]=None) -> List[Dict[str,Any]]:
         conn=_conn()
         try:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute("SELECT 1 FROM applications WHERE id=%s AND user_id IS NOT DISTINCT FROM %s", (application_id, user_id))
+                if not cur.fetchone():
+                    raise NotFoundError("Application not found")
                 cur.execute("SELECT * FROM follow_ups WHERE application_id=%s ORDER BY created_at ASC", (application_id,))
                 return [dict(r) for r in cur.fetchall()]
         finally:

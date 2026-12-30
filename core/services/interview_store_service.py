@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 import psycopg2
 from psycopg2.extras import RealDictCursor
-from core.services.application_service import _resolve_database_url, _now
+from core.services.application_service import NotFoundError, _resolve_database_url, _now
 
 ALLOWED_STAGES = {"PHONE_SCREEN","TECHNICAL","BEHAVIORAL","MANAGER","PANEL","FINAL","OTHER"}
 ALLOWED_INTERVIEW_STATUS = {"SCHEDULED","COMPLETED","CANCELLED"}
@@ -14,7 +14,7 @@ def _conn():
     return psycopg2.connect(url)
 
 class InterviewStoreService:
-    def create(self, application_id: int, stage: str = "OTHER", scheduled_at: Optional[str]=None, notes: Optional[str]=None) -> Dict[str, Any]:
+    def create(self, application_id: int, stage: str = "OTHER", scheduled_at: Optional[str]=None, notes: Optional[str]=None, user_id: Optional[int]=None) -> Dict[str, Any]:
         if stage not in ALLOWED_STAGES:
             raise ValueError(f"Invalid stage {stage}")
         if notes and len(notes) > 2000:
@@ -23,11 +23,11 @@ class InterviewStoreService:
         try:
             with conn:
                 with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                    cur.execute("SELECT current_state FROM applications WHERE id=%s FOR UPDATE", (application_id,))
+                    cur.execute("SELECT current_state FROM applications WHERE id=%s AND user_id IS NOT DISTINCT FROM %s FOR UPDATE", (application_id, user_id))
                     if not cur.fetchone():
-                        raise ValueError("Application not found")
-                    cur.execute("INSERT INTO interviews (application_id, stage, status, scheduled_at, notes, created_at, updated_at) VALUES (%s,%s,'SCHEDULED',%s,%s,%s,%s) RETURNING *",
-                                (application_id, stage, scheduled_at, notes, _now(), _now()))
+                        raise NotFoundError("Application not found")
+                    cur.execute("INSERT INTO interviews (application_id, stage, status, scheduled_at, notes, created_at, updated_at, user_id) VALUES (%s,%s,'SCHEDULED',%s,%s,%s,%s,%s) RETURNING *",
+                                (application_id, stage, scheduled_at, notes, _now(), _now(), user_id))
                     row = cur.fetchone()
                     # event
                     cur.execute("INSERT INTO application_events (application_id, event_type, timestamp, actor, payload) VALUES (%s,'interview_scheduled',%s,'user',%s)",
@@ -36,15 +36,16 @@ class InterviewStoreService:
         finally:
             conn.close()
 
-    def complete(self, interview_id: int, notes: Optional[str]=None) -> Dict[str, Any]:
+    def complete(self, interview_id: int, notes: Optional[str]=None, user_id: Optional[int]=None) -> Dict[str, Any]:
         conn = _conn()
         try:
             with conn:
                 with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                    cur.execute("SELECT application_id, status FROM interviews WHERE id=%s FOR UPDATE", (interview_id,))
+                    cur.execute("SELECT t.application_id, t.status FROM interviews t JOIN applications a ON a.id = t.application_id "
+                                "WHERE t.id=%s AND a.user_id IS NOT DISTINCT FROM %s FOR UPDATE OF t", (interview_id, user_id))
                     row = cur.fetchone()
                     if not row:
-                        raise ValueError("Interview not found")
+                        raise NotFoundError("Interview not found")
                     if row["status"] != "SCHEDULED":
                         raise ValueError(f"Cannot complete interview in status {row['status']}")
                     cur.execute("UPDATE interviews SET status='COMPLETED', completed_at=%s, notes=COALESCE(%s, notes), updated_at=%s WHERE id=%s RETURNING *",
@@ -56,15 +57,16 @@ class InterviewStoreService:
         finally:
             conn.close()
 
-    def cancel(self, interview_id: int) -> Dict[str, Any]:
+    def cancel(self, interview_id: int, user_id: Optional[int]=None) -> Dict[str, Any]:
         conn = _conn()
         try:
             with conn:
                 with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                    cur.execute("SELECT application_id, status FROM interviews WHERE id=%s FOR UPDATE", (interview_id,))
+                    cur.execute("SELECT t.application_id, t.status FROM interviews t JOIN applications a ON a.id = t.application_id "
+                                "WHERE t.id=%s AND a.user_id IS NOT DISTINCT FROM %s FOR UPDATE OF t", (interview_id, user_id))
                     row = cur.fetchone()
                     if not row:
-                        raise ValueError("Interview not found")
+                        raise NotFoundError("Interview not found")
                     if row["status"] != "SCHEDULED":
                         raise ValueError(f"Cannot cancel interview in status {row['status']}")
                     cur.execute("UPDATE interviews SET status='CANCELLED', updated_at=%s WHERE id=%s RETURNING *",
@@ -74,10 +76,13 @@ class InterviewStoreService:
         finally:
             conn.close()
 
-    def list_for_application(self, application_id: int) -> List[Dict[str, Any]]:
+    def list_for_application(self, application_id: int, user_id: Optional[int]=None) -> List[Dict[str, Any]]:
         conn = _conn()
         try:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute("SELECT 1 FROM applications WHERE id=%s AND user_id IS NOT DISTINCT FROM %s", (application_id, user_id))
+                if not cur.fetchone():
+                    raise NotFoundError("Application not found")
                 cur.execute("SELECT * FROM interviews WHERE application_id=%s ORDER BY created_at ASC", (application_id,))
                 return [dict(r) for r in cur.fetchall()]
         finally:

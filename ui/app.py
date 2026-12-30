@@ -46,6 +46,8 @@ from core.models import Profile, Resume, SeniorityLevel, MatchAnalysis
 from core.services.gmail_service import GmailService, get_gmail_service
 from core.services.startup_service import StartupDiscoveryService
 from core.services import auth_service
+from core.services import profile_store
+from core.services.application_service import NotFoundError
 from core.ai import keys as ai_keys
 
 app = Flask(__name__)
@@ -307,9 +309,26 @@ _pipeline_queues: dict[str, queue.Queue] = {}
 SSE_CYCLE_SECONDS = float(os.getenv("SSE_CYCLE_SECONDS", "25"))
 SSE_IDLE_TIMEOUT_SECONDS = 120  # no event at all for this long: tell the page
 
-# In-memory role inference cache (populated on resume upload)
-_inferred_roles: list[str] = []
-_search_strategy: dict = {}
+# Roles and search strategy worked out when a resume is uploaded, in memory, for
+# each account: {user_id: {"roles": [...], "strategy": {...}}}. None = no accounts.
+_resume_insights: dict[int | None, dict] = {}
+
+
+def _inferred_roles() -> list[str]:
+    return _resume_insights.get(auth_service.current_user_id(), {}).get("roles", [])
+
+
+def _remember_resume_insights(skills) -> None:
+    if isinstance(skills, dict):
+        skills = [s for v in skills.values() if isinstance(v, list) for s in v]
+    skills = skills or []
+    roles = _infer_roles_from_skills(skills)
+    _resume_insights[auth_service.current_user_id()] = {"roles": roles, "strategy": {
+        "roles": roles,
+        "locations": ["India", "Remote"],
+        "keywords": skills[:10],
+        "query": _build_search_query(roles, skills),
+    }}
 
 
 class _LazyStartupService:
@@ -360,7 +379,7 @@ _BASELINE_RESUME_MARKER = "_resume_version"
 
 
 def _active_resume_version():
-    """Return the active resume version (int) or None. Never raises."""
+    """Which resume match results should come from now (see _resume_version_of). Never raises."""
     try:
         from core.services.master_resume_service import get_master_resume_service
         return _resume_version_of(get_master_resume_service().get_active())
@@ -369,9 +388,19 @@ def _active_resume_version():
 
 
 def _resume_version_of(rec):
-    """The version (int) of an active resume record, or None."""
+    """The version (int) of an active resume record, or None. For a signed-in account
+    a text naming the account too, since two people's resumes can share a version."""
     v = (rec or {}).get("version")
-    return v if isinstance(v, int) and not isinstance(v, bool) else None
+    v = v if isinstance(v, int) and not isinstance(v, bool) else None
+    uid = ai_keys.current_user()
+    return v if uid is None else f"u{uid}r{v or 0}"
+
+
+def _can_save_matches() -> bool:
+    """Match results are saved on the shared job row, so only when one person uses it.
+    With several accounts each one's are worked out when needed."""
+    uid = ai_keys.current_user()
+    return uid is None or ai_keys.single_user_id() == uid
 
 
 def _baseline_is_fresh(baseline, resume_version) -> bool:
@@ -386,7 +415,7 @@ def _baseline_is_fresh(baseline, resume_version) -> bool:
 def _stamp_baseline(baseline, resume_version):
     """Return a copy of baseline carrying the resume-version marker."""
     stamped = dict(baseline) if isinstance(baseline, dict) else {}
-    if isinstance(resume_version, int) and not isinstance(resume_version, bool):
+    if isinstance(resume_version, (int, str)) and not isinstance(resume_version, bool):
         stamped[_BASELINE_RESUME_MARKER] = resume_version
     return stamped
 
@@ -457,8 +486,9 @@ def _enrich_jobs_with_application_status(jobs: list[dict]) -> list[dict]:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
                 cur.execute(
                     "SELECT id, job_id, current_state, attempt_number, created_at, last_state_change_at, submitted_at "
-                    "FROM applications WHERE job_id = ANY(%s) ORDER BY job_id, attempt_number DESC, id DESC",
-                    (uniq_eff,),
+                    "FROM applications WHERE job_id = ANY(%s) AND user_id IS NOT DISTINCT FROM %s "
+                    "ORDER BY job_id, attempt_number DESC, id DESC",
+                    (uniq_eff, ai_keys.current_user()),
                 )
                 rows = cur.fetchall()
         finally:
@@ -538,16 +568,12 @@ def _infer_roles_from_skills(skills: list[str]) -> list[str]:
 # ── Match helpers ──────────────────────────────────────────────────────────────
 
 def _load_profile_for_match() -> Profile:
-    """Load candidate profile from profile.json and resume_data."""
-    profile_path = os.getenv("PROFILE_PATH", str(ROOT / "profile.json"))
+    """Load this person's profile and resume data."""
     profile = Profile()
-    if os.path.exists(profile_path):
-        try:
-            with open(profile_path) as f:
-                data = json.load(f)
-            profile = Profile(**data)
-        except Exception as e:
-            logger.warning("Failed to load profile: %s", e)
+    try:
+        profile = Profile(**profile_store.load())
+    except Exception as e:
+        logger.warning("Failed to load profile: %s", e)
 
     # Try to enhance with resume data
     try:
@@ -945,6 +971,8 @@ def api_status():
     conn = None
     try:
         resume_data = db.get_resume_data()
+        # The file in resume/ is the pre-accounts one: not a signed-in person's.
+        resume_uploaded = os.path.exists(resume_path) if ai_keys.current_user() is None else bool(resume_data)
         conn = db._conn()
 
         # Email status via EmailSender (checks both Resend and Gmail)
@@ -965,9 +993,9 @@ def api_status():
         return jsonify({
             "status":           "online",
             "timestamp":        datetime.now().isoformat(),
-            "resume_uploaded":  os.path.exists(resume_path),
+            "resume_uploaded":  resume_uploaded,
             "resume_parsed":    bool(resume_data and resume_data.get("parse_status") == "success"),
-            "resume_path":      resume_path if os.path.exists(resume_path) else None,
+            "resume_path":      resume_path if resume_uploaded and ai_keys.current_user() is None else None,
             "recruiters_count": len(db.get_all_recruiters(conn=conn)),
             "env_keys": {
                 "GROQ_API_KEY":        bool(groq_key   and groq_key   != "gsk_xxxxxxxxxxxxx"),
@@ -1046,7 +1074,6 @@ def api_upload_resume():
         return jsonify({"error": "Internal server error"}), 500
 
     # Update in-memory role inference only on READY; on FAILED keep previous active
-    global _inferred_roles, _search_strategy
     result = {
         "success": True,
         "id": rec.get("id"),
@@ -1060,33 +1087,20 @@ def api_upload_resume():
     }
     if rec.get("status") == "READY":
         try:
-            skills = rec.get("skills_json") or []
-            if isinstance(skills, dict):
-                flat = []
-                for v in skills.values():
-                    if isinstance(v, list):
-                        flat.extend(v)
-                skills = flat
-            _inferred_roles = _infer_roles_from_skills(skills or [])
-            _search_strategy = {
-                "roles": _inferred_roles,
-                "locations": ["India", "Remote"],
-                "keywords": (skills or [])[:10],
-                "query": _build_search_query(_inferred_roles, skills or []),
-            }
-            result["inferred_roles"] = _inferred_roles
+            _remember_resume_insights(rec.get("skills_json"))
+            result["inferred_roles"] = _inferred_roles()
             result["health"] = {
                 "resume_parsed": True,
-                "profile_generated": len(_inferred_roles) > 0,
+                "profile_generated": len(_inferred_roles()) > 0,
                 "embedding_created": True,
-                "ready_for_search": len(_inferred_roles) > 0,
+                "ready_for_search": len(_inferred_roles()) > 0,
             }
         except Exception:
-            result["inferred_roles"] = _inferred_roles
+            result["inferred_roles"] = _inferred_roles()
             result["health"] = {"resume_parsed": True}
     else:
         result["parse_error"] = "Resume parsing failed. Previous active resume remains active."
-        result["inferred_roles"] = _inferred_roles
+        result["inferred_roles"] = _inferred_roles()
         result["health"] = {"resume_parsed": False}
         return jsonify(result), 400
     logger.info("[app] Master resume uploaded: id=%s filename=%s", rec.get("id"), rec.get("filename"))
@@ -1121,6 +1135,11 @@ def api_resume_status():
             "experience_count": len(pj.get("experience", []) or []),
             "education_count": len(pj.get("education", []) or []),
         }
+    if ai_keys.current_user() is not None:  # the files below are from before accounts
+        if not data:
+            return jsonify({"uploaded": False, "parsed": False})
+        return jsonify({"uploaded": True, "parsed": parsed_info or False, "filename": data.get("filename"),
+                        "size": data.get("file_size"), "modified": data.get("uploaded_at")})
     for name in ["master_resume.pdf", "master_resume.docx", "master_resume.txt"]:
         path = resume_dir / name
         if path.exists():
@@ -1163,6 +1182,9 @@ def api_resume_parsed():
             "roles_json": roles_json,
             "version": version,
         })
+
+    if ai_keys.current_user() is not None:  # the files below are from before accounts
+        return jsonify({"success": False, "error": "No resume uploaded"}), 404
 
     # DB data is stale/failed or missing — re-parse from disk
     resume_dir = ROOT / "resume"
@@ -1291,14 +1313,14 @@ def api_resume_health():
 
     # Compute from current state
     resume_path = os.getenv("MASTER_RESUME_PDF", str(ROOT / "resume/master_resume.pdf"))
-    uploaded = os.path.exists(resume_path)
+    uploaded = os.path.exists(resume_path) if ai_keys.current_user() is None else bool(data)
     return jsonify({
         "success": True,
         "health": {
             "resume_parsed": uploaded and bool(data),
-            "profile_generated": bool(_inferred_roles),
+            "profile_generated": bool(_inferred_roles()),
             "embedding_created": uploaded and bool(data),
-            "ready_for_search": uploaded and bool(_inferred_roles),
+            "ready_for_search": uploaded and bool(_inferred_roles()),
         }
     })
 
@@ -1376,23 +1398,9 @@ def api_master_resume_upload():
     except Exception as e:
         logger.error("[app] Master resume upload failed: %s", type(e).__name__)
         return jsonify({"error": "Internal server error"}), 500
-    global _inferred_roles, _search_strategy
     if rec.get("status") == "READY":
         try:
-            skills = rec.get("skills_json") or []
-            if isinstance(skills, dict):
-                flat: list = []
-                for v in skills.values():
-                    if isinstance(v, list):
-                        flat.extend(v)
-                skills = flat
-            _inferred_roles = _infer_roles_from_skills(skills or [])
-            _search_strategy = {
-                "roles": _inferred_roles,
-                "locations": ["India", "Remote"],
-                "keywords": (skills or [])[:10],
-                "query": _build_search_query(_inferred_roles, skills or []),
-            }
+            _remember_resume_insights(rec.get("skills_json"))
         except Exception:
             pass
         return jsonify({"success": True, "resume": _sanitize_resume_response(rec), "status": rec.get("status")})
@@ -1444,9 +1452,7 @@ def api_master_resume_delete():
     try:
         from core.services.master_resume_service import get_master_resume_service
         rec = get_master_resume_service().remove_active(user_id=auth_service.current_user_id())
-        global _inferred_roles, _search_strategy
-        _inferred_roles = []
-        _search_strategy = {}
+        _resume_insights.pop(auth_service.current_user_id(), None)
         if not rec:
             return jsonify({"success": True, "resume": None, "status": "NONE"})
         return jsonify({"success": True, "resume": _sanitize_resume_response(rec), "status": "NONE"})
@@ -1495,13 +1501,11 @@ def _is_within(path: Path, base: Path) -> bool:
 
 @app.route("/api/profile", methods=["GET"])
 def api_profile_get():
-    """Return profile.json + inferred roles."""
-    profile_path = os.getenv("PROFILE_PATH", str(ROOT / "profile.json"))
-    if not os.path.exists(profile_path):
+    """Return this person's profile + inferred roles."""
+    profile = profile_store.load(auth_service.current_user_id())
+    if not profile:
         return jsonify({"error": "profile.json not found"}), 404
-    with open(profile_path) as f:
-        profile = json.load(f)
-    profile["inferred_roles"] = _inferred_roles or profile.get("job_preferences", {}).get("target_roles", [])
+    profile["inferred_roles"] = _inferred_roles() or profile.get("job_preferences", {}).get("target_roles", [])
     return jsonify({"success": True, "profile": profile})
 
 
@@ -1509,12 +1513,10 @@ def api_profile_get():
 def api_profile_update():
     """Update profile preferences."""
     data = request.get_json() or {}
-    profile_path = os.getenv("PROFILE_PATH", str(ROOT / "profile.json"))
-    if not os.path.exists(profile_path):
+    user_id = auth_service.current_user_id()
+    profile = profile_store.load(user_id)
+    if not profile:
         return jsonify({"error": "profile.json not found"}), 404
-
-    with open(profile_path) as f:
-        profile = json.load(f)
 
     # Merge updates
     if "target_roles" in data:
@@ -1530,8 +1532,12 @@ def api_profile_update():
     if "personal" in data:
         profile["personal"] = {**profile.get("personal", {}), **data["personal"]}
 
-    with open(profile_path, "w") as f:
-        json.dump(profile, f, indent=2)
+    try:
+        profile_store.save(user_id, profile)
+    except profile_store.ProfileStorageNotReady as e:
+        logger.error("[app] Profile not saved: %s", e)
+        return jsonify({"error": "Your preferences could not be saved: the server's database needs an update."}), 503
+    _TODAY_CACHE.pop(user_id, None)  # rank again with the new preferences
 
     return jsonify({"success": True, "profile": profile})
 
@@ -1541,14 +1547,13 @@ def api_profile_update():
 @app.route("/api/search-strategy")
 def api_search_strategy():
     """Return current search strategy derived from resume."""
-    if _search_strategy:
-        return jsonify({"success": True, "strategy": _search_strategy})
+    strategy = _resume_insights.get(auth_service.current_user_id(), {}).get("strategy")
+    if strategy:
+        return jsonify({"success": True, "strategy": strategy})
 
-    # Fallback to profile.json
-    profile_path = os.getenv("PROFILE_PATH", str(ROOT / "profile.json"))
-    if os.path.exists(profile_path):
-        with open(profile_path) as f:
-            profile = json.load(f)
+    # Fallback to the saved profile
+    profile = profile_store.load(auth_service.current_user_id())
+    if profile:
         prefs = profile.get("job_preferences", {})
         skills = profile.get("skills", {})
         all_skills = (
@@ -1694,7 +1699,7 @@ def api_paste_post():
                 db._put_conn(conn)
             if row:
                 out["job_id"], out["real_score"] = row[0], row[1]
-            _TODAY_CACHE.pop("ranked", None)
+            _TODAY_CACHE.clear()  # the new job is in everyone's library
         return jsonify(out)
     except Exception as e:
         logger.error("Paste post failed: %s", e, exc_info=True)
@@ -1790,10 +1795,7 @@ def api_job_sources_test(source_id):
         profile = {}
         resume_data = None
         try:
-            profile_path = os.getenv("PROFILE_PATH", str(ROOT / "profile.json"))
-            if os.path.exists(profile_path):
-                with open(profile_path) as f:
-                    profile = json.load(f)
+            profile = profile_store.load()
             resume_data = _active_resume_record() or get_db().get_resume_data()
         except Exception:
             pass
@@ -2434,7 +2436,8 @@ def api_job_detail(job_id):
                 match_json = json.dumps(match_details)
             except Exception:
                 match_details = json.loads(match_json)
-            get_db().update_job_match(job_id, match_json, fit_score=_writeback_fit_score(job, _stale_details, int(analysis.final_score)))
+            if _can_save_matches():
+                get_db().update_job_match(job_id, match_json, fit_score=_writeback_fit_score(job, _stale_details, int(analysis.final_score)))
         except Exception as e:
             logger.warning("Background match failed for job %s: %s", job_id, e)
             if _stale_details is not None:
@@ -2579,7 +2582,8 @@ def api_job_match(job_id):
             except Exception:
                 baseline = json.loads(match_json)
             try:
-                get_db().update_job_match(job_id, match_json, fit_score=_writeback_fit_score(job, _stale_baseline, int(analysis.final_score)))
+                if _can_save_matches():
+                    get_db().update_job_match(job_id, match_json, fit_score=_writeback_fit_score(job, _stale_baseline, int(analysis.final_score)))
             except Exception:
                 pass
         except Exception as e:
@@ -2798,7 +2802,7 @@ def _ranked_feed(company=None):
         )
         items.append((job_id, pri, job, baseline, mr))
 
-    if pending_writes:
+    if pending_writes and _can_save_matches():
         try:
             get_db().update_job_matches(pending_writes)
         except Exception as e:
@@ -2906,7 +2910,7 @@ def api_followups_sync():
         return jsonify({"success": False, "error": "Could not check Gmail. Reconnect Gmail in Settings and try again."}), 502
 
 
-_TODAY_CACHE: dict = {}
+_TODAY_CACHE: dict = {}  # {user_id: (time, ranked jobs)}
 _TODAY_TTL = 600
 
 
@@ -2922,15 +2926,14 @@ def api_today():
         # Ranking takes a few seconds (Neon round trips plus scoring every job), so keep
         # it for 10 minutes; applications are re-read on every call so an applied job drops at once.
         refresh = request.args.get("refresh") == "1"
-        cached = _TODAY_CACHE.get("ranked")
+        user_id = auth_service.current_user_id()
+        cached = _TODAY_CACHE.get(user_id)
         if refresh or not cached or time.time() - cached[0] > _TODAY_TTL:
-            _TODAY_CACHE["ranked"] = cached = (time.time(), _ranked_feed()[0])
+            _TODAY_CACHE[user_id] = cached = (time.time(), _ranked_feed()[0])
         ranked = cached[1]
         resume_skills = None
         try:
-            from core.services.fit_rules import fit_context
-            _p, _resume, _m = fit_context()
-            parsed = _resume.get("parsed_json") or {}
+            parsed = (_active_resume_record() or get_db().get_resume_data() or {}).get("parsed_json") or {}
             if isinstance(parsed, str):
                 parsed = json.loads(parsed)
             resume_skills = parsed.get("skills") or []
@@ -3353,8 +3356,10 @@ def api_application_interviews(app_id):
         try:
             from core.services.interview_store_service import get_interview_store_service
             svc = get_interview_store_service()
-            items = svc.list_for_application(app_id)
+            items = svc.list_for_application(app_id, user_id=auth_service.current_user_id())
             return jsonify({"success": True, "interviews": items})
+        except NotFoundError as e:
+            return jsonify({"error": str(e)}), 404
         except Exception as e:
             logger.error("List interviews failed: %s", e, exc_info=True)
             return jsonify({"error": "Internal server error"}), 500
@@ -3368,8 +3373,10 @@ def api_application_interviews(app_id):
     try:
         from core.services.interview_store_service import get_interview_store_service
         svc = get_interview_store_service()
-        row = svc.create(app_id, stage=stage, scheduled_at=scheduled_at, notes=notes)
+        row = svc.create(app_id, stage=stage, scheduled_at=scheduled_at, notes=notes, user_id=auth_service.current_user_id())
         return jsonify({"success": True, "interview": row}), 201
+    except NotFoundError as e:
+        return jsonify({"error": str(e)}), 404
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
     except Exception as e:
@@ -3384,8 +3391,10 @@ def api_interview_complete(interview_id):
     try:
         from core.services.interview_store_service import get_interview_store_service
         svc = get_interview_store_service()
-        row = svc.complete(interview_id, notes=notes)
+        row = svc.complete(interview_id, notes=notes, user_id=auth_service.current_user_id())
         return jsonify({"success": True, "interview": row})
+    except NotFoundError as e:
+        return jsonify({"error": str(e)}), 404
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
     except Exception as e:
@@ -3398,8 +3407,10 @@ def api_interview_cancel(interview_id):
     try:
         from core.services.interview_store_service import get_interview_store_service
         svc = get_interview_store_service()
-        row = svc.cancel(interview_id)
+        row = svc.cancel(interview_id, user_id=auth_service.current_user_id())
         return jsonify({"success": True, "interview": row})
+    except NotFoundError as e:
+        return jsonify({"error": str(e)}), 404
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
     except Exception as e:
@@ -3427,8 +3438,10 @@ def api_application_followups(app_id):
         try:
             from core.services.follow_up_service import get_follow_up_service
             svc = get_follow_up_service()
-            items = svc.list_for_application(app_id)
+            items = svc.list_for_application(app_id, user_id=auth_service.current_user_id())
             return jsonify({"success": True, "follow_ups": items})
+        except NotFoundError as e:
+            return jsonify({"error": str(e)}), 404
         except Exception as e:
             logger.error("List follow-ups failed: %s", e, exc_info=True)
             return jsonify({"error": "Internal server error"}), 500
@@ -3441,8 +3454,10 @@ def api_application_followups(app_id):
     try:
         from core.services.follow_up_service import get_follow_up_service
         svc = get_follow_up_service()
-        row = svc.create(app_id, follow_up_type=ftype, channel=channel, scheduled_at=scheduled_at, subject=subject, message_preview=preview)
+        row = svc.create(app_id, follow_up_type=ftype, channel=channel, scheduled_at=scheduled_at, subject=subject, message_preview=preview, user_id=auth_service.current_user_id())
         return jsonify({"success": True, "follow_up": row}), 201
+    except NotFoundError as e:
+        return jsonify({"error": str(e)}), 404
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
     except Exception as e:
@@ -3455,8 +3470,10 @@ def api_followup_review(follow_up_id):
     try:
         from core.services.follow_up_service import get_follow_up_service
         svc = get_follow_up_service()
-        row = svc.review(follow_up_id)
+        row = svc.review(follow_up_id, user_id=auth_service.current_user_id())
         return jsonify({"success": True, "follow_up": row})
+    except NotFoundError as e:
+        return jsonify({"error": str(e)}), 404
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
     except Exception as e:
@@ -3469,8 +3486,10 @@ def api_followup_approve(follow_up_id):
     try:
         from core.services.follow_up_service import get_follow_up_service
         svc = get_follow_up_service()
-        row = svc.approve(follow_up_id)
+        row = svc.approve(follow_up_id, user_id=auth_service.current_user_id())
         return jsonify({"success": True, "follow_up": row})
+    except NotFoundError as e:
+        return jsonify({"error": str(e)}), 404
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
     except Exception as e:
@@ -3484,8 +3503,10 @@ def api_followup_send(follow_up_id):
     try:
         from core.services.follow_up_service import get_follow_up_service
         svc = get_follow_up_service()
-        row = svc.mark_sent(follow_up_id)
+        row = svc.mark_sent(follow_up_id, user_id=auth_service.current_user_id())
         return jsonify({"success": True, "follow_up": row})
+    except NotFoundError as e:
+        return jsonify({"error": str(e)}), 404
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
     except Exception as e:
@@ -3641,7 +3662,8 @@ def api_analytics():
             strong_matches = cur.fetchone()[0] or 0
             # Phase 26: Ready to Send is existing application backlog, not jobs table draft
             try:
-                cur.execute("SELECT count(*) FROM applications WHERE current_state = 'READY_TO_APPLY'")
+                cur.execute("SELECT count(*) FROM applications WHERE current_state = 'READY_TO_APPLY' "
+                            "AND user_id IS NOT DISTINCT FROM %s", (auth_service.current_user_id(),))
                 drafted = cur.fetchone()[0] or 0
             except Exception:
                 try:
@@ -3650,8 +3672,7 @@ def api_analytics():
                     pass
                 cur.execute("SELECT count(*) FROM jobs WHERE status IN ('sent','draft','ready')")
                 drafted = cur.fetchone()[0] or 0
-            cur.execute("SELECT count(*) FROM jobs WHERE status = 'sent'")
-            submitted = cur.fetchone()[0] or 0
+            submitted = db.sent_count(conn=conn)
             cur.execute("SELECT count(*) FROM recruiters")
             recruiters_found = cur.fetchone()[0] or 0
             cur.execute("SELECT COALESCE(AVG(COALESCE(fit_score, 0)), 0) FROM jobs")
@@ -3783,7 +3804,7 @@ def api_feedback():
         try:
             from core.services.feedback_service import get_feedback_service
             app_id = request.args.get("application_id", type=int)
-            items = get_feedback_service().list(application_id=app_id)
+            items = get_feedback_service().list(application_id=app_id, user_id=auth_service.current_user_id())
             return jsonify({"success": True, "feedback": items})
         except Exception as e:
             logger.error("List feedback failed: %s", e, exc_info=True)
@@ -3791,8 +3812,10 @@ def api_feedback():
     data = request.get_json(silent=True) or {}
     try:
         from core.services.feedback_service import get_feedback_service
-        row = get_feedback_service().create(application_id=data.get("application_id"), job_id=data.get("job_id"), signal_type=data.get("signal_type"), value=data.get("value"))
+        row = get_feedback_service().create(application_id=data.get("application_id"), job_id=data.get("job_id"), signal_type=data.get("signal_type"), value=data.get("value"), user_id=auth_service.current_user_id())
         return jsonify({"success": True, "feedback": row}), 201
+    except NotFoundError as e:
+        return jsonify({"error": str(e)}), 404
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
     except Exception as e:
@@ -3965,11 +3988,7 @@ def api_copilot_chat():
         job_id = data.get("job_id")
 
         # Load profile context
-        profile_path = os.getenv("PROFILE_PATH", str(ROOT / "profile.json"))
-        profile = {}
-        if os.path.exists(profile_path):
-            with open(profile_path) as f:
-                profile = json.load(f)
+        profile = profile_store.load(auth_service.current_user_id())
 
         # Enhance with resume data
         resume_data = _active_resume_record() or get_db().get_resume_data()
@@ -4241,10 +4260,6 @@ def api_gmail_disconnect():
 def api_setup_status():
     """Return setup completion status for onboarding wizard."""
     resume_dir = ROOT / "resume"
-    resume_uploaded = any(
-        (resume_dir / name).exists()
-        for name in ["master_resume.pdf", "master_resume.docx", "master_resume.txt"]
-    )
 
     resume_data = None
     try:
@@ -4253,6 +4268,11 @@ def api_setup_status():
         pass
 
     resume_parsed = bool(resume_data and resume_data.get("parse_status") == "success")
+    if ai_keys.current_user() is None:
+        resume_uploaded = any((resume_dir / name).exists()
+                              for name in ["master_resume.pdf", "master_resume.docx", "master_resume.txt"])
+    else:  # those files are from before accounts, not this person's
+        resume_uploaded = bool(resume_data)
 
     # Any one AI provider key (yours from Settings, or the server's) is enough.
     groq_ok = any(ai_keys.get_key(p) for p in ai_keys.PROVIDERS)
