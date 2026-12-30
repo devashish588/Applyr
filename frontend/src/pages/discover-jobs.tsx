@@ -10,8 +10,8 @@ import { Pagination } from "@/components/ui/pagination"
 import { useDashboard } from "@/hooks/use-dashboard"
 import { runPipeline, pasteJD } from "@/api/pipeline"
 import { cn, sanitizeCompany, scoreColor, scoreBgColor, scoreLabel, statusLabel, statusColor, truncate } from "@/lib/utils"
-import { useQuery } from "@tanstack/react-query"
-import { fetchJobSourcesForJob } from "@/api/job_sources"
+import { FoundOn } from "@/components/jobs/found-on"
+import { JobSources } from "@/components/jobs/job-sources"
 import { DISCOVER_FILTER_KEYS } from "@/api/jobs"
 import { PriorityBadge } from "@/components/ui/priority-badge"
 import { MatchScore } from "@/components/ui/match-score"
@@ -448,8 +448,8 @@ function JobCard({ job, index, isSelected, onSelect }: { job: Job; index: number
         <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 whitespace-nowrap text-[11px] text-text-faint">
           <span className="flex min-w-0 max-w-[280px] items-center gap-1" title={job.location || "Remote"}><MapPin className="h-2.5 w-2.5 shrink-0" /><span className="truncate">{job.location || "Remote"}</span></span>
           <span>·</span>
-          <span>{job.source || "web"}</span>
-          {(() => { const ago = postedAgo(job.posted_at || job.scraped_at); return ago ? <><span>·</span><span title={job.posted_at ? "Posted" : "Found by Applyr"}>{job.posted_at ? "posted " : "found "}{ago}</span></> : null })()}
+          <FoundOn value={job.found_on} />
+          {(() => { const ago = postedAgo(job.posted_at || (job.found_on?.first_seen ? null : job.scraped_at)); return ago ? <><span>·</span><span title={job.posted_at ? "Posted" : "Found by Applyr"}>{job.posted_at ? "posted " : "found "}{ago}</span></> : null })()}
           {(() => { const kind = jobKind(job); return kind ? (
             <span className={cn("rounded-md px-1.5 py-0.5 text-[9px] font-medium",
               kind === "internship" ? "bg-amber/[0.08] text-amber" : "bg-green/[0.08] text-green")}>
@@ -561,14 +561,13 @@ function JobDetailPanel({ job, match, onClose }: { job: Job; match: MatchDetails
           <h2 className="mt-1 text-[20px] font-semibold tracking-tight">{job.title}</h2>
           <div className="mt-2 flex items-center gap-3 text-[11px] text-text-faint">
             <span className="inline-flex items-center gap-1"><MapPin className="h-2.5 w-2.5" />{job.location || "Remote"}</span>
-            <span className="rounded-md bg-white/[0.04] px-2 py-0.5 text-[10px] font-medium">{job.source}</span>
+            <FoundOn value={job.found_on} />
             {job.url && (
               <a href={job.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-accent-sub/80 transition-colors hover:text-accent-sub">
                 <ExternalLink className="h-2.5 w-2.5" /> View Posting
               </a>
             )}
           </div>
-          <JobAttribution jobId={job.id} />
           <button onClick={() => { if (!hideMut.isPending) hideMut.mutate({ jobId: job.id, hide: true }) }} disabled={hideMut.isPending} title="Hide job from active discovery (reversible)" className="mt-2 rounded-lg border border-border px-2.5 py-1 text-[11px] text-text-faint transition-colors hover:text-text-secondary disabled:opacity-40">{hideMut.isPending ? "Hiding…" : "Hide job"}</button>
         </div>
 
@@ -655,8 +654,12 @@ function JobDetailPanel({ job, match, onClose }: { job: Job; match: MatchDetails
             {match?.explanation && <p className="mt-3 text-[12px] text-text-muted leading-relaxed">{match.explanation}</p>}
           </div>
 
-          {/* Source Attribution (33.1-33.3,33.10) */}
-          <JobAttributionDetailed jobId={job.id} />
+          {job.found_on?.first_seen && (
+            <div className="rounded-xl border border-border bg-surface p-4">
+              <div className="mb-2 text-[10px] font-medium uppercase tracking-wider text-text-faint">Where it was found</div>
+              <JobSources jobId={job.id} />
+            </div>
+          )}
 
           {/* Proof Pack / Outreach */}
           <div className="rounded-xl border border-border bg-surface p-4">
@@ -684,42 +687,6 @@ function JobDetailPanel({ job, match, onClose }: { job: Job; match: MatchDetails
           </div>
         </aside>
       </div>
-    </div>
-  )
-}
-
-function JobAttribution({ jobId }: { jobId: number }) {
-  const { data } = useQuery({ queryKey: ["job-sources", jobId], queryFn: () => fetchJobSourcesForJob(jobId), enabled: !!jobId })
-  if (!data || data.count < 2) return null
-  return <div className="mt-1 text-[10px] text-text-faint">Discovered via {data.count} sources: {data.sources.slice(0,3).map(s=> s.host).join(", ")}</div>
-}
-
-function JobAttributionDetailed({ jobId }: { jobId: number }) {
-  const { data } = useQuery({ queryKey: ["job-sources", jobId], queryFn: () => fetchJobSourcesForJob(jobId), enabled: !!jobId })
-  if (!data) return null
-  const sources = data.sources || []
-  const primary = data.primary
-  return (
-    <div className="rounded-xl border border-border bg-surface p-4">
-      <div className="text-[10px] font-medium uppercase tracking-wider text-text-faint">Discovered via {sources.length || 1} source{sources.length===1?"":"s"} (33.1)</div>
-      {sources.length ? (
-        <div className="mt-2 space-y-1">
-          {sources.map((s:any)=> (
-            <div key={s.source_id} className="flex items-center justify-between rounded bg-white/[0.01] px-2 py-1 border border-border/30 text-[11px]">
-              <span className="truncate">{s.name || s.host} • {s.mode} • {s.host}</span>
-              <a href={s.url} target="_blank" rel="noopener noreferrer" className="shrink-0 text-accent-sub text-[10px]">Open</a>
-            </div>
-          ))}
-        </div>
-      ) : <div className="mt-2 text-[11px] text-text-muted">Primary: {primary?.source || "unknown"} <a href={primary?.url} target="_blank" rel="noopener noreferrer" className="ml-1 text-accent-sub">View</a></div>}
-      {primary?.best_application_url && primary.best_application_url !== primary?.url && (
-        <div className="mt-3 rounded bg-emerald-500/10 border border-emerald-500/20 p-2 text-[11px]">
-          <div className="font-medium text-emerald-400">★ Best Application Source</div>
-          <div className="text-text-muted">Official employer application</div>
-          <a href={primary.best_application_url} target="_blank" rel="noopener noreferrer" className="text-accent-sub">{primary.best_application_url}</a>
-        </div>
-      )}
-      {sources.length>1 && <div className="mt-2 text-[10px] text-text-faint">Found on {sources.length} sources — one canonical opportunity</div>}
     </div>
   )
 }

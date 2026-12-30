@@ -25,6 +25,7 @@ export default function SettingsPage() {
   const qc = useQueryClient()
   const { data: jobSourcesData } = useQuery({ queryKey: ["job-sources"], queryFn: fetchJobSources })
   const { data: healthData } = useQuery({ queryKey: ["job-sources-health"], queryFn: fetchJobSourcesHealth })
+  const canEdit = !!jobSourcesData?.can_edit
   const [newUrl, setNewUrl] = useState("")
   const [newName, setNewName] = useState("")
   const [testResults, setTestResults] = useState<Record<string, any>>({})
@@ -221,13 +222,13 @@ export default function SettingsPage() {
               <Globe className="h-3.5 w-3.5 text-accent" /> Job Sources — Independent Discovery
             </div>
             <p className="text-[11px] text-text-muted">Configured sources are executed independently per run. Each shows adapter (Search/GenericHTML/RSS/JSON/ATS) and health (SUCCESS/NO_RESULTS/TIMEOUT/HTTP_ERROR/BLOCKED/ROBOTS_DISALLOWED/...). No silent fallback — failures are visible here and on Pipeline Status.</p>
-            <div className="flex gap-2">
+            {canEdit ? <div className="flex gap-2">
               <input value={newUrl} onChange={(e) => setNewUrl(e.target.value)} placeholder="https://company.com/careers or https://boards.greenhouse.io/company or https://.../feed.xml" className="h-8 flex-1 rounded-lg border border-border bg-white/[0.02] px-3 text-xs text-text-primary outline-none focus:border-accent/60 placeholder:text-text-faint" />
               <input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Name (optional)" className="h-8 w-36 rounded-lg border border-border bg-white/[0.02] px-3 text-xs text-text-primary outline-none focus:border-accent/60 placeholder:text-text-faint" />
               <Button size="sm" className="h-8 text-xs gap-1.5" disabled={!newUrl.trim() || createMut.isPending} onClick={() => createMut.mutate({ url: newUrl.trim(), name: newName.trim() || undefined })}>
                 <Plus className="h-3.5 w-3.5" /> Add Source
               </Button>
-            </div>
+            </div> : jobSourcesData && <p className="text-[11px] text-text-faint">Only the owner of this Applyr can change this list.</p>}
             {createMut.isError && <p className="text-[11px] text-coral">Failed to add source.</p>}
             <div className="space-y-1.5 pt-1 max-h-[420px] overflow-y-auto">
               {(healthData?.sources || jobSourcesData?.sources || []).map((s:any) => {
@@ -250,7 +251,7 @@ export default function SettingsPage() {
                       </div>
                     )}
                   </div>
-                    <div className="flex items-center gap-1 shrink-0">
+                    {canEdit && <div className="flex items-center gap-1 shrink-0">
                     <Button size="sm" variant="ghost" className="h-7 text-[11px] px-2" disabled={toggleMut.isPending} onClick={() => toggleMut.mutate({ id: s.id, enabled: !s.enabled })}>
                       {s.enabled ? "Disable" : "Enable"}
                     </Button>
@@ -264,7 +265,7 @@ export default function SettingsPage() {
                         <Trash2 className="h-3 w-3" />
                       </Button>
                     )}
-                  </div>
+                  </div>}
                 </div>
                 )
               })}

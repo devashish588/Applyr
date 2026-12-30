@@ -49,6 +49,7 @@ from core.services.startup_service import StartupDiscoveryService
 from core.services import auth_service
 from core.services import profile_store
 from core.services.application_service import NotFoundError
+from core.services.found_on import add_found_on, describe
 from core.ai import keys as ai_keys
 
 app = Flask(__name__)
@@ -1713,12 +1714,14 @@ def api_job_sources_list():
         objs = svc.list_sources()
         srcs = [s.to_dict() for s in objs]
         return jsonify({"success": True, "sources": srcs, "total": len(srcs),
-                        "configured": len(srcs), "enabled": sum(1 for s in objs if s.enabled)})
+                        "configured": len(srcs), "enabled": sum(1 for s in objs if s.enabled),
+                        "can_edit": auth_service.is_owner(auth_service.current_user_id())})
     except Exception as e:
         logger.error("List job sources failed: %s", e, exc_info=True)
         return jsonify({"error": "Internal server error"}), 500
 
 @app.route("/api/job-sources", methods=["POST"])
+@auth_service.owner_required
 def api_job_sources_create():
     data = request.get_json() or {}
     url = (data.get("url") or "").strip()
@@ -1740,6 +1743,7 @@ def api_job_sources_create():
         return jsonify({"error": "Internal server error"}), 500
 
 @app.route("/api/job-sources/<source_id>", methods=["PUT"])
+@auth_service.owner_required
 def api_job_sources_update(source_id):
     data = request.get_json() or {}
     try:
@@ -1754,6 +1758,7 @@ def api_job_sources_update(source_id):
         return jsonify({"error": "Internal server error"}), 500
 
 @app.route("/api/job-sources/<source_id>", methods=["DELETE"])
+@auth_service.owner_required
 def api_job_sources_delete(source_id):
     try:
         from core.services.job_source_service import get_job_source_service
@@ -1767,6 +1772,7 @@ def api_job_sources_delete(source_id):
         return jsonify({"error": "Internal server error"}), 500
 
 @app.route("/api/job-sources/<source_id>/test", methods=["POST"])
+@auth_service.owner_required
 def api_job_sources_test(source_id):
     """Test a single source without inserting jobs (dry-run). Tests PRIMARY allowed mode first (010)."""
     try:
@@ -2061,6 +2067,8 @@ def api_job_sources_for_job(job_id):
             sources.append({
                 "source_id": r.get("source_id"),
                 "name": r.get("source_name"),
+                "label": describe(r)["name"],
+                "through_search": describe(r)["through_search"],
                 "host": r.get("host"),
                 "mode": r.get("mode"),
                 "adapter": r.get("adapter"),
@@ -2090,6 +2098,17 @@ def api_job_sources_for_job(job_id):
     except Exception as e:
         logger.error("Job sources for job failed: %s", e, exc_info=True)
         return jsonify({"error": "Internal server error"}), 500
+
+@app.route("/api/sources/latest-run", methods=["GET"])
+def api_sources_latest_run():
+    """What the latest discovery run read, skipped and failed to read, in plain words."""
+    try:
+        from core.services.source_status import latest_run_status
+        return jsonify({"success": True, **latest_run_status()})
+    except Exception as e:
+        logger.error("Latest run status failed: %s", e, exc_info=True)
+        return jsonify({"error": "Internal server error"}), 500
+
 
 # 33.5 / 33.6 Diversity + New Jobs
 @app.route("/api/sources/diversity", methods=["GET"])
@@ -2130,93 +2149,8 @@ def api_sources_diversity():
         return jsonify({"error": "Internal server error"}), 500
 
 
-# 33.7 Diagnostics per source
-@app.route("/api/sources/diagnostics", methods=["GET"])
-def api_sources_diagnostics():
-    """Per-source diagnostics: http, adapter, duration, listings, normalized, failure (33.7)"""
-    try:
-        from core.services.job_source_service import get_job_source_service
-        svc = get_job_source_service()
-        recent = svc.recent_source_runs(limit=50)
-        # Enrich with source url/host
-        src_map = {s.id: s for s in svc.list_sources()}
-        # Build per-run provider_attempts map from run_log summaries for enrichment (no extra subsystem)
-        run_provider_map: dict[str, dict] = {}
-        run_attrib_map: dict[str, dict] = {}
-        try:
-            db2 = get_db()
-            conn2 = db2._conn()
-            try:
-                with conn2.cursor() as cur:
-                    # Get recent run_log summaries for provider_attempts and attribution
-                    cur.execute("SELECT run_id, summary_json FROM run_log ORDER BY started_at DESC LIMIT 5")
-                    for row in cur.fetchall():
-                        rid, sj = row[0], row[1]
-                        if not sj:
-                            continue
-                        if isinstance(sj, str):
-                            import json as _j2
-                            try:
-                                sj = _j2.loads(sj)
-                            except Exception:
-                                continue
-                        # Map source_id -> provider_attempts and attribution counts
-                        for s in (sj.get("sources") or []):
-                            sid = s.get("source_id")
-                            if not sid:
-                                continue
-                            key = f"{rid}:{sid}"
-                            run_provider_map[key] = s.get("provider_attempts") or []
-                            run_attrib_map[key] = {
-                                "source_native_count": s.get("source_native_count", 0),
-                                "alternate_domain_count": s.get("alternate_domain_count", 0),
-                                "external_result_count": s.get("external_result_count", 0),
-                            }
-            finally:
-                db2._put_conn(conn2)
-        except Exception:
-            pass
-        diags = []
-        for r in recent[:20]:
-            src = src_map.get(r.get("source_id"))
-            key = f"{r.get('run_id')}:{r.get('source_id')}"
-            pa = r.get("provider_attempts")
-            if pa is None:
-                pa = run_provider_map.get(key, [])
-            attrib = run_attrib_map.get(key, {})
-            diags.append({
-                "run_id": r.get("run_id"),
-                "source_id": r.get("source_id"),
-                "host": src.host if src else r.get("source_id"),
-                "url": src.url if src else "",
-                "adapter": r.get("adapter"),
-                "mode": src.source_type.upper() if src and src.source_type else r.get("adapter","").replace("Adapter","").upper(),
-                "status": r.get("status"),
-                "failure_category": r.get("failure_category"),
-                "error": r.get("error"),
-                "jobs_found": r.get("jobs_found"),
-                "provider_raw_count": r.get("provider_raw_count", 0) if "provider_raw_count" in r else 0,
-                "llm_extracted_count": r.get("jobs_found"),
-                "site_mismatch_count": r.get("site_mismatch_count", 0) if "site_mismatch_count" in r else 0,
-                "source_native_count": attrib.get("source_native_count", 0),
-                "alternate_domain_count": attrib.get("alternate_domain_count", 0),
-                "external_result_count": attrib.get("external_result_count", 0),
-                "provider_attempts": pa,
-                "jobs_normalized": r.get("jobs_normalized"),
-                "jobs_new": r.get("jobs_new"),
-                "jobs_duplicate": r.get("jobs_duplicate"),
-                "duration_ms": r.get("duration_ms"),
-                "started_at": r.get("started_at"),
-            })
-        return jsonify({"success": True, "diagnostics": diags})
-    except Exception as e:
-        logger.error("Diagnostics failed: %s", e, exc_info=True)
-        return jsonify({"error": "Internal server error"}), 500
-
-
 
 # ── Jobs ──────────────────────────────────────────────────────────────────────
-
 @app.route("/api/jobs")
 def api_jobs():
     try:
@@ -2278,6 +2212,7 @@ def api_jobs():
         except Exception:
             for j in jobs:
                 j["company"] = _sanitize_company(j.get("company"))
+        add_found_on(jobs)
         # Phase 26: attach application_status in one batched query (no N+1)
         try:
             _enrich_jobs_with_application_status(jobs)
@@ -2427,6 +2362,7 @@ def api_job_detail(job_id):
             if _stale_details is not None:
                 match_details = _stale_details
 
+    add_found_on([job])
     # Phase 26: attach application_status (single job, same batched logic)
     try:
         _enrich_jobs_with_application_status([job])

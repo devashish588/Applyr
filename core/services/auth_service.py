@@ -97,6 +97,32 @@ def login_required(view_func):
     return wrapped
 
 
+def is_owner(user_id: Optional[int]) -> bool:
+    """Whether this is the owner's account: the oldest one. A local install without
+    sign-in has no accounts in use, so whoever is at the computer is the owner."""
+    if user_id is None:
+        return True
+    try:
+        with db_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT MIN(id) FROM users")
+                return cur.fetchone()[0] == user_id
+    except Exception as e:
+        logger.warning("[auth] could not check the owner, so refusing: %s", type(e).__name__)
+        return False
+
+
+def owner_required(view_func):
+    """For changes that affect everyone. Signed-out visitors are already refused
+    by the app's sign-in check wherever sign-in is required."""
+    @wraps(view_func)
+    def wrapped(*args, **kwargs):
+        if not is_owner(current_user_id()):
+            return jsonify({"success": False, "error": "Only the owner of this Applyr can change job sources"}), 403
+        return view_func(*args, **kwargs)
+    return wrapped
+
+
 # ── Connection helper (pooled connection, matches master_resume_service._conn) ──
 @contextmanager
 def db_conn(autocommit: bool = False):
