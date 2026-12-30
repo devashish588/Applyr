@@ -1,9 +1,13 @@
 # Render Blueprint — $0 deployment. Apply with "New +" → "Blueprint"
 # in the Render dashboard, pointing at this repo.
 #
-# Render's free tier covers the two always-needed pieces: the backend web
-# service (Docker, sleeps after 15 min idle, wakes on request) and the
-# frontend static site. It does NOT cover Cron Jobs: every Render cron job is
+# Render runs only the backend web service (Docker, free plan: sleeps after
+# 15 min idle, wakes on request). The frontend is on Vercel's free plan
+# (frontend/vercel.json), which forwards every /api/* request here, so the
+# browser sees one address and the sign-in cookie is an ordinary first-party
+# cookie. See docs/deploy-vercel-render.md.
+#
+# Render's free tier does NOT cover Cron Jobs: every Render cron job is
 # billed (minimum $1/month), so there is deliberately no cron service here.
 # Scheduled discovery runs from GitHub Actions instead
 # (.github/workflows/scheduled-discovery.yml), which is free for this public
@@ -37,7 +41,9 @@ services:
       - key: SCHEDULER_ENABLED
         value: "false" # scheduled discovery runs from GitHub Actions (scheduled-discovery.yml), not in-process
       - key: FRONTEND_URL
-        sync: false # set to the deployed static site's URL
+        sync: false # the Vercel address, e.g. https://applyr.vercel.app (sign-in returns here)
+      - key: PUBLIC_URL
+        sync: false # the same Vercel address: Google's sign-in callbacks go to PUBLIC_URL/api/...
       - key: GOOGLE_CLIENT_ID
         sync: false
       - key: GOOGLE_CLIENT_SECRET
@@ -45,7 +51,7 @@ services:
       - key: SESSION_COOKIE_SECURE
         value: "true"
       - key: SESSION_COOKIE_SAMESITE
-        value: "None" # frontend (static site) and backend (web service) are different origins on Render
+        value: "Lax" # Vercel forwards /api here, so frontend and API share one origin
       - key: TAVILY_API_KEY
         sync: false # search-based job sources and contact lookup record AUTH and return nothing without it
       - key: GROQ_API_KEY
@@ -55,13 +61,3 @@ services:
       - key: GEMINI_API_KEY
         sync: false
 
-  - type: web
-    name: applyr-frontend
-    runtime: static
-    buildCommand: npm ci && npm run build
-    staticPublishPath: ./dist
-    rootDir: frontend
-    plan: free
-    envVars:
-      - key: VITE_API_URL
-        sync: false # set to the backend web service's URL (frontend/src/api/client.ts reads this)
