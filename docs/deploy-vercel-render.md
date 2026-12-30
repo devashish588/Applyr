@@ -97,9 +97,10 @@ Open the Vercel address, sign in with Google, and load Today. Then run
 - **Uploaded resume files don't survive a restart.** Render's free plan has no
   permanent disk. The parsed resume lives in Neon, so Today keeps working;
   only re-parsing or downloading the original file needs a fresh upload.
-- **Rate limiting sees one address.** The backend limits requests per client
-  address, and behind Vercel and Render's own proxy every visitor arrives from
-  a proxy address. For a personal install that is harmless.
+- **Signed-out visitors share one rate limit.** Signed-in people each have their
+  own. Signed-out requests are limited by address, and behind Vercel and
+  Render's own proxy every visitor arrives from a proxy address, so sign-in is
+  limited to 20 attempts an hour for everyone together.
 - **The Firebase + Cloud Run deploy** (`docs/deploy-firebase-cloud-run.md`)
   still exists for anyone with a billing account. Its workflow skips itself
   unless the GCP variables are set, so it does nothing here.

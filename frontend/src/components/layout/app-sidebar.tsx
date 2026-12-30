@@ -26,7 +26,7 @@ const navItems: { path: string; icon: React.ElementType; label: string; also?: s
 export function AppSidebar() {
   const navigate = useNavigate()
   const { collapsed, toggleSidebar } = useLayoutStore()
-  const { data: status } = useSystemStatus()
+  const { data: status, isPending } = useSystemStatus()
   const location = useLocation()
   const isOnline = status?.status === "online"
 
@@ -130,10 +130,10 @@ export function AppSidebar() {
           <div
             className={cn(
               "h-[6px] w-[6px] rounded-full",
-              isOnline ? "bg-green/70 shadow-[0_0_6px] shadow-green/30" : "bg-red/70 shadow-[0_0_6px] shadow-red/30"
+              isPending ? "bg-text-faint" : isOnline ? "bg-green/70 shadow-[0_0_6px] shadow-green/30" : "bg-red/70 shadow-[0_0_6px] shadow-red/30"
             )}
           />
-          {!collapsed && <span className="text-text-faint">{isOnline ? "Connected" : "Offline"}</span>}
+          {!collapsed && <span className="text-text-faint">{isPending ? "Connecting…" : isOnline ? "Connected" : "Offline"}</span>}
         </div>
         <button
           onClick={toggleSidebar}

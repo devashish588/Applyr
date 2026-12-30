@@ -4,7 +4,7 @@ Singleton scheduler with enable/disable, non-blocking run locking,
 cross-process ownership, periodic stuck-run recovery, and structured
 run records. Safe for single-user local deployment.
 
-Locking: pg_try_advisory_lock (non-blocking)
+Locking: core/services/run_claim.py (non-blocking, shared with the web app)
 Ownership: PostgreSQL scheduler_owner table (cross-process)
 Recovery: Periodic thread while scheduler is alive
 """
@@ -41,7 +41,6 @@ STUCK_RUN_TIMEOUT_MINUTES = int(os.getenv("SCHEDULER_STUCK_TIMEOUT_MINUTES", "30
 RECOVERY_INTERVAL_SECONDS = int(os.getenv("SCHEDULER_RECOVERY_INTERVAL_SECONDS", "300"))
 MAX_RUN_HISTORY = 50
 SCHEDULER_OWNERSHIP_KEY = 42  # advisory lock key for scheduler ownership
-RUN_LOCK_KEY = 43             # advisory lock key for run locking
 
 
 _hostaddr_cache = None
@@ -145,7 +144,7 @@ class SchedulerService:
     Singleton scheduler service.
 
     - Cross-process ownership via PostgreSQL (scheduler_owner table)
-    - Non-blocking run locking via pg_try_advisory_lock
+    - Non-blocking run locking via run_claim
     - Periodic stuck-run recovery while scheduler is alive
     - Respects SCHEDULER_ENABLED env var
     - Uses Asia/Kolkata timezone (09:00, 12:00, 15:00, 18:00)
@@ -397,7 +396,7 @@ class SchedulerService:
         run_id = f"run_{uuid.uuid4().hex[:12]}"
         logger.info("Pipeline triggered: %s", run_id)
 
-        lock_acquired = self._acquire_run_lock(run_id)
+        lock_acquired = self._acquire_run_lock(run_id, "scheduler")
         if not lock_acquired:
             logger.info("Run skipped — another run is active: %s", run_id)
             self._write_run_record(run_id, "scheduler", "SKIPPED")
@@ -405,8 +404,6 @@ class SchedulerService:
 
         self._running = True
         self._last_run_id = run_id
-        started_at = _now()
-        self._write_run_record(run_id, "scheduler", "RUNNING", started_at=started_at)
 
         try:
             from pipeline.orchestrator import Orchestrator
@@ -450,53 +447,19 @@ class SchedulerService:
 
         finally:
             self._running = False
-            self._release_run_lock()
 
     # ── Run locking (non-blocking) ──────────────────────────────────────────
 
-    def _acquire_run_lock(self, run_id: str) -> bool:
-        """Non-blocking try to acquire run lock via pg_try_advisory_lock."""
-        conn = _conn()
-        try:
-            with conn.cursor() as cur:
-                # Check for existing RUNNING runs first
-                cur.execute(
-                    "SELECT id FROM run_log WHERE status = 'RUNNING' AND run_id != %s LIMIT 1",
-                    (run_id,),
-                )
-                if cur.fetchone():
-                    return False
+    def _acquire_run_lock(self, run_id: str, triggered_by: str = "manual") -> bool:
+        """Record run_id as the active run. False if another is active or the database fails.
 
-                # Non-blocking advisory lock
-                cur.execute("SELECT pg_try_advisory_lock(%s)", (RUN_LOCK_KEY,))
-                result = cur.fetchone()
-                if result and result[0]:
-                    return True
-                return False
+        Finishing the run (any terminal status) frees the way for the next one."""
+        from core.services.run_claim import claim_run
+        try:
+            return claim_run(run_id, triggered_by, status="RUNNING")
         except Exception as e:
-            try:
-                conn.rollback()
-            except Exception:
-                pass
             logger.error("Run lock acquire failed: %s", _sanitize_error(str(e)))
             return False
-        finally:
-            try:
-                conn.close()
-            except Exception:
-                pass
-
-    def _release_run_lock(self):
-        """Release run advisory lock."""
-        conn = _conn()
-        try:
-            with conn.cursor() as cur:
-                cur.execute("SELECT pg_advisory_unlock(%s)", (RUN_LOCK_KEY,))
-            conn.commit()
-        except Exception:
-            conn.rollback()
-        finally:
-            conn.close()
 
     # ── Periodic stuck-run recovery ──────────────────────────────────────────
 
@@ -520,29 +483,14 @@ class SchedulerService:
             self._stop_recovery.wait(timeout=RECOVERY_INTERVAL_SECONDS)
 
     def _recover_stuck_runs(self, _conn_obj=None):
-        """Mark old RUNNING runs as TIMED_OUT.
-
-        Phase 37: matches persisted status case-insensitively — the
-        orchestrator writes lowercase `running` while historical scheduler
-        rows may hold uppercase `RUNNING`. Stored rows are never rewritten
-        by the matcher itself; only genuinely stuck rows are transitioned.
-        """
+        """Close runs whose process died, by the rule in run_claim."""
+        from core.services.run_claim import expire_dead_runs
         should_close = _conn_obj is None
         conn = _conn_obj if _conn_obj is not None else _conn()
         try:
             with conn.cursor() as cur:
-                threshold = (datetime.now(timezone.utc) - timedelta(minutes=STUCK_RUN_TIMEOUT_MINUTES)).isoformat()
-                cur.execute(
-                    """UPDATE run_log
-                       SET status = 'TIMED_OUT', finished_at = %s,
-                           error_summary = 'Run exceeded timeout and was recovered'
-                        WHERE LOWER(status) = 'running' AND started_at < %s""",
-                    (_now(), threshold),
-                )
-                count = cur.rowcount
-                conn.commit()
-                if count > 0:
-                    logger.info("Recovered %d stuck run(s)", count)
+                expire_dead_runs(cur)
+            conn.commit()
         except Exception as e:
             try:
                 conn.rollback()
@@ -658,14 +606,12 @@ class SchedulerService:
         """Manually trigger a pipeline run. Returns run_id, or empty if locked."""
         run_id = f"run_{uuid.uuid4().hex[:12]}"
 
-        lock_acquired = self._acquire_run_lock(run_id)
+        lock_acquired = self._acquire_run_lock(run_id, triggered_by)
         if not lock_acquired:
             return ""
 
         self._running = True
         self._last_run_id = run_id
-        started_at = _now()
-        self._write_run_record(run_id, triggered_by, "RUNNING", started_at=started_at)
 
         # Copy the caller's context so a run started from the web keeps that user's AI keys.
         import contextvars
@@ -716,7 +662,6 @@ class SchedulerService:
             self._send_failure_alert(run_id, error_summary)
         finally:
             self._running = False
-            self._release_run_lock()
 
     def _send_failure_alert(self, run_id: str, error_summary: Optional[str]):
         """Best-effort notification on a failed discovery run — a broken

@@ -277,12 +277,9 @@ class TestCrashReplay:
         rows = _query("SELECT status FROM run_log WHERE run_id=%s", (run_id,))
         assert rows[0]["status"] == "TIMED_OUT"
         # New run should be able to acquire lock now
-        from ui.app import _try_acquire_pipeline_lock
+        from core.services.run_claim import claim_run
         new_id = f"run_{uuid.uuid4().hex[:6]}"
-        assert _try_acquire_pipeline_lock(new_id) is True
-        # Cleanup
-        from ui.app import _release_pipeline_lock
-        _release_pipeline_lock()
+        assert claim_run(new_id, "test") is True
 
 class TestRunAuthority:
     def test_run_log_is_authoritative(self):

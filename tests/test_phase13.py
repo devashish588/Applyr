@@ -240,7 +240,6 @@ class TestNonBlockingLock:
         svc._update_run_record(run_id1, status="SUCCEEDED", finished_at=datetime.now(timezone.utc).isoformat())
 
         assert svc._acquire_run_lock(run_id2) is True
-        svc._release_run_lock()
 
 
 # ── CROSS-PROCESS OWNERSHIP (BLOCKER 2) ────────────────────────────────────
@@ -869,4 +868,4 @@ class TestManualTrigger:
         with patch.object(svc, '_execute_manual_run'):
             run_id = svc.trigger_run(triggered_by="manual")
             assert run_id != ""
-            svc._release_run_lock()
+            assert svc.trigger_run(triggered_by="manual") == ""

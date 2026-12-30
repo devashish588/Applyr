@@ -32,6 +32,7 @@ from flask import Flask, Response, jsonify, request, session, redirect, stream_w
 from flask_cors import CORS
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
+from markupsafe import escape
 from werkzeug.utils import secure_filename
 from psycopg2.extras import RealDictCursor
 
@@ -88,8 +89,15 @@ def public_base_url() -> str:
     own host is the Cloud Run URL, so OAuth redirects use PUBLIC_URL when set."""
     return (os.getenv("PUBLIC_URL", "").strip() or request.host_url).rstrip("/")
 
+def _rate_limit_key() -> str:
+    """Signed-in people each get their own limits. Everyone reaches us through the
+    same proxies, so an address alone would make all of them share one."""
+    uid = auth_service.current_user_id()
+    return f"user:{uid}" if uid is not None else get_remote_address()
+
+
 limiter = Limiter(
-    get_remote_address,
+    _rate_limit_key,
     app=app,
     default_limits=["200 per hour"],
     storage_uri="memory://",
@@ -166,46 +174,59 @@ def healthz():
     return jsonify({"status": "ok"}), 200
 
 
+def _frontend_url() -> str:
+    return os.getenv("FRONTEND_URL", "http://localhost:5173").rstrip("/")
+
+
+def _sign_in_stopped(reason: str):
+    """Back to the app's sign-in page, which explains the reason: cancelled, expired, busy or failed."""
+    return redirect(f"{_frontend_url()}/?signin={reason}")
+
+
 @app.route("/api/auth/login")
-@limiter.limit("20 per hour")
+@limiter.limit("20 per hour", on_breach=lambda _limit: _sign_in_stopped("busy"))
 def auth_login():
-    flow = auth_service.build_auth_flow()
-    authorization_url, state = flow.authorization_url(
-        access_type="offline", include_granted_scopes="true", prompt="select_account"
-    )
+    try:
+        flow = auth_service.build_auth_flow()
+        authorization_url, state = flow.authorization_url(
+            access_type="offline", include_granted_scopes="true", prompt="select_account"
+        )
+    except Exception:
+        logger.exception("[auth] Could not start Google sign-in")
+        return _sign_in_stopped("failed")
     session["oauth_state"] = state
     session["oauth_code_verifier"] = getattr(flow.oauth2session, "_code_verifier", None)
     return redirect(authorization_url)
 
 
 @app.route("/api/auth/callback")
-@limiter.limit("20 per hour")
+@limiter.limit("20 per hour", on_breach=lambda _limit: _sign_in_stopped("busy"))
 def auth_callback():
     state = session.get("oauth_state")
     if not state or request.args.get("state") != state:
-        return jsonify({"error": "Invalid OAuth state"}), 400
+        return _sign_in_stopped("expired")
+    if request.args.get("error") == "access_denied":
+        return _sign_in_stopped("cancelled")
     code = request.args.get("code")
     if not code:
-        return jsonify({"error": "No authorization code received"}), 400
+        return _sign_in_stopped("failed")
     try:
         flow = auth_service.build_auth_flow(state=state)
         flow.oauth2session._code_verifier = session.get("oauth_code_verifier")
         flow.fetch_token(code=code)
         claims = auth_service.verify_id_token(flow.credentials.id_token)
+        with auth_service.db_conn() as conn:
+            user_id = auth_service.upsert_user(
+                conn, google_sub=claims["sub"], email=claims.get("email", ""), name=claims.get("name")
+            )
+            conn.commit()
     except Exception:
         logger.exception("[auth] Google OAuth callback failed")
-        return jsonify({"error": "Login failed"}), 400
-
-    with auth_service.db_conn() as conn:
-        user_id = auth_service.upsert_user(
-            conn, google_sub=claims["sub"], email=claims.get("email", ""), name=claims.get("name")
-        )
-        conn.commit()
+        return _sign_in_stopped("failed")
 
     session.clear()
     session["user_id"] = user_id
-    frontend_url = os.getenv("FRONTEND_URL", "http://localhost:5173")
-    return redirect(frontend_url)
+    return redirect(_frontend_url())
 
 
 @app.route("/api/auth/logout", methods=["POST"])
@@ -215,17 +236,20 @@ def auth_logout():
 
 
 @app.route("/api/auth/me")
+@limiter.exempt  # every visitor's page asks this first
 def auth_me():
+    # login_required tells the page a signed-out visitor from a local install without sign-in.
+    signed_out = {"authenticated": False, "login_required": REQUIRE_AUTH}
     user_id = auth_service.current_user_id()
     if user_id is None:
-        return jsonify({"authenticated": False}), 200
+        return jsonify(signed_out), 200
     with auth_service.db_conn() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("SELECT id, email, name, llm_provider FROM users WHERE id=%s", (user_id,))
             row = cur.fetchone()
     if not row:
         session.clear()
-        return jsonify({"authenticated": False}), 200
+        return jsonify(signed_out), 200
     return jsonify({"authenticated": True, "user": dict(row)})
 
 
@@ -937,9 +961,6 @@ def _run_pipeline_thread(run_id: str, job_text: str = None, job_file: str = None
                     summary={"status": "failed",
                              "error": "worker exited without terminal state"},
                 )
-            try:
-                _release_pipeline_lock()
-            except: pass
 
     # Copy the request's context so the run keeps using the starting user's keys.
     _ctx = contextvars.copy_context()
@@ -1576,61 +1597,26 @@ def api_search_strategy():
     return jsonify({"success": False, "error": "No strategy available"}), 404
 
 
-# ── Pipeline concurrency (manual + scheduler share same lock) ───────
-PIPELINE_LOCK_KEY = 43  # same as scheduler RUN_LOCK_KEY — manual and scheduler share
+# ── Pipeline concurrency (one run at a time, shared with the scheduler) ───────
 
-def _try_acquire_pipeline_lock(run_id: str) -> bool:
-    """Non-blocking try to acquire pipeline run lock. Returns True if acquired, False if busy.
-
-    Phase 37: the active-run check matches persisted status case-insensitively
-    (orchestrator writes lowercase `running`). Stored rows are not rewritten.
-    """
-    import psycopg2
-    from core.services.application_service import _resolve_database_url
-    conn = psycopg2.connect(_resolve_database_url())
+def _claim_run(run_id: str, triggered_by: str):
+    """Record this run as the active one. Returns the error response to send if it can't start."""
+    from core.services import run_claim
     try:
-        with conn.cursor() as cur:
-            cur.execute("SELECT id FROM run_log WHERE LOWER(status) = 'running' AND run_id != %s LIMIT 1", (run_id,))
-            if cur.fetchone():
-                return False
-            cur.execute("SELECT pg_try_advisory_lock(%s)", (PIPELINE_LOCK_KEY,))
-            row = cur.fetchone()
-            if row and row[0]:
-                return True
-            return False
-    except Exception:
-        try:
-            conn.rollback()
-        except: pass
-        return False
-    finally:
-        try:
-            conn.close()
-        except: pass
-
-def _release_pipeline_lock():
-    import psycopg2
-    from core.services.application_service import _resolve_database_url
-    conn = psycopg2.connect(_resolve_database_url())
-    try:
-        with conn.cursor() as cur:
-            cur.execute("SELECT pg_advisory_unlock(%s)", (PIPELINE_LOCK_KEY,))
-        conn.commit()
-    except: 
-        try: conn.rollback()
-        except: pass
-    finally:
-        try: conn.close()
-        except: pass
+        if run_claim.claim_run(run_id, triggered_by):
+            return None
+    except Exception as e:
+        logger.error("[app] Could not start run %s: %s", run_id, _sanitize_worker_error(e))
+        return jsonify({"success": False, "error": "Couldn't start discovery: the database didn't answer. Try again in a minute."}), 503
+    return jsonify({"success": False, "error": "Discovery is already running."}), 409
 
 # ── Pipeline ──────────────────────────────────────────────────────────────────
 
 @app.route("/api/run-now", methods=["POST"])
 def api_run_now():
     run_id = str(uuid.uuid4())[:8]
-    if not _try_acquire_pipeline_lock(run_id):
-        return jsonify({"success": False, "error": "Discovery is already running."}), 409
-    get_db().start_run_log(run_id, "scheduled")
+    if (refused := _claim_run(run_id, "scheduled")) is not None:
+        return refused
     _run_pipeline_thread(run_id)
     return jsonify({"success": True, "run_id": run_id})
 
@@ -1649,9 +1635,8 @@ def api_upload_jd():
     file.save(filepath)
 
     run_id = str(uuid.uuid4())[:8]
-    if not _try_acquire_pipeline_lock(run_id):
-        return jsonify({"success": False, "error": "Discovery is already running."}), 409
-    get_db().start_run_log(run_id, "upload")
+    if (refused := _claim_run(run_id, "upload")) is not None:
+        return refused
     _run_pipeline_thread(run_id, job_file=filepath)
     return jsonify({"success": True, "run_id": run_id, "filename": filename})
 
@@ -1664,9 +1649,8 @@ def api_paste_jd():
         return jsonify({"error": "JD text too short (min 30 chars)"}), 400
 
     run_id = str(uuid.uuid4())[:8]
-    if not _try_acquire_pipeline_lock(run_id):
-        return jsonify({"success": False, "error": "Discovery is already running."}), 409
-    get_db().start_run_log(run_id, "paste")
+    if (refused := _claim_run(run_id, "paste")) is not None:
+        return refused
     _run_pipeline_thread(run_id, job_text=jd_text)
     return jsonify({"success": True, "run_id": run_id})
 
@@ -4201,38 +4185,36 @@ def api_gmail_auth_url():
     return jsonify({"success": True, "auth_url": auth_url})
 
 
+def _gmail_result_page(title: str, message: str, status: int = 200):
+    """What the tab Google returns to shows. It closes itself when Gmail was connected."""
+    close = "<script>window.close()</script>" if status == 200 else ""
+    return (
+        "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width, initial-scale=1'>"
+        f"<title>{escape(title)} - Applyr</title></head>"
+        "<body style='background:#0B0D10;color:#EDEEF0;display:flex;align-items:center;justify-content:center;"
+        "min-height:100vh;margin:0;padding:24px;box-sizing:border-box;font-family:sans-serif;flex-direction:column;"
+        "gap:8px;text-align:center'>"
+        f"<h1 style='font-size:18px;margin:0'>{escape(title)}</h1>"
+        f"<p style='font-size:14px;color:#8B919A;margin:0'>{escape(message)}</p>{close}</body></html>"
+    ), status, {"Content-Type": "text/html; charset=utf-8"}
+
+
 @app.route("/api/gmail/callback", methods=["GET"])
 def api_gmail_callback():
     """Handle Gmail OAuth callback — exchange code for token."""
+    failed = "Gmail wasn't connected"
     code = request.args.get("code")
-    state = request.args.get("state")
-    error = request.args.get("error")
+    if request.args.get("error") or not code:
+        return _gmail_result_page(
+            failed, "Google didn't give Applyr access. To try again, open Settings and choose Connect Gmail.", 400)
 
-    if error:
-        return jsonify({"success": False, "error": f"Google returned error: {error}"})
-
-    if not code:
-        return jsonify({"success": False, "error": "No authorization code received"}), 400
-
-    redirect_uri = public_base_url() + "/api/gmail/callback"
-    gmail = get_gmail_service()
-    success, message = gmail.handle_callback(code, state or "", redirect_uri)
-
-    if success:
-        # Return a small HTML page that closes itself or shows success
-        return (
-            "<html><body style='background:#0a0a0f;color:#e4e4e7;display:flex;align-items:center;"
-            "justify-content:center;height:100vh;font-family:sans-serif;flex-direction:column;gap:8px;'>"
-            "<div style='font-size:40px'>✅</div>"
-            "<div style='font-size:16px;font-weight:600'>Gmail Connected</div>"
-            f"<div style='font-size:12px;color:#a1a1aa'>{message}</div>"
-            "<div style='font-size:11px;color:#71717a;margin-top:12px'>"
-            "You can close this tab and return to Applyr</div>"
-            "<script>window.close()</script>"
-            "</body></html>"
-        ), 200, {"Content-Type": "text/html; charset=utf-8"}
-    else:
-        return jsonify({"success": False, "error": message}), 500
+    success, message = get_gmail_service().handle_callback(
+        code, request.args.get("state") or "", public_base_url() + "/api/gmail/callback")
+    if not success:  # the service has logged why
+        return _gmail_result_page(
+            failed, "The link may have expired. Open Settings and choose Connect Gmail again.", 400)
+    return _gmail_result_page("Gmail connected", f"{message}. You can close this tab and return to Applyr.")
 
 
 @app.route("/api/gmail/status", methods=["GET"])
@@ -4328,7 +4310,8 @@ def api_setup_status():
 
 # ── Contact finder (core/services/contacts) ──────────────────────────────────
 from core.services.contacts.routes import bp as contacts_bp  # noqa: E402
-limiter.limit("120 per hour")(contacts_bp)
+# Not the search status: the page asks for it every 1.5 seconds while a search runs.
+limiter.limit("120 per hour", exempt_when=lambda: request.endpoint == "contacts.get_search")(contacts_bp)
 app.register_blueprint(contacts_bp)
 
 

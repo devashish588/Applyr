@@ -14,9 +14,10 @@ import { Link } from "react-router-dom"
 import { TodayShortlist } from "@/components/today/today-shortlist"
 import { FollowUpsCard } from "@/components/today/follow-ups-card"
 import { useToday } from "@/hooks/use-today"
+import { LoadError } from "@/components/ui/load-error"
 
 export default function DashboardPage() {
-  const { analytics, status, resume, email, isLoading, error } = useDashboard()
+  const { analytics, status, resume, email, isLoading, error, retry } = useDashboard()
   const { start } = usePipeline()
   const navigate = useNavigate()
 
@@ -54,10 +55,7 @@ export default function DashboardPage() {
     return (
       <>
         <Topbar title="Today" icon={<Home className="h-4 w-4" />} links={[{ to: "/analytics", label: "Analytics" }, { to: "/copilot", label: "Career Copilot" }]} />
-        <div className="p-12 max-w-md mx-auto text-center space-y-3">
-          <p className="text-sm text-text-primary">Couldn't load your dashboard.</p>
-          <p className="text-xs text-text-muted">Check your connection and try again.</p>
-        </div>
+        <LoadError what="your dashboard" onRetry={retry} />
       </>
     )
   }

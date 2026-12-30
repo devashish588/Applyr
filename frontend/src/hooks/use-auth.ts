@@ -1,4 +1,5 @@
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query"
+import { useQuery, useMutation } from "@tanstack/react-query"
+import type { AxiosError } from "axios"
 import { fetchMe, logout } from "@/api/auth"
 
 export function useAuth() {
@@ -6,15 +7,16 @@ export function useAuth() {
     queryKey: ["auth", "me"],
     queryFn: fetchMe,
     staleTime: 60000,
+    // A sleeping server times out or answers 502/503 until it is up: keep asking.
+    retry: (_count, err) => ((err as AxiosError)?.response?.status ?? 500) >= 500,
+    retryDelay: 3000,
   })
 }
 
 export function useLogout() {
-  const qc = useQueryClient()
   return useMutation({
     mutationFn: logout,
-    onSuccess: () => {
-      qc.clear()
-    },
+    // A full reload drops everything this account had on screen or in memory.
+    onSuccess: () => window.location.assign("/"),
   })
 }

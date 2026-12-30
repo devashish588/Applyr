@@ -2,6 +2,7 @@ import { BarChart3, Briefcase, Send, MessageSquare, Trophy, Filter, TrendingUp, 
 import { motion } from "framer-motion"
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell, LineChart, Line } from "recharts"
 import { Topbar } from "@/components/layout/topbar"
+import { LoadError } from "@/components/ui/load-error"
 import { Badge } from "@/components/ui"
 import { useAnalytics, useOutcomeOverview, useOutcomeInsights } from "@/hooks/use-dashboard"
 import type { Analytics } from "@/types/api"
@@ -54,7 +55,7 @@ function KpiCard({ label, value, sub, icon: Icon, semantic, emptyText }: { label
 }
 
 export default function AnalyticsPage() {
-  const { data: analytics } = useAnalytics()
+  const { data: analytics, error, refetch } = useAnalytics()
   const hasAnalytics = !!analytics
 
   const sourceData = analytics?.applications_by_source
@@ -89,6 +90,15 @@ export default function AnalyticsPage() {
     borderRadius: 10,
     fontSize: 11,
     color: "#EDEEF0",
+  }
+
+  if (error && !analytics) {
+    return (
+      <>
+        <Topbar parent={{ to: "/", label: "Today" }} title="Analytics" icon={<BarChart3 className="h-4 w-4" />} />
+        <LoadError what="analytics" onRetry={() => refetch()} />
+      </>
+    )
   }
 
   return (

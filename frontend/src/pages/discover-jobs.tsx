@@ -3,6 +3,7 @@ import { Link, useSearchParams } from "react-router-dom"
 import { Compass, MapPin, ExternalLink, Building2, EyeOff, X } from "lucide-react"
 import { motion, AnimatePresence } from "framer-motion"
 import { Topbar } from "@/components/layout/topbar"
+import { LoadError } from "@/components/ui/load-error"
 import { PastePostButton } from "@/components/jobs/paste-post"
 import { useJobDetail, useHideJob, useDiscoverJobs, DISCOVER_PAGE_SIZE } from "@/hooks/use-jobs"
 import { Pagination } from "@/components/ui/pagination"
@@ -109,7 +110,7 @@ export default function DiscoverJobsPage({ embedded = false }: { embedded?: bool
   const bigTechParam = searchParams.get("big_tech") === "1"
   const showHiddenParam = searchParams.get("show_hidden") === "1"
   const sortParam = searchParams.get("sort") || "newest"
-  const { data: result, isLoading } = useDiscoverJobs({
+  const { data: result, isLoading, error, refetch } = useDiscoverJobs({
     q: qParam, experience: expParam, page: pageParam, job_type: jobTypeParam, posted_within: postedParam,
     location: locationParam, category: categoryParam, big_tech: bigTechParam, sort: sortParam === "newest" ? undefined : sortParam,
     show_hidden: showHiddenParam,
@@ -319,6 +320,8 @@ export default function DiscoverJobsPage({ embedded = false }: { embedded?: bool
             <div className="space-y-3">
               {[1, 2, 3, 4].map((i) => <div key={i} className="h-24 animate-shimmer rounded-xl" />)}
             </div>
+          ) : error && !result ? (
+            <LoadError what="jobs" onRetry={() => refetch()} />
           ) : displayJobs.length === 0 ? (
             hasActiveSearch ? (
               <div className="flex flex-col items-center justify-center gap-2 py-16 text-text-muted">
