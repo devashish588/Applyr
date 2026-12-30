@@ -46,7 +46,6 @@ def _mock_db(monkeypatch, update_side_effect=None):
     if update_side_effect is not None:
         db.update_run_log.side_effect = update_side_effect
     monkeypatch.setattr(appmod, "get_db", MagicMock(return_value=db))
-    monkeypatch.setattr(appmod, "_release_pipeline_lock", MagicMock())
     return db
 
 

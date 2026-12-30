@@ -1,5 +1,6 @@
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import type { AxiosError } from "axios"
 import { ErrorBoundary } from "@/components/error-boundary"
 import { AppLayout } from "@/components/layout/app-layout"
 import DashboardPage from "@/pages/dashboard"
@@ -19,7 +20,8 @@ import ApplicationDetailPage from "@/pages/application-detail"
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      retry: 1,
+      // Asking again right away can't fix "sign in first" or "too many requests".
+      retry: (count, err) => ![401, 429].includes((err as AxiosError)?.response?.status ?? 0) && count < 1,
       refetchOnWindowFocus: false,
       staleTime: 30000,
     },

@@ -88,8 +88,15 @@ def public_base_url() -> str:
     own host is the Cloud Run URL, so OAuth redirects use PUBLIC_URL when set."""
     return (os.getenv("PUBLIC_URL", "").strip() or request.host_url).rstrip("/")
 
+def _rate_limit_key() -> str:
+    """Signed-in people each get their own limits. Everyone reaches us through the
+    same proxies, so an address alone would make all of them share one."""
+    uid = auth_service.current_user_id()
+    return f"user:{uid}" if uid is not None else get_remote_address()
+
+
 limiter = Limiter(
-    get_remote_address,
+    _rate_limit_key,
     app=app,
     default_limits=["200 per hour"],
     storage_uri="memory://",
@@ -215,6 +222,7 @@ def auth_logout():
 
 
 @app.route("/api/auth/me")
+@limiter.exempt  # every visitor's page asks this first
 def auth_me():
     user_id = auth_service.current_user_id()
     if user_id is None:
@@ -937,9 +945,6 @@ def _run_pipeline_thread(run_id: str, job_text: str = None, job_file: str = None
                     summary={"status": "failed",
                              "error": "worker exited without terminal state"},
                 )
-            try:
-                _release_pipeline_lock()
-            except: pass
 
     # Copy the request's context so the run keeps using the starting user's keys.
     _ctx = contextvars.copy_context()
@@ -1576,61 +1581,26 @@ def api_search_strategy():
     return jsonify({"success": False, "error": "No strategy available"}), 404
 
 
-# ── Pipeline concurrency (manual + scheduler share same lock) ───────
-PIPELINE_LOCK_KEY = 43  # same as scheduler RUN_LOCK_KEY — manual and scheduler share
+# ── Pipeline concurrency (one run at a time, shared with the scheduler) ───────
 
-def _try_acquire_pipeline_lock(run_id: str) -> bool:
-    """Non-blocking try to acquire pipeline run lock. Returns True if acquired, False if busy.
-
-    Phase 37: the active-run check matches persisted status case-insensitively
-    (orchestrator writes lowercase `running`). Stored rows are not rewritten.
-    """
-    import psycopg2
-    from core.services.application_service import _resolve_database_url
-    conn = psycopg2.connect(_resolve_database_url())
+def _claim_run(run_id: str, triggered_by: str):
+    """Record this run as the active one. Returns the error response to send if it can't start."""
+    from core.services import run_claim
     try:
-        with conn.cursor() as cur:
-            cur.execute("SELECT id FROM run_log WHERE LOWER(status) = 'running' AND run_id != %s LIMIT 1", (run_id,))
-            if cur.fetchone():
-                return False
-            cur.execute("SELECT pg_try_advisory_lock(%s)", (PIPELINE_LOCK_KEY,))
-            row = cur.fetchone()
-            if row and row[0]:
-                return True
-            return False
-    except Exception:
-        try:
-            conn.rollback()
-        except: pass
-        return False
-    finally:
-        try:
-            conn.close()
-        except: pass
-
-def _release_pipeline_lock():
-    import psycopg2
-    from core.services.application_service import _resolve_database_url
-    conn = psycopg2.connect(_resolve_database_url())
-    try:
-        with conn.cursor() as cur:
-            cur.execute("SELECT pg_advisory_unlock(%s)", (PIPELINE_LOCK_KEY,))
-        conn.commit()
-    except: 
-        try: conn.rollback()
-        except: pass
-    finally:
-        try: conn.close()
-        except: pass
+        if run_claim.claim_run(run_id, triggered_by):
+            return None
+    except Exception as e:
+        logger.error("[app] Could not start run %s: %s", run_id, _sanitize_worker_error(e))
+        return jsonify({"success": False, "error": "Couldn't start discovery: the database didn't answer. Try again in a minute."}), 503
+    return jsonify({"success": False, "error": "Discovery is already running."}), 409
 
 # ── Pipeline ──────────────────────────────────────────────────────────────────
 
 @app.route("/api/run-now", methods=["POST"])
 def api_run_now():
     run_id = str(uuid.uuid4())[:8]
-    if not _try_acquire_pipeline_lock(run_id):
-        return jsonify({"success": False, "error": "Discovery is already running."}), 409
-    get_db().start_run_log(run_id, "scheduled")
+    if (refused := _claim_run(run_id, "scheduled")) is not None:
+        return refused
     _run_pipeline_thread(run_id)
     return jsonify({"success": True, "run_id": run_id})
 
@@ -1649,9 +1619,8 @@ def api_upload_jd():
     file.save(filepath)
 
     run_id = str(uuid.uuid4())[:8]
-    if not _try_acquire_pipeline_lock(run_id):
-        return jsonify({"success": False, "error": "Discovery is already running."}), 409
-    get_db().start_run_log(run_id, "upload")
+    if (refused := _claim_run(run_id, "upload")) is not None:
+        return refused
     _run_pipeline_thread(run_id, job_file=filepath)
     return jsonify({"success": True, "run_id": run_id, "filename": filename})
 
@@ -1664,9 +1633,8 @@ def api_paste_jd():
         return jsonify({"error": "JD text too short (min 30 chars)"}), 400
 
     run_id = str(uuid.uuid4())[:8]
-    if not _try_acquire_pipeline_lock(run_id):
-        return jsonify({"success": False, "error": "Discovery is already running."}), 409
-    get_db().start_run_log(run_id, "paste")
+    if (refused := _claim_run(run_id, "paste")) is not None:
+        return refused
     _run_pipeline_thread(run_id, job_text=jd_text)
     return jsonify({"success": True, "run_id": run_id})
 
@@ -4328,7 +4296,8 @@ def api_setup_status():
 
 # ── Contact finder (core/services/contacts) ──────────────────────────────────
 from core.services.contacts.routes import bp as contacts_bp  # noqa: E402
-limiter.limit("120 per hour")(contacts_bp)
+# Not the search status: the page asks for it every 1.5 seconds while a search runs.
+limiter.limit("120 per hour", exempt_when=lambda: request.endpoint == "contacts.get_search")(contacts_bp)
 app.register_blueprint(contacts_bp)
 
 
