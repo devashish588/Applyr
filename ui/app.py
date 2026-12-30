@@ -3914,37 +3914,6 @@ def api_startup_message(company: str):
         return jsonify({"success": False, "error": str(e)}), 500
 
 
-@app.route("/api/tracker", methods=["GET", "POST"])
-def api_application_tracker():
-    try:
-        if request.method == "POST":
-            data = request.get_json(silent=True) or {}
-            tracker = _startup_service.create_application_tracker_entry(data)
-            get_db().save_pipeline_event(datetime.now().isoformat(), {
-                "timestamp": datetime.now().isoformat(),
-                "agent": "application_tracker",
-                "step": "application_tracked",
-                "status": "done",
-                "message": f"Application tracked for {tracker.get('company')} - {tracker.get('role')}",
-                "output": tracker,
-            })
-            return jsonify({"success": True, "application": tracker})
-
-        items = _startup_service.get_tracker()
-        return jsonify({"success": True, "applications": items, "total": len(items)})
-    except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
-
-
-@app.route("/api/tracker/followups", methods=["GET"])
-def api_tracker_followups():
-    try:
-        items = _startup_service.get_followups_due()
-        return jsonify({"success": True, "applications": items, "total": len(items)})
-    except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
-
-
 @app.route("/api/candidate/intelligence", methods=["GET"])
 def api_candidate_intelligence():
     """Return canonical Candidate Intelligence profile."""

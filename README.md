@@ -89,7 +89,7 @@ frontend/                 # Vite + React SPA
   src/components/ui/      # button, card, badge, modal, skeleton, etc.
   src/components/layout/  # app-sidebar, app-layout, topbar, command-palette
   src/hooks/              # use-jobs, use-applications, use-studio, use-interviews, use-dashboard, use-pipeline
-  src/api/                # client (axios 30s), jobs, applications, interviews, pipeline, studio, dashboard, tracker
+  src/api/                # client (axios 30s), jobs, applications, interviews, pipeline, studio, dashboard
   src/lib/next-action.ts  # single source Next Action HOT/WARM/COLD/REVIEW
 core/
   services/               # match_service (40/25/20/10/5), match_engine2, candidate/job_intelligence, application_priority, studio_service, interview_store/follow_up/outcome/analytics, scheduler_service, llm_service

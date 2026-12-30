@@ -479,3 +479,29 @@ def test_before_the_migration_personal_data_is_hidden_not_shared(world, as_user)
     finally:
         world.sql("ALTER TABLE job_drafts_off RENAME TO job_drafts")
         world.sql("ALTER TABLE user_profiles_off RENAME TO user_profiles")
+
+
+# ── Legacy application_tracker table (it has no owner column) ─────────────────
+
+@pytest.fixture
+def alices_tracker_row(world):
+    """An overdue entry of Alice's in the old shared table. Returns its job_url."""
+    url = f"https://tracker.example.test/{world.tag}"
+    world.sql("INSERT INTO application_tracker (company, role, job_url, notes, application_status, follow_up_date, "
+              "date_applied, created_at) VALUES ('AliceCo','Dev',%s,'Alice private note','applied',"
+              "'2020-01-01','2999-01-01','2020-01-01')", (url,))
+    world.db._disk_invalidate("application_tracker")
+    yield url
+    world.sql("DELETE FROM application_tracker WHERE job_url LIKE %s", (f"%{world.tag}%",))
+
+
+@pytest.mark.parametrize("url", ["/api/tracker", "/api/tracker/followups"])
+def test_legacy_tracker_entries_are_not_shown_to_another_account(world, as_user, alices_tracker_row, url):
+    text = as_user(world.bob).get(url).get_data(as_text=True)
+    assert "Alice" not in text and world.tag not in text
+
+
+def test_legacy_tracker_entries_cannot_be_changed_by_another_account(world, as_user, alices_tracker_row):
+    as_user(world.bob).post("/api/tracker", json={"job_url": alices_tracker_row, "company": "BobCo", "notes": "overwritten"})
+    assert world.sql("SELECT company, notes FROM application_tracker WHERE job_url = %s", (alices_tracker_row,),
+                     fetch=True) == [("AliceCo", "Alice private note")]

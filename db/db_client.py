@@ -1993,91 +1993,8 @@ class DBClient:
                 self._put_conn(conn)
 
     # ── Application tracker ─────────────────────────────────────────────────
-    def upsert_application_tracker(self, application: dict):
-        self._disk_invalidate("application_tracker")
-        conn = self._conn()
-        now = datetime.now().isoformat()
-        try:
-            with conn.cursor() as cur:
-                cur.execute("SELECT id FROM application_tracker WHERE job_url = %s", (application.get("job_url"),))
-                existing = cur.fetchone()
-                if existing:
-                    cur.execute("""
-                        UPDATE application_tracker SET
-                            company = %s,
-                            role = %s,
-                            source = %s,
-                            date_applied = %s,
-                            referral_contact = %s,
-                            resume_version = %s,
-                            cover_letter_version = %s,
-                            email_status = %s,
-                            application_status = %s,
-                            follow_up_date = %s,
-                            second_follow_up_date = %s,
-                            notes = %s,
-                            ats_before = %s,
-                            ats_after = %s,
-                            careers_page_url = %s,
-                            linkedin_message = %s,
-                            updated_at = %s
-                        WHERE job_url = %s
-                    """, (
-                        application.get("company"),
-                        application.get("role"),
-                        application.get("source"),
-                        application.get("date_applied"),
-                        application.get("referral_contact"),
-                        application.get("resume_version"),
-                        application.get("cover_letter_version"),
-                        application.get("email_status", "pending"),
-                        application.get("application_status", "saved"),
-                        application.get("follow_up_date"),
-                        application.get("second_follow_up_date"),
-                        application.get("notes"),
-                        application.get("ats_before", 0),
-                        application.get("ats_after", 0),
-                        application.get("careers_page_url"),
-                        application.get("linkedin_message"),
-                        now,
-                        application.get("job_url"),
-                    ))
-                else:
-                    cur.execute("""
-                        INSERT INTO application_tracker
-                        (company, role, job_url, source, date_applied, referral_contact,
-                         resume_version, cover_letter_version, email_status, application_status,
-                         follow_up_date, second_follow_up_date, notes, ats_before, ats_after,
-                         careers_page_url, linkedin_message, created_at, updated_at)
-                        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
-                    """, (
-                        application.get("company"),
-                        application.get("role"),
-                        application.get("job_url"),
-                        application.get("source"),
-                        application.get("date_applied") or now,
-                        application.get("referral_contact"),
-                        application.get("resume_version"),
-                        application.get("cover_letter_version"),
-                        application.get("email_status", "pending"),
-                        application.get("application_status", "saved"),
-                        application.get("follow_up_date"),
-                        application.get("second_follow_up_date"),
-                        application.get("notes"),
-                        application.get("ats_before", 0),
-                        application.get("ats_after", 0),
-                        application.get("careers_page_url"),
-                        application.get("linkedin_message"),
-                        now,
-                        now,
-                    ))
-            conn.commit()
-        except Exception as e:
-            conn.rollback()
-            logger.error(f"[db] upsert_application_tracker failed: {e}")
-        finally:
-            self._put_conn(conn)
-
+    # Legacy: rows here have no owner, so never return them to an account. New
+    # code uses `applications`. /api/analytics is the last reader.
     def get_application_tracker(self, limit: int = 100, conn=None) -> list[dict]:
         cached = self._disk_get("application_tracker", ttl=300) if limit <= 200 else None
         if cached is not None:
@@ -2096,21 +2013,6 @@ class DBClient:
         finally:
             if close:
                 self._put_conn(conn)
-
-    def get_followups_due(self) -> list[dict]:
-        conn = self._conn()
-        try:
-            with conn.cursor(cursor_factory=extras.RealDictCursor) as cur:
-                cur.execute("""
-                    SELECT * FROM application_tracker
-                    WHERE application_status IN ('applied', 'follow_up_due')
-                      AND follow_up_date IS NOT NULL
-                      AND follow_up_date <= %s
-                    ORDER BY follow_up_date ASC
-                """, (datetime.now().isoformat(),))
-                return [dict(r) for r in cur.fetchall()]
-        finally:
-            self._put_conn(conn)
 
 
 # ── Singleton ─────────────────────────────────────────────────────────────────

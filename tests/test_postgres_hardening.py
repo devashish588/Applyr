@@ -480,12 +480,8 @@ class TestRouteRegression:
         assert ("/api/applications/<int:app_id>/outcome", ("POST",)) in rules
         assert ("/api/applications/<int:app_id>/events", ("POST",)) in rules
         assert ("/api/applications/<int:app_id>/timeline", ("GET",)) in rules
-        # legacy tracker must be at /api/tracker, not /api/applications
-        assert ("/api/tracker", ("GET", "POST")) in rules
-        assert rules[("/api/tracker", ("GET", "POST"))] == "api_application_tracker"
-        assert ("/api/tracker/followups", ("GET",)) in rules
-        # No conflict: /api/applications GET must not be tracker
-        assert rules[("/api/applications", ("GET",))] != "api_application_tracker"
+        # The legacy tracker had no owner per row, so it must stay unreachable
+        assert not [r for r, _ in rules if r.startswith("/api/tracker")]
 
     def test_each_url_method_has_single_endpoint(self):
         from ui.app import app
@@ -598,10 +594,4 @@ class TestLifecycleIntegrationHTTP:
         resp = client.get("/api/jobs/prioritized")
         assert resp.status_code == 200
         resp = client.get("/api/candidate/intelligence")
-        assert resp.status_code == 200
-
-        # Legacy tracker still works
-        resp = client.get("/api/tracker")
-        assert resp.status_code == 200
-        resp = client.get("/api/tracker/followups")
         assert resp.status_code == 200
