@@ -93,3 +93,9 @@ export function truncate(str: string, maxLen: number): string {
   if (!str || str.length <= maxLen) return str || ""
   return str.slice(0, maxLen) + "…"
 }
+
+/** The reason the server gave for a failed request, or the best we have. */
+export function errorReason(err: unknown): string {
+  const e = err as { response?: { data?: { error?: string } }; message?: string } | null
+  return e?.response?.data?.error || e?.message || "Something went wrong. Please try again."
+}

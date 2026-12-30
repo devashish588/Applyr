@@ -1,6 +1,6 @@
 from __future__ import annotations
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 import psycopg2
 from psycopg2.extras import RealDictCursor
@@ -22,104 +22,95 @@ def _rate(n: int, d: int):
         return None
     return round(n/d, 4)
 
+# One row per application with every stage it ever reached. Stages come from the
+# recorded history, not only the current state, so an application keeps them after
+# it closes. Cancelled interviews don't count.
+_APPLICATIONS_SQL = """
+    SELECT a.id, COALESCE(j.source, 'unknown') AS source, a.current_state AS state, a.submitted_at,
+           COALESCE(o.outcome, 'NONE') AS outcome, o.decided_at, e.types AS events, e.first_reply_at,
+           EXISTS (SELECT 1 FROM interviews i WHERE i.application_id = a.id AND i.status <> 'CANCELLED') AS has_interview
+    FROM applications a
+    LEFT JOIN jobs j ON j.id = a.job_id
+    LEFT JOIN application_outcomes o ON o.application_id = a.id
+    LEFT JOIN LATERAL (
+        SELECT array_agg(DISTINCT event_type) AS types,
+               min(timestamp) FILTER (WHERE event_type = ANY(%(replies)s)) AS first_reply_at
+        FROM application_events WHERE application_id = a.id
+    ) e ON TRUE
+    WHERE a.user_id IS NOT DISTINCT FROM %(user_id)s
+"""
+_OFFER_EVENTS = {"offer", "offer_received"}
+_FINAL_EVENTS = {"final", "final_stage_reached"}
+_INTERVIEW_EVENTS = {"interview", "interview_completed"}
+_SCREENING_EVENTS = {"screening", "screening_started"}
+# Things that only happen once the company has answered.
+_REPLY_EVENTS = _OFFER_EVENTS | _FINAL_EVENTS | _INTERVIEW_EVENTS | _SCREENING_EVENTS | {"interview_scheduled", "recruiter_response"}
+
+
 class OutcomeAnalyticsService:
-    def funnel(self, user_id: Optional[int] = None) -> Dict[str, Any]:
-        conn=_conn()
+    def applications(self, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
+        """This user's applications with the furthest stage each one reached.
+
+        A later stage includes the earlier ones, so no rate can pass 100%."""
+        conn = _conn()
         try:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                # Every query below scopes to this user's own applications —
-                # application_events/application_outcomes/interviews have no
-                # user_id of their own, so they're scoped via application_id
-                # IN (this user's applications) instead of a direct filter.
-                cur.execute("SELECT count(*) FROM applications WHERE user_id IS NOT DISTINCT FROM %s", (user_id,))
-                started = cur.fetchone()["count"] or 0
-                cur.execute(
-                    "SELECT count(*) FROM applications WHERE user_id IS NOT DISTINCT FROM %s AND current_state IN ('APPLIED','SCREENING','INTERVIEW','FINAL','OFFER','CLOSED') AND submitted_at IS NOT NULL",
-                    (user_id,),
-                )
-                submitted = cur.fetchone()["count"] or 0
-                cur.execute(
-                    "SELECT count(*) FROM applications WHERE user_id IS NOT DISTINCT FROM %s AND current_state IN ('SCREENING','INTERVIEW','FINAL','OFFER','CLOSED')",
-                    (user_id,),
-                )
-                screening = cur.fetchone()["count"] or 0
-                # Simpler: count distinct applications (this user's own) that have an interview event
-                cur.execute(
-                    "SELECT count(DISTINCT ae.application_id) FROM application_events ae "
-                    "JOIN applications a ON a.id = ae.application_id "
-                    "WHERE a.user_id IS NOT DISTINCT FROM %s AND ae.event_type IN ('interview_scheduled','interview_completed','interview')",
-                    (user_id,),
-                )
-                interview_ev = cur.fetchone()["count"] or 0
-                # Use interviews table as source for interview count
-                cur.execute(
-                    "SELECT count(DISTINCT i.application_id) FROM interviews i "
-                    "JOIN applications a ON a.id = i.application_id "
-                    "WHERE a.user_id IS NOT DISTINCT FROM %s",
-                    (user_id,),
-                )
-                interview = cur.fetchone()["count"] or 0
-                # Fallback to interview-event proxy if interviews table is empty for this user
-                if interview==0:
-                    interview = interview_ev
-                # final_count: applications that reached FINAL
-                cur.execute(
-                    "SELECT count(*) FROM applications WHERE user_id IS NOT DISTINCT FROM %s AND current_state IN ('FINAL','OFFER')",
-                    (user_id,),
-                )
-                final_from_state = cur.fetchone()["count"] or 0
-                cur.execute(
-                    "SELECT count(DISTINCT ae.application_id) FROM application_events ae "
-                    "JOIN applications a ON a.id = ae.application_id "
-                    "WHERE a.user_id IS NOT DISTINCT FROM %s AND ae.event_type IN ('final_stage_reached','final') "
-                    "AND a.current_state NOT IN ('FINAL','OFFER')",
-                    (user_id,),
-                )
-                final_from_events = cur.fetchone()["count"] or 0
-                final = final_from_state + final_from_events
-                cur.execute(
-                    "SELECT count(*) FROM applications WHERE user_id IS NOT DISTINCT FROM %s AND current_state='OFFER'",
-                    (user_id,),
-                )
-                offer = cur.fetchone()["count"] or 0
-                if offer==0:
-                    cur.execute(
-                        "SELECT count(DISTINCT ae.application_id) FROM application_events ae "
-                        "JOIN applications a ON a.id = ae.application_id "
-                        "WHERE a.user_id IS NOT DISTINCT FROM %s AND ae.event_type='offer_received'",
-                        (user_id,),
-                    )
-                    offer = cur.fetchone()["count"] or 0
-                cur.execute(
-                    "SELECT count(*) FROM application_outcomes o JOIN applications a ON a.id = o.application_id "
-                    "WHERE a.user_id IS NOT DISTINCT FROM %s AND o.outcome='ACCEPTED'",
-                    (user_id,),
-                )
-                accepted = cur.fetchone()["count"] or 0
-                cur.execute(
-                    "SELECT count(*) FROM application_outcomes o JOIN applications a ON a.id = o.application_id "
-                    "WHERE a.user_id IS NOT DISTINCT FROM %s AND o.outcome='REJECTED'",
-                    (user_id,),
-                )
-                rejected = cur.fetchone()["count"] or 0
+                cur.execute(_APPLICATIONS_SQL, {"user_id": user_id, "replies": sorted(_REPLY_EVENTS)})
+                rows = [dict(r) for r in cur.fetchall()]
         finally:
             conn.close()
+        for r in rows:
+            state, events, outcome = r["state"], set(r["events"] or ()), r["outcome"]
+            r["accepted"] = outcome == "ACCEPTED"
+            r["offer"] = r["accepted"] or state == "OFFER" or bool(events & _OFFER_EVENTS)
+            r["final"] = r["offer"] or state == "FINAL" or bool(events & _FINAL_EVENTS)
+            r["interview"] = r["final"] or state == "INTERVIEW" or r["has_interview"] or bool(events & _INTERVIEW_EVENTS)
+            r["screening"] = r["interview"] or state == "SCREENING" or bool(events & _SCREENING_EVENTS)
+            r["replied"] = r["screening"] or outcome == "REJECTED" or bool(events & _REPLY_EVENTS)
+            r["replied_at"] = (r["first_reply_at"] or r["decided_at"]) if r["replied"] else None
+            r["submitted"] = r["submitted_at"] is not None or r["replied"]
+        return rows
+
+    def funnel(self, user_id: Optional[int] = None, rows: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+        rows = self.applications(user_id) if rows is None else rows
+        n = lambda stage: sum(1 for r in rows if r[stage])
+        submitted, replied, screening, interview = n("submitted"), n("replied"), n("screening"), n("interview")
+        final, offer, accepted = n("final"), n("offer"), n("accepted")
         return {
-            "applications_started": started,
+            "applications_started": len(rows),
             "applications_submitted": submitted,
+            "response_count": replied,
             "screening_count": screening,
             "interview_count": interview,
             "final_count": final,
             "offer_count": offer,
             "accepted_count": accepted,
-            "rejected_count": rejected,
+            "rejected_count": sum(1 for r in rows if r["outcome"] == "REJECTED"),
+            # Fractions: 0.25 means 25%.
+            "application_to_response_rate": _rate(replied, submitted),
             "application_to_screening_rate": _rate(screening, submitted),
             "application_to_interview_rate": _rate(interview, submitted),
             "interview_to_final_rate": _rate(final, interview),
+            "interview_to_offer_rate": _rate(offer, interview),
             "final_to_offer_rate": _rate(offer, final),
             "offer_to_acceptance_rate": _rate(accepted, offer),
             "application_to_offer_rate": _rate(offer, submitted),
         }
+
+    def weekly_activity(self, user_id: Optional[int] = None, weeks: int = 8,
+                        rows: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
+        """Applications sent and first replies in each of the last `weeks` weeks, oldest
+        first. The last one is the seven days ending today (UTC)."""
+        rows = self.applications(user_id) if rows is None else rows
+        today = datetime.now(timezone.utc).date()
+        out = [{"from": (today - timedelta(days=7 * i + 6)).isoformat(), "to": (today - timedelta(days=7 * i)).isoformat(),
+                "applications": 0, "responses": 0} for i in range(weeks)]
+        for r in rows:
+            for key, when in (("applications", r["submitted_at"]), ("responses", r["replied_at"])):
+                ago = (today - when.date()).days // 7 if when else -1
+                if 0 <= ago < weeks:
+                    out[ago][key] += 1
+        return out[::-1]
 
     def time_metrics(self, user_id: Optional[int] = None) -> Dict[str, Any]:
         conn=_conn()
@@ -165,54 +156,22 @@ class OutcomeAnalyticsService:
         }
 
     def source_performance(self, user_id: Optional[int] = None) -> List[Dict[str,Any]]:
-        conn=_conn()
-        try:
-            with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                cur.execute("""
-                    SELECT j.source as source, count(*) as apps,
-                    count(*) FILTER (WHERE a.id IN (SELECT application_id FROM interviews)) as interviews,
-                    count(*) FILTER (WHERE a.current_state='OFFER') as offers,
-                    count(*) FILTER (WHERE o.outcome='ACCEPTED') as accepted,
-                    count(*) FILTER (WHERE o.outcome='REJECTED') as rejected
-                    FROM applications a
-                    JOIN jobs j ON j.id=a.job_id
-                    LEFT JOIN application_outcomes o ON o.application_id=a.id
-                    WHERE a.user_id IS NOT DISTINCT FROM %s
-                    GROUP BY j.source
-                """, (user_id,))
-                rows=[dict(r) for r in cur.fetchall()]
-        except:
-            # Fallback without FILTER
-            rows=[]
-            try:
-                with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                    cur.execute(
-                        "SELECT j.source, count(*) as apps FROM applications a JOIN jobs j ON j.id=a.job_id "
-                        "WHERE a.user_id IS NOT DISTINCT FROM %s GROUP BY j.source",
-                        (user_id,),
-                    )
-                    rows=[dict(r) for r in cur.fetchall()]
-                    for r in rows:
-                        r["interviews"]=0; r["offers"]=0; r["accepted"]=0; r["rejected"]=0
-            except: rows=[]
-        finally:
-            conn.close()
+        by_source: Dict[str, List[Dict[str, Any]]] = {}
+        for r in self.applications(user_id):
+            by_source.setdefault(r["source"], []).append(r)
         out=[]
-        for r in rows:
-            apps=r.get("apps",0)
-            interviews=r.get("interviews",0) or 0
-            offers=r.get("offers",0) or 0
-            status="INSUFFICIENT_DATA" if apps < MIN_SAMPLE else "OBSERVED"
+        for source, rows in by_source.items():
+            f = self.funnel(rows=rows)
             out.append({
-                "source": r.get("source") or "unknown",
-                "applications": apps,
-                "interviews": interviews,
-                "offers": offers,
-                "accepted": r.get("accepted",0) or 0,
-                "rejected": r.get("rejected",0) or 0,
-                "interview_rate": _rate(interviews, apps),
-                "offer_rate": _rate(offers, apps),
-                "status": status,
+                "source": source,
+                "applications": len(rows),
+                "interviews": f["interview_count"],
+                "offers": f["offer_count"],
+                "accepted": f["accepted_count"],
+                "rejected": f["rejected_count"],
+                "interview_rate": _rate(f["interview_count"], len(rows)),
+                "offer_rate": _rate(f["offer_count"], len(rows)),
+                "status": "INSUFFICIENT_DATA" if len(rows) < MIN_SAMPLE else "OBSERVED",
             })
         return out
 
@@ -278,22 +237,16 @@ class OutcomeAnalyticsService:
             buckets[pri.tier].append(r["app_id"])
         # Now compute per tier funnel
         insights=[]
-        conn=_conn()
-        try:
-            with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                for tier, app_ids in buckets.items():
-                    if not app_ids:
-                        insights.append({"tier": tier, "applications":0, "interviews":0, "offers":0, "interview_rate": None, "status":"INSUFFICIENT_DATA"})
-                        continue
-                    cur.execute("SELECT count(*) FROM interviews WHERE application_id = ANY(%s)", (app_ids,))
-                    interviews=cur.fetchone()["count"] or 0
-                    cur.execute("SELECT count(*) FROM applications WHERE id = ANY(%s) AND current_state='OFFER'", (app_ids,))
-                    offers=cur.fetchone()["count"] or 0
-                    apps=len(app_ids)
-                    status="INSUFFICIENT_DATA" if apps < MIN_SAMPLE else "OBSERVED"
-                    insights.append({"tier": tier, "applications": apps, "interviews": interviews, "offers": offers, "interview_rate": _rate(interviews, apps), "offer_rate": _rate(offers, apps), "status": status})
-        finally:
-            conn.close()
+        reached={r["id"]: r for r in self.applications(user_id)}
+        for tier, app_ids in buckets.items():
+            if not app_ids:
+                insights.append({"tier": tier, "applications":0, "interviews":0, "offers":0, "interview_rate": None, "status":"INSUFFICIENT_DATA"})
+                continue
+            f=self.funnel(rows=[reached[i] for i in app_ids if i in reached])
+            apps=len(app_ids)
+            status="INSUFFICIENT_DATA" if apps < MIN_SAMPLE else "OBSERVED"
+            insights.append({"tier": tier, "applications": apps, "interviews": f["interview_count"], "offers": f["offer_count"],
+                             "interview_rate": _rate(f["interview_count"], apps), "offer_rate": _rate(f["offer_count"], apps), "status": status})
         return {"insights": insights, "status": "OBSERVED" if sum(len(v) for v in buckets.values())>=MIN_SAMPLE else "INSUFFICIENT_DATA"}
 
     def insights(self, user_id: Optional[int] = None) -> Dict[str,Any]:

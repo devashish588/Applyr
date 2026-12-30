@@ -498,7 +498,7 @@ async function loadHome() {
   if (!es.configured) action += ' — connect email to send';
 
   const weekStart = new Date(); weekStart.setDate(weekStart.getDate()-7);
-  const weekApps = an.analytics?.applications_by_source ? Object.values(an.analytics.applications_by_source).reduce((a,b)=>a+b,0) : 0;
+  const weekApps = an.analytics?.weekly_activity?.at(-1)?.applications || 0;
 
   $('homeBody').innerHTML = `
     <div style="display:flex;align-items:flex-start;justify-content:space-between;margin-bottom:20px">
@@ -516,7 +516,7 @@ async function loadHome() {
       <div class="card card-sm"><div class="kpi-label"><i data-lucide="briefcase" class="w-3.5 h-3.5"></i> Jobs Found</div><div class="kpi-value">${totalJobs}</div><div class="kpi-sub">Across all sources</div></div>
       <div class="card card-sm"><div class="kpi-label"><i data-lucide="send" class="w-3.5 h-3.5"></i> Applied</div><div class="kpi-value">${emailed}</div><div class="kpi-sub">Applications sent</div></div>
       <div class="card card-sm"><div class="kpi-label"><i data-lucide="calendar" class="w-3.5 h-3.5"></i> This Week</div><div class="kpi-value">${weekApps}</div><div class="kpi-sub">New applications</div></div>
-      <div class="card card-sm"><div class="kpi-label"><i data-lucide="target" class="w-3.5 h-3.5"></i> Response Rate</div><div class="kpi-value">${an.analytics?.company_response_rate || 0}%</div><div class="kpi-sub">Interview conversion</div></div>
+      <div class="card card-sm"><div class="kpi-label"><i data-lucide="target" class="w-3.5 h-3.5"></i> Response Rate</div><div class="kpi-value">${an.analytics?.company_response_rate || 0}%</div><div class="kpi-sub">Applications answered</div></div>
     </div>
 
     <div class="grid grid-cols-2 gap-4 mb-5">

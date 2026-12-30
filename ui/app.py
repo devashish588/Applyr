@@ -3354,6 +3354,11 @@ def api_application_interviews(app_id):
     notes = data.get("notes")
     if notes and len(notes) > 2000:
         return jsonify({"error": "Notes too long"}), 400
+    if scheduled_at:
+        try:
+            datetime.fromisoformat(scheduled_at.replace("Z", "+00:00"))
+        except (AttributeError, ValueError):
+            return jsonify({"error": "That isn't a valid date and time"}), 400
     try:
         from core.services.interview_store_service import get_interview_store_service
         svc = get_interview_store_service()
@@ -3624,7 +3629,7 @@ def api_analytics():
         all_jobs = db.get_all_jobs(limit=100, conn=conn)
         runs     = db.get_recent_run_logs(limit=50, conn=conn)
         startups = db.get_startup_companies(limit=100, conn=conn)
-        tracker  = db.get_application_tracker(limit=100, conn=conn)
+        user_id  = auth_service.current_user_id()
 
         # FIX 1: headline stats come from LIVE COUNT queries against the tables
         # (not the 100-row cached slice, not a run-scoped value) so the Home
@@ -3647,7 +3652,7 @@ def api_analytics():
             # Phase 26: Ready to Send is existing application backlog, not jobs table draft
             try:
                 cur.execute("SELECT count(*) FROM applications WHERE current_state = 'READY_TO_APPLY' "
-                            "AND user_id IS NOT DISTINCT FROM %s", (auth_service.current_user_id(),))
+                            "AND user_id IS NOT DISTINCT FROM %s", (user_id,))
                 drafted = cur.fetchone()[0] or 0
             except Exception:
                 try:
@@ -3656,14 +3661,26 @@ def api_analytics():
                     pass
                 cur.execute("SELECT count(*) FROM jobs WHERE status IN ('sent','draft','ready')")
                 drafted = cur.fetchone()[0] or 0
-            submitted = db.sent_count(conn=conn)
+            emails_sent = db.sent_count(conn=conn)
             cur.execute("SELECT count(*) FROM recruiters")
             recruiters_found = cur.fetchone()[0] or 0
             cur.execute("SELECT COALESCE(AVG(COALESCE(fit_score, 0)), 0) FROM jobs")
             avg = float(cur.fetchone()[0] or 0)
 
-        emails_drafted = drafted
-        emails_sent = submitted
+        # Everything about applications comes from this account's own history.
+        # (application_tracker is an older table with no owner: never count from it.)
+        from core.services.outcome_analytics_service import get_outcome_analytics_service
+        from core.services.reply_tracker import load_outreach, summarise
+        outcomes = get_outcome_analytics_service()
+        applications = outcomes.applications(user_id)
+        funnel = outcomes.funnel(rows=applications)
+        percent = lambda rate: round((rate or 0) * 100, 1)
+        applications_by_source = {}
+        status_counts = {}
+        for a in applications:
+            if a["submitted"]:
+                applications_by_source[a["source"]] = applications_by_source.get(a["source"], 0) + 1
+            status_counts[a["state"].lower()] = status_counts.get(a["state"].lower(), 0) + 1
 
         sources = {}
         for j in all_jobs:
@@ -3671,26 +3688,6 @@ def api_analytics():
             # "'<' not supported between NoneType and str" and 500'd the whole endpoint.
             src = j.get("source") or "unknown"
             sources[src] = sources.get(src, 0) + 1
-
-        tracker_sources = {}
-        status_counts = {}
-        followups_due = 0
-        interview_count = 0
-        offer_count = 0
-        response_count = 0
-        for item in tracker:
-            source = item.get("source") or "unknown"   # FIX 1: never a None key
-            tracker_sources[source] = tracker_sources.get(source, 0) + 1
-            status = (item.get("application_status") or "saved").lower()
-            status_counts[status] = status_counts.get(status, 0) + 1
-            if status == "follow_up_due":
-                followups_due += 1
-            if status == "interview":
-                interview_count += 1
-            if status == "offer":
-                offer_count += 1
-            if status in ("interview", "offer", "rejected"):
-                response_count += 1
 
         dry_run = os.getenv("DRY_RUN", "true").lower() == "true"
         referral_contacts = len(db.get_company_contacts(limit=100, conn=conn))
@@ -3700,12 +3697,12 @@ def api_analytics():
             "strong_matches": strong_matches,
             "recruiters_found": recruiters_found,
             "applications_drafted": drafted,
-            "applications_submitted": submitted,
+            "applications_submitted": funnel["applications_submitted"],
             # FIX 2: explicit integer stat-card counts (never null)
-            "responses": int(response_count or 0),
-            "interviews": int(interview_count or 0),
-            "offers": int(offer_count or 0),
-            "emails_drafted": emails_drafted,
+            "responses": funnel["response_count"],
+            "interviews": funnel["interview_count"],
+            "offers": funnel["offer_count"],
+            "emails_drafted": len(db.get_unsent_emails()),
             "emails_sent": emails_sent,
             "avg_score": round(avg, 1),
             "total_runs": len(runs),
@@ -3713,15 +3710,14 @@ def api_analytics():
             "startup_matches": len(startups),
             "referral_opportunities": referral_contacts,
             "official_careers_applications": sum(1 for j in all_jobs if (j.get("source") or "").lower() in ("company_careers", "greenhouse", "lever", "ashby", "workday")),
-            "followups_due": followups_due,
-            "interviews_scheduled": interview_count,
-            "offers_received": offer_count,
-            "applications_by_source": tracker_sources,
+            "followups_due": len(summarise(load_outreach(user_id))["follow_ups_due"]),
+            "interviews_scheduled": funnel["interview_count"],
+            "offers_received": funnel["offer_count"],
+            "applications_by_source": applications_by_source,
             "application_status_breakdown": status_counts,
-            "referral_success_rate": round((interview_count / max(referral_contacts, 1)) * 100, 1),
-            "interview_conversion_rate": round((interview_count / max(len(tracker), 1)) * 100, 1),
-            "company_response_rate": round((response_count / max(len(tracker), 1)) * 100, 1),
-            "average_time_to_first_response_days": 0,
+            "interview_conversion_rate": percent(funnel["application_to_interview_rate"]),
+            "company_response_rate": percent(funnel["application_to_response_rate"]),
+            "weekly_activity": outcomes.weekly_activity(rows=applications),
             "dry_run": dry_run,
         }})
     except Exception as e:
@@ -4083,6 +4079,16 @@ def api_email_status():
     })
 
 
+def _with_reason(result: dict) -> dict:
+    """A failed test email always carries an `error` the page can show."""
+    if result.get("success") or result.get("error"):
+        return result
+    provider = (result.get("status") or {}).get("active_provider") or result.get("provider")
+    if not provider or provider == "none":
+        return {**result, "error": "No email account is connected. Connect Gmail in Settings first."}
+    return {**result, "error": "The email provider didn't accept the message."}
+
+
 @app.route("/api/email/test", methods=["POST"])
 def api_email_test():
     """Send a test email to verify provider configuration."""
@@ -4095,13 +4101,13 @@ def api_email_test():
         gmail = get_gmail_service()
         if gmail.is_ready(user_id):
             result = gmail.send_test(user_id=user_id, to=to)
-            return jsonify(result)
+            return jsonify(_with_reason(result))
 
         # Fallback to Resend
         from email_module.sender import EmailSender
         sender = EmailSender()
         result = sender.send_test(to=to, user_id=user_id)
-        return jsonify(result)
+        return jsonify(_with_reason(result))
     except Exception as e:
         return jsonify({"success": False, "error": str(e)}), 500
 

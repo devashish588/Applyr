@@ -60,6 +60,9 @@ export default function PipelineRunPage() {
   const _found: unknown = doneEvent?.results?.jobs_found
   const _inserted: unknown = doneEvent?.results?.jobs_inserted
   const _filtered: unknown = doneEvent?.results?.jobs_filtered
+  // Each drafted application gets a tailored resume and an email draft.
+  const _tailored: unknown = doneEvent?.results?.applications_drafted
+  const _drafts: unknown = doneEvent?.results?.emails_drafted
   const runFound = typeof _found === "number" ? _found : null
   const runNew = typeof _inserted === "number" ? _inserted
     : typeof _filtered === "number" ? _filtered : null
@@ -120,7 +123,14 @@ export default function PipelineRunPage() {
                 {runFound !== null && runNew !== null
                   ? `✓ Pipeline completed — ${runFound} jobs extracted · ${runNew} new · ${Math.max(0, runFound - runNew)} already known`
                   : `✓ Pipeline completed`}
-                <div className="text-text-faint">Job Library: {totalLibrary} total · Tailored: 0 this run · Drafts prepared: 0 this run · {`45 applications ready to send (existing backlog)` /* placeholder, actual drafted from analytics is jobs-based */}</div>
+                <div className="text-text-secondary">
+                  {[
+                    `Job Library: ${totalLibrary} total`,
+                    typeof _tailored === "number" && `Tailored: ${_tailored} this run`,
+                    typeof _drafts === "number" && `Drafts prepared: ${_drafts} this run`,
+                    analytics && `${analytics.applications_drafted} ready to apply (existing backlog)`,
+                  ].filter(Boolean).join(" · ")}
+                </div>
               </div>
             )}
           </div>

@@ -50,9 +50,12 @@ def test_insufficient_data_threshold():
     assert status(3) == "INSUFFICIENT_DATA"
     assert status(5) == "OBSERVED"
 
-def test_derived_weekly_trend_label():
+def test_weekly_activity_is_measured_not_derived():
+    # The chart used to spread the totals over seven days. The dates themselves
+    # are covered in test_honest_numbers.py.
     content = Path("frontend/src/pages/analytics.tsx").read_text(encoding="utf-8", errors="ignore")
-    assert "Derived estimate from totals — not measured daily history" in content
+    assert "analytics?.weekly_activity" in content
+    assert "Derived estimate" not in content and "buildWeeklyTrend" not in content
 
 def test_sparse_source_adaptive():
     content = Path("frontend/src/pages/analytics.tsx").read_text(encoding="utf-8", errors="ignore")
@@ -80,7 +83,7 @@ def test_nan_invalid_calculations():
 
 def test_no_fabricated_values():
     content = Path("frontend/src/pages/analytics.tsx").read_text(encoding="utf-8", errors="ignore")
-    assert "Derived estimate" in content
+    assert "referral_success_rate" not in content
     assert "fake" not in content.lower() or "No fake" in content
 
 def test_responses_not_fallback_to_emails_sent():
