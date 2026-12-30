@@ -1526,6 +1526,7 @@ class DBClient:
 
     # ── Run log ───────────────────────────────────────────────────────────────
     def start_run_log(self, run_id: str, triggered_by: str):
+        from core.services import run_claim
         conn = self._conn()
         try:
             with conn.cursor() as cur:
@@ -1534,6 +1535,7 @@ class DBClient:
                     VALUES (%s,%s,%s,%s)
                     ON CONFLICT (run_id) DO NOTHING
                 """, (run_id, triggered_by, datetime.now().isoformat(), "running"))
+                run_claim.record_starter(cur, run_id)
             conn.commit()
         except Exception as e:
             conn.rollback()
@@ -1586,6 +1588,8 @@ class DBClient:
                     "SELECT * FROM run_log ORDER BY started_at DESC LIMIT %s", (limit,)
                 )
                 rows = [dict(r) for r in cur.fetchall()]
+                for r in rows:
+                    r.pop("user_id", None)  # every account sees this list
                 if limit <= 50:
                     self._disk_set("recent_run_logs", rows, ttl=300)
                 return rows

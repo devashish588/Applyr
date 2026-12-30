@@ -91,3 +91,19 @@ credentials, or partial writes reach the client.
 6. **Before it is applied:** signed-in accounts see no drafts, a run cannot save
    its drafts (it logs an error), and saving preferences returns 503. Nobody sees
    another account's data. Running without accounts is unaffected.
+
+---
+
+## 032 — Who started a run (`032_run_log_user.sql`)
+
+1. **What it creates:** column `run_log.user_id`, the account that started the run.
+2. **Why it is needed:** any account that knew a run id could read that run's log.
+   Now only the account that started it and the owner can.
+3. **How to apply:** `psql "$DATABASE_URL" -f db/migrations/032_run_log_user.sql`
+   (test DB first with `$TEST_DATABASE_URL`). Best run before deploying the code
+   that uses it; the older code ignores the new column.
+4. **How to verify:** `SELECT user_id FROM run_log LIMIT 1;` must not fail;
+   re-running the file must succeed.
+5. **Existing runs:** keep no account, so only the owner reads their logs.
+6. **Before it is applied:** runs start as before, but a warning is logged and
+   only the owner can read a run's log. Running without accounts is unaffected.

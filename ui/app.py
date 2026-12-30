@@ -714,9 +714,28 @@ def _saved_run_events(run_id: str) -> list[dict] | None:
     return events
 
 
+def _may_read_run(run_id: str) -> bool:
+    """A run's log is for the account that started it and the owner. A run with no
+    account (scheduled, or older than migration 032) is the owner's."""
+    user_id = auth_service.current_user_id()
+    if auth_service.is_owner(user_id):
+        return True
+    return (get_db().get_run_log(run_id) or {}).get("user_id") == user_id
+
+
 @app.route("/api/pipeline/stream/<run_id>")
 def pipeline_stream(run_id):
     def generate():
+        # Same answer as for a run that doesn't exist, so ids can't be probed.
+        try:
+            allowed = _may_read_run(run_id)
+        except Exception as e:
+            logger.warning(f"[app] Could not check who may read run {run_id}: {e}")
+            yield f"data: {json.dumps({'step':'error','msg':'Could not load this run','pct':0,'status':'error'})}\n\n"
+            return
+        if not allowed:
+            yield f"data: {json.dumps({'step':'error','msg':'Run not found','pct':0,'status':'error'})}\n\n"
+            return
         q = _pipeline_queues.get(run_id)
         if not q:
             try:
@@ -1693,7 +1712,9 @@ def api_paste_post():
 
 @app.route("/api/pipeline/logs/<run_id>")
 def api_pipeline_logs(run_id):
-    """Return all pipeline events for a run."""
+    """Return all pipeline events for a run, to whoever started it or the owner."""
+    if not _may_read_run(run_id):
+        return jsonify({"success": False, "error": "Run not found"}), 404
     events = get_db().get_pipeline_events(run_id)
     # Per-source health (Configured/Attempted/Succeeded/Failed) for Pipeline Status
     sources = []

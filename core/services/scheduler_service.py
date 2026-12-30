@@ -93,6 +93,11 @@ def _sanitize_error(msg: str) -> str:
     return msg[:500]
 
 
+def _shown_run(row) -> Dict[str, Any]:
+    """A run as every account sees it in the run list: without whose it was."""
+    return {k: v for k, v in row.items() if k != "user_id"}
+
+
 def _parse_dt(s: Optional[str]) -> Optional[datetime]:
     if not s:
         return None
@@ -576,7 +581,7 @@ class SchedulerService:
                     "SELECT * FROM run_log ORDER BY started_at DESC LIMIT %s",
                     (limit,),
                 )
-                return [dict(r) for r in cur.fetchall()]
+                return [_shown_run(r) for r in cur.fetchall()]
         except Exception as e:
             logger.error("Get run history failed: %s", _sanitize_error(str(e)))
             return []
@@ -594,7 +599,7 @@ class SchedulerService:
                        ORDER BY started_at DESC LIMIT 1"""
                 )
                 row = cur.fetchone()
-                return dict(row) if row else None
+                return _shown_run(row) if row else None
         except Exception:
             return None
         finally:

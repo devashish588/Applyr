@@ -16,6 +16,10 @@ import logging
 import os
 from datetime import datetime, timedelta, timezone
 
+import psycopg2
+
+from core.ai import keys as ai_keys
+
 logger = logging.getLogger(__name__)
 
 # Held only for the length of the claim. Not 43, the old session-lock key, which
@@ -59,6 +63,22 @@ def expire_dead_runs(cur) -> int:
     return len(dead)
 
 
+def record_starter(cur, run_id: str) -> None:
+    """Save which account started the run; its log is only for them and the owner.
+
+    A scheduled run has no account. Failing to save one (migration 032 not run yet)
+    doesn't stop the run, it leaves the log to the owner. The caller commits."""
+    user_id = ai_keys.current_user()
+    if user_id is None:
+        return
+    cur.execute("SAVEPOINT starter")
+    try:
+        cur.execute("UPDATE run_log SET user_id = %s WHERE run_id = %s", (user_id, run_id))
+    except psycopg2.Error as e:
+        cur.execute("ROLLBACK TO SAVEPOINT starter")
+        logger.warning("Could not save who started run %s: %s", run_id, type(e).__name__)
+
+
 def claim_run(run_id: str, triggered_by: str, status: str = "running") -> bool:
     """Record `run_id` as the active run. False if another run is active; raises if the database fails."""
     from core.services.application_service import _conn
@@ -74,6 +94,7 @@ def claim_run(run_id: str, triggered_by: str, status: str = "running") -> bool:
                 now = datetime.now() if status == "running" else datetime.now(timezone.utc)
                 cur.execute("INSERT INTO run_log (run_id, triggered_by, started_at, status) VALUES (%s,%s,%s,%s)",
                             (run_id, triggered_by, now.isoformat(), status))
+                record_starter(cur, run_id)
         conn.commit()
         return free
     except Exception:
