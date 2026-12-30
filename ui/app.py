@@ -714,9 +714,34 @@ def _saved_run_events(run_id: str) -> list[dict] | None:
     return events
 
 
+def _may_read_run(run_id: str) -> bool:
+    """A run's log is for the account that started it and the owner. A run with no
+    account (scheduled, or older than migration 032) is the owner's."""
+    user_id = auth_service.current_user_id()
+    if auth_service.is_owner(user_id):
+        return True
+    return (get_db().get_run_log(run_id) or {}).get("user_id") == user_id
+
+
+def _runs_shown_to() -> int | None:
+    """Whose runs the signed-in account may list: only its own, or everyone's (None) for the owner."""
+    user_id = auth_service.current_user_id()
+    return None if auth_service.is_owner(user_id) else user_id
+
+
 @app.route("/api/pipeline/stream/<run_id>")
 def pipeline_stream(run_id):
     def generate():
+        # Same answer as for a run that doesn't exist, so ids can't be probed.
+        try:
+            allowed = _may_read_run(run_id)
+        except Exception as e:
+            logger.warning(f"[app] Could not check who may read run {run_id}: {e}")
+            yield f"data: {json.dumps({'step':'error','msg':'Could not load this run','pct':0,'status':'error'})}\n\n"
+            return
+        if not allowed:
+            yield f"data: {json.dumps({'step':'error','msg':'Run not found','pct':0,'status':'error'})}\n\n"
+            return
         q = _pipeline_queues.get(run_id)
         if not q:
             try:
@@ -1693,7 +1718,9 @@ def api_paste_post():
 
 @app.route("/api/pipeline/logs/<run_id>")
 def api_pipeline_logs(run_id):
-    """Return all pipeline events for a run."""
+    """Return all pipeline events for a run, to whoever started it or the owner."""
+    if not _may_read_run(run_id):
+        return jsonify({"success": False, "error": "Run not found"}), 404
     events = get_db().get_pipeline_events(run_id)
     # Per-source health (Configured/Attempted/Succeeded/Failed) for Pipeline Status
     sources = []
@@ -3518,7 +3545,7 @@ def api_emails_send():
 @app.route("/api/logs")
 def api_logs():
     try:
-        runs = get_db().get_recent_run_logs(limit=20)
+        runs = get_db().get_recent_run_logs(limit=20, started_by=_runs_shown_to())
         return jsonify({"success": True, "runs": runs})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
@@ -3561,9 +3588,10 @@ def api_analytics():
     conn = None
     try:
         db       = get_db()
+        shown_to = _runs_shown_to()  # before taking a connection: it uses its own
         conn     = db._conn()
         all_jobs = db.get_all_jobs(limit=100, conn=conn)
-        runs     = db.get_recent_run_logs(limit=50, conn=conn)
+        runs     = db.get_recent_run_logs(limit=50, conn=conn, started_by=shown_to)
         startups = db.get_startup_companies(limit=100, conn=conn)
         user_id  = auth_service.current_user_id()
 
@@ -3745,7 +3773,7 @@ def api_feedback():
 def api_scheduler_status():
     try:
         from core.services.scheduler_service import get_scheduler_service
-        return jsonify({"success": True, **get_scheduler_service().get_status()})
+        return jsonify({"success": True, **get_scheduler_service().get_status(_runs_shown_to())})
     except Exception as e:
         logger.error("Scheduler status failed: %s", e, exc_info=True)
         return jsonify({"error": "Internal server error"}), 500
@@ -3756,7 +3784,7 @@ def api_scheduler_runs():
     try:
         from core.services.scheduler_service import get_scheduler_service
         limit = min(int(request.args.get("limit", 20)), 50)
-        runs = get_scheduler_service().get_run_history(limit=limit)
+        runs = get_scheduler_service().get_run_history(limit=limit, started_by=_runs_shown_to())
         return jsonify({"success": True, "runs": runs, "total": len(runs)})
     except Exception as e:
         logger.error("Scheduler runs failed: %s", e, exc_info=True)
