@@ -49,6 +49,7 @@ from core.services.startup_service import StartupDiscoveryService
 from core.services import auth_service
 from core.services import profile_store
 from core.services.application_service import NotFoundError
+from core.services.found_on import add_found_on, describe
 from core.ai import keys as ai_keys
 
 app = Flask(__name__)
@@ -1713,12 +1714,14 @@ def api_job_sources_list():
         objs = svc.list_sources()
         srcs = [s.to_dict() for s in objs]
         return jsonify({"success": True, "sources": srcs, "total": len(srcs),
-                        "configured": len(srcs), "enabled": sum(1 for s in objs if s.enabled)})
+                        "configured": len(srcs), "enabled": sum(1 for s in objs if s.enabled),
+                        "can_edit": auth_service.is_owner(auth_service.current_user_id())})
     except Exception as e:
         logger.error("List job sources failed: %s", e, exc_info=True)
         return jsonify({"error": "Internal server error"}), 500
 
 @app.route("/api/job-sources", methods=["POST"])
+@auth_service.owner_required
 def api_job_sources_create():
     data = request.get_json() or {}
     url = (data.get("url") or "").strip()
@@ -1740,6 +1743,7 @@ def api_job_sources_create():
         return jsonify({"error": "Internal server error"}), 500
 
 @app.route("/api/job-sources/<source_id>", methods=["PUT"])
+@auth_service.owner_required
 def api_job_sources_update(source_id):
     data = request.get_json() or {}
     try:
@@ -1754,6 +1758,7 @@ def api_job_sources_update(source_id):
         return jsonify({"error": "Internal server error"}), 500
 
 @app.route("/api/job-sources/<source_id>", methods=["DELETE"])
+@auth_service.owner_required
 def api_job_sources_delete(source_id):
     try:
         from core.services.job_source_service import get_job_source_service
@@ -1767,6 +1772,7 @@ def api_job_sources_delete(source_id):
         return jsonify({"error": "Internal server error"}), 500
 
 @app.route("/api/job-sources/<source_id>/test", methods=["POST"])
+@auth_service.owner_required
 def api_job_sources_test(source_id):
     """Test a single source without inserting jobs (dry-run). Tests PRIMARY allowed mode first (010)."""
     try:
@@ -2061,6 +2067,8 @@ def api_job_sources_for_job(job_id):
             sources.append({
                 "source_id": r.get("source_id"),
                 "name": r.get("source_name"),
+                "label": describe(r)["name"],
+                "through_search": describe(r)["through_search"],
                 "host": r.get("host"),
                 "mode": r.get("mode"),
                 "adapter": r.get("adapter"),
@@ -2289,6 +2297,7 @@ def api_jobs():
         except Exception:
             for j in jobs:
                 j["company"] = _sanitize_company(j.get("company"))
+        add_found_on(jobs)
         # Phase 26: attach application_status in one batched query (no N+1)
         try:
             _enrich_jobs_with_application_status(jobs)
@@ -2438,6 +2447,7 @@ def api_job_detail(job_id):
             if _stale_details is not None:
                 match_details = _stale_details
 
+    add_found_on([job])
     # Phase 26: attach application_status (single job, same batched logic)
     try:
         _enrich_jobs_with_application_status([job])
