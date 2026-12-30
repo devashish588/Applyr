@@ -129,6 +129,7 @@ def reconcile_source_new_duplicates(per_source, all_listings, new_listings, svc=
 
 class Orchestrator:
     """Main pipeline orchestrator - coordinates all agents."""
+    user_id = None  # the account this run is for; set in __init__
 
     def __init__(self, run_id=None, event_callback=None):
         self.run_id = run_id or str(uuid.uuid4())[:8]
@@ -147,14 +148,20 @@ class Orchestrator:
 
         Path(self.log_dir).mkdir(parents=True, exist_ok=True)
 
+        from core.ai import keys as ai_keys
+        from core.services import profile_store
         # Load profile
-        if not os.path.exists(self.profile_path):
+        self.user_id = ai_keys.current_user()
+        if self.user_id is None and not os.path.exists(self.profile_path):
             raise FileNotFoundError(
                 f"profile.json not found at {self.profile_path}\n"
                 "Fill it in before running the pipeline."
             )
-        with open(self.profile_path) as f:
-            self.profile = json.load(f)
+        if self.user_id is None:
+            with open(self.profile_path) as f:
+                self.profile = json.load(f)
+        else:
+            self.profile = profile_store.load(self.user_id)
 
         logger.info(f"[orchestrator] Profile loaded: "
                     f"{self.profile.get('personal', {}).get('name', 'Unknown')}")
@@ -165,6 +172,7 @@ class Orchestrator:
         self.resume_blocked = False
         self.resume_block_reason = None
         self.active_resume_path = None
+        saved_parse = None
         try:
             from core.services.master_resume_service import get_master_resume_service
             _active = get_master_resume_service().get_active()
@@ -195,7 +203,11 @@ class Orchestrator:
             else:
                 # Active exists but versioned file missing: real storage problem, do not use stale file
                 self.active_resume_path = None
-                if _sp:
+                if self.user_id is not None and _active.get("parsed_json"):
+                    # The host has no permanent disk (and scheduled runs start on a clean
+                    # machine), so use what was read from the file when it was uploaded.
+                    saved_parse = _active["parsed_json"]
+                elif _sp:
                     self.resume_blocked = True
                     self.resume_block_reason = (
                         f"Active master resume file missing at { _sp }. Re-upload the resume."
@@ -229,7 +241,7 @@ class Orchestrator:
 
         if self.resume_blocked:
             pass
-        elif not os.path.exists(self.master_resume_pdf):
+        elif saved_parse is None and not os.path.exists(self.master_resume_pdf):
             self.resume_blocked = True
             self.resume_block_reason = (
                 f"No resume found at {self.master_resume_pdf}. "
@@ -238,8 +250,11 @@ class Orchestrator:
             logger.error(f"[orchestrator] BLOCKED: {self.resume_block_reason}")
         else:
             try:
-                resume_agent = ResumeParserAgent()
-                parsed = resume_agent.parse_file(self.master_resume_pdf)
+                if saved_parse is not None:
+                    from core.models import Resume
+                    parsed = Resume(**saved_parse)
+                else:
+                    parsed = ResumeParserAgent().parse_file(self.master_resume_pdf)
                 self.parsed_resume = parsed
 
                 # Extract key metrics
@@ -292,6 +307,12 @@ class Orchestrator:
         # Init agents (only if resume is OK)
         if not self.resume_blocked:
             self.job_agent   = JobApplicationAgent()
+            if self.user_id is not None:
+                # File names are company_role_date, so two people's would overwrite each other.
+                for attr in ("tailored_dir", "cover_letter_dir"):
+                    own = os.path.join(getattr(self.job_agent, attr), f"user_{self.user_id}")
+                    Path(own).mkdir(parents=True, exist_ok=True)
+                    setattr(self.job_agent, attr, own)
             self.email_agent = EmailDraftingAgent()
             self.recruiter_agent = RecruiterDiscoveryAgent()
 
@@ -1187,7 +1208,7 @@ class Orchestrator:
                     attachments.append(path)
             return sender.send(
                 to=email["to"], subject=email["subject"],
-                body=email["body"], attachments=attachments,
+                body=email["body"], attachments=attachments, user_id=self.user_id,
             )
         except Exception as e:
             logger.warning(f"[orchestrator] Email send failed: {_sanitize_error(str(e))}")
@@ -1314,6 +1335,14 @@ class Orchestrator:
         from db.db_client import get_db
         db = get_db()
         now = datetime.now().isoformat()
+        draft = None
+        if self.user_id is not None and email:
+            # The job row is shared: keep the score there and the draft with its owner.
+            draft = dict(status=status, email_subject=email.get("subject"), email_body=email.get("body"),
+                         tailored_resume_path=app_result.get("tailored_resume_path"),
+                         cover_letter_path=app_result.get("cover_letter_path"))
+            app_result = {**app_result, "tailored_resume_path": None, "cover_letter_path": None}
+            email, status = {"to": email.get("to")}, "found"
         try:
             # Jobs saved unscored at the start of scoring get their result filled in;
             # anything not saved yet (a pasted or uploaded job) is inserted as before.
@@ -1323,7 +1352,10 @@ class Orchestrator:
                 logger.warning(f"[orchestrator] score update failed, inserting: {_sanitize_error(str(e))}")
                 updated = False
             if updated:
-                self._save_email_record(db, job, app_result, email, now)
+                if draft:
+                    self._save_own_draft(db, job, draft)
+                else:
+                    self._save_email_record(db, job, app_result, email, now)
                 return
             db.insert_job(job, app_result, email, status=status)
             # 33.1 Record cross-source attribution for canonical (additive, no duplicate canonical)
@@ -1346,9 +1378,23 @@ class Orchestrator:
                 logger.warning(f"[orchestrator] attribution (new) failed: {_sanitize_error(str(e))}")
 
             # Also save email record
-            self._save_email_record(db, job, app_result, email, now)
+            if draft:
+                self._save_own_draft(db, job, draft)
+            else:
+                self._save_email_record(db, job, app_result, email, now)
         except Exception as e:
             logger.error(f"[orchestrator] DB save failed: {_sanitize_error(str(e))}")
+
+    def _save_own_draft(self, db, job, draft):
+        conn = db._conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT id FROM jobs WHERE url = %s", (job.get("url"),))
+                row = cur.fetchone()
+        finally:
+            db._put_conn(conn)
+        if not row or not db.save_job_draft(row[0], self.user_id, **draft):
+            logger.error("[orchestrator] The job was saved but its draft was not")
 
     def _save_email_record(self, db, job, app_result, email, now):
         if not email:

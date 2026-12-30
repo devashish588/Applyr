@@ -7,6 +7,7 @@ LinkedIn-style outreach messages.
 
 from __future__ import annotations
 
+import copy
 import logging
 import os
 import re
@@ -14,6 +15,7 @@ from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
 from db.db_client import get_db
+from core.services import profile_store
 from core.models import Resume, Profile, StartupCompany, Recruiter, ApplicationTracker, SeniorityLevel
 
 logger = logging.getLogger(__name__)
@@ -45,19 +47,19 @@ class StartupDiscoveryService:
     def __init__(self):
         self.db = get_db()
         self.apollo_key = os.getenv("APOLLO_API_KEY", "")
-        self.profile = self._load_profile()
-        self.resume = self._load_resume()
+        self.profile = Profile()
+        self.resume: Optional[Resume] = None
+
+    def _for_acting_user(self) -> "StartupDiscoveryService":
+        """A copy holding the current person's profile and resume. The service itself
+        lives as long as the server, so it must not keep anyone's."""
+        me = copy.copy(self)
+        me.profile, me.resume = self._load_profile(), self._load_resume()
+        return me
 
     def _load_profile(self) -> Profile:
-        profile_path = os.getenv("PROFILE_PATH", "profile.json")
-        if not os.path.exists(profile_path):
-            return Profile()
         try:
-            import json
-
-            with open(profile_path, "r", encoding="utf-8") as handle:
-                data = json.load(handle)
-            return Profile(**data)
+            return Profile(**profile_store.load())
         except Exception as exc:
             logger.warning("[startup] failed to load profile: %s", exc)
             return Profile()
@@ -72,6 +74,7 @@ class StartupDiscoveryService:
         return None
 
     def discover(self, limit: int = 20) -> list[dict]:
+        self = self._for_acting_user()
         candidates = self._seed_startups()
         ranked = [self._score_company(company) for company in candidates]
         ranked.sort(key=lambda item: item["overall_score"], reverse=True)
@@ -243,6 +246,7 @@ class StartupDiscoveryService:
         return f"https://www.linkedin.com/in/{slug}"
 
     def generate_linkedin_message(self, company: str, contact_name: str, project_hint: Optional[str] = None) -> str:
+        self = self._for_acting_user()
         project = project_hint or (self.resume.projects[0].get("name") if self.resume and self.resume.projects else "a recent project")
         role = self.profile.target_roles[0] if self.profile.target_roles else "software engineer"
         msg = (

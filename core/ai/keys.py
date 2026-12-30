@@ -132,6 +132,12 @@ def _single_user_id() -> Optional[int]:
     return uid
 
 
+def single_user_id() -> Optional[int]:
+    """The only account on this install, else None. Work and data that name no
+    owner (scheduled runs, data from before sign-in existed) are that person's."""
+    return _single_user_id()
+
+
 # ── resolution ────────────────────────────────────────────────────────────────
 def _env_key(provider: str) -> str:
     env, placeholders = PROVIDERS[provider]

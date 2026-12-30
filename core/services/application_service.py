@@ -159,6 +159,10 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+class NotFoundError(ValueError):
+    """No such record for this user: missing and someone else's look the same."""
+
+
 class ApplicationService:
     def create_application(self, job_id: int, application_method: str = "MANUAL", candidate_id: str = "primary_candidate", user_id: Optional[int] = None) -> Dict[str, Any]:
         conn = _conn()

@@ -139,6 +139,7 @@ def upsert_user(conn, google_sub: str, email: str, name: Optional[str]) -> int:
 _USER_DATA_TABLES = (
     "resumes", "applications", "studio_runs", "interviews",
     "follow_ups", "feedback", "human_decisions",
+    "user_profiles", "job_drafts",  # migration 031
 )
 
 
@@ -156,6 +157,10 @@ def export_user_data(user_id: int) -> dict:
             user_row = cur.fetchone()
             data = {"user": dict(user_row) if user_row else None}
             for table in _USER_DATA_TABLES:
+                cur.execute("SELECT to_regclass(%s) AS t", (table,))
+                if cur.fetchone()["t"] is None:  # its migration has not been run yet
+                    data[table] = []
+                    continue
                 cur.execute(f"SELECT * FROM {table} WHERE user_id = %s", (user_id,))
                 data[table] = [dict(r) for r in cur.fetchall()]
             return data

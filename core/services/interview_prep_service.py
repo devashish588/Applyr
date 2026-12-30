@@ -27,6 +27,9 @@ class InterviewPrepService:
                 job = dict(job) if job else {}
         finally:
             conn.close()
+        if job:
+            from db.db_client import get_db
+            get_db().own_view([job])
 
         # Resume provenance follows the application's own owner, not whoever
         # happens to be calling this — prep must use the same candidate's

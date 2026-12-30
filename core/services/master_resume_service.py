@@ -112,6 +112,13 @@ class MasterResumeService:
     """
 
     def get_active(self, user_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
+        """The active resume of this user, or of whoever the current work is for.
+
+        A caller that names no user inside a signed-in request or run gets that
+        person's resume or None, never the unowned legacy one."""
+        from core.ai import keys as ai_keys
+        if user_id is None:
+            user_id = ai_keys.current_user()
         # autocommit: reads, plus _claim_unowned's single UPDATE (its commit is then a no-op)
         conn = _conn(autocommit=True)
         try:
@@ -136,6 +143,12 @@ class MasterResumeService:
                         d[k] = _parse_json_field(d.get(k))
                     return d
                 if user_id is not None:
+                    # The only account also owns a pre-sign-in resume_data row, until
+                    # it has a resume of its own (removing that must not revive this).
+                    if ai_keys.single_user_id() == user_id:
+                        cur.execute("SELECT 1 FROM resumes WHERE user_id=%s LIMIT 1", (user_id,))
+                        if cur.fetchone() is None:
+                            return self._legacy_fallback(conn)
                     return None
                 # Legacy-only: no active row at all -> may be pre-migration data.
                 cur.execute("SELECT COUNT(*) AS c FROM resumes WHERE user_id IS NULL")

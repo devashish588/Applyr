@@ -107,17 +107,17 @@ _CTX: dict = {"at": 0.0, "value": None}
 def fit_context(max_age: float = 300.0) -> tuple[dict, dict, RoleMatcher]:
     """(profile, resume record, role matcher) for the shared library, cached for a few minutes.
 
-    The job library is shared, so this uses profile.json and the most recently
+    The job library is shared, so this uses profile_store.load_for_library() and the most recently
     uploaded active resume; per-user fit belongs with per-user matching."""
     import json
     import time
-    from pathlib import Path
     if _CTX["value"] is not None and time.time() - _CTX["at"] < max_age:
         return _CTX["value"]
     profile, resume = {}, {}
     try:
-        profile = json.loads((Path(__file__).resolve().parents[2] / "profile.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        from core.services import profile_store
+        profile = profile_store.load_for_library()
+    except Exception:
         pass
     try:
         from db.db_client import get_db

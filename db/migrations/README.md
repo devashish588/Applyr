@@ -69,3 +69,25 @@ credentials, or partial writes reach the client.
    `PRODUCTION MIGRATION APPLIED: NO` as of the Competition checkpoint.
 6. **Incomplete/failed detection:** verification query returns `false`;
    re-run the file (safe — `IF NOT EXISTS` guards, no `DROP`, no data loss).
+
+---
+
+## 031 — Per-account profile and drafts (`031_per_user_data.sql`)
+
+1. **What it creates:** `user_profiles` (one profile and preferences row per
+   account) and `job_drafts` (drafted email, document paths and sent status per
+   account and job). Adds `jobs.needs_review` where it is missing, and fills in
+   the missing owner on existing interviews and follow-ups.
+2. **Why it is needed:** all accounts shared one `profile.json`, and drafts and
+   documents sat on the shared `jobs` row, so any account could read or send them.
+3. **How to apply:** `psql "$DATABASE_URL" -f db/migrations/031_per_user_data.sql`
+   (test DB first with `$TEST_DATABASE_URL`). Best run before deploying the code
+   that uses it; the older code ignores the new tables.
+4. **How to verify:** `SELECT to_regclass('user_profiles'), to_regclass('job_drafts');`
+   must return both names; re-running the file must succeed.
+5. **Existing drafts:** copied to the account when there is exactly one. With
+   several accounts nobody can tell whose they are, so they stay on `jobs`, where
+   signed-in accounts no longer see them. Nothing on `jobs` is changed or removed.
+6. **Before it is applied:** signed-in accounts see no drafts, a run cannot save
+   its drafts (it logs an error), and saving preferences returns 503. Nobody sees
+   another account's data. Running without accounts is unaffected.

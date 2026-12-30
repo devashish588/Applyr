@@ -85,6 +85,8 @@ class StudioService:
             conn.close()
         if not job:
             raise ValueError(f"Job {job_id} not found")
+        from db.db_client import get_db as _own_db
+        _own_db().own_view([job])  # drafts and saved match of this account only
 
         warnings: List[str] = []
         components: Dict[str, str] = {}
@@ -250,18 +252,22 @@ class StudioService:
         resume_source_path = None
         try:
             rd = None
-            try:
-                conn3 = _safe_conn()
+            if user_id is not None:
+                from core.services.master_resume_service import get_master_resume_service
+                rd = get_master_resume_service().get_active(user_id=user_id)
+            else:
                 try:
-                    with conn3.cursor(cursor_factory=RealDictCursor) as cur3:
-                        cur3.execute("SELECT * FROM resume_data ORDER BY id DESC LIMIT 1")
-                        rd = cur3.fetchone()
-                        if rd:
-                            rd = dict(rd)
-                finally:
-                    conn3.close()
-            except:
-                rd = None
+                    conn3 = _safe_conn()
+                    try:
+                        with conn3.cursor(cursor_factory=RealDictCursor) as cur3:
+                            cur3.execute("SELECT * FROM resume_data ORDER BY id DESC LIMIT 1")
+                            rd = cur3.fetchone()
+                            if rd:
+                                rd = dict(rd)
+                    finally:
+                        conn3.close()
+                except:
+                    rd = None
             if rd:
                 # Prefer parsed_json
                 parsed = rd.get("parsed_json") or {}
@@ -274,12 +280,12 @@ class StudioService:
                 resume_source_text = json.dumps(parsed) if parsed else str(rd.get("skills_json") or "")
                 # Also try to read master resume file if exists
                 for cand_path in [os.getenv("MASTER_RESUME_PDF",""), "resume/master_resume.pdf", "resume/master_resume.docx"]:
-                    if cand_path and os.path.exists(cand_path):
+                    if user_id is None and cand_path and os.path.exists(cand_path):
                         resume_source_path = cand_path
                         break
                 resume_source_status = "READY"
-            # Fallback to profile
-            if not resume_source_text:
+            # Fallback to profile (a new account's is empty, so it is no source)
+            if not resume_source_text and user_id is None:
                 import json as _j, pathlib
                 ppath = pathlib.Path("profile.json")
                 if ppath.exists():
@@ -411,14 +417,8 @@ class StudioService:
         try:
             # Use doc_writer only if job and profile available, but don't fail studio if LLM missing
             from db.db_client import get_db as _gdb
-            import pathlib, json as _j
-            ppath = pathlib.Path("profile.json")
-            profile = {}
-            if ppath.exists():
-                try:
-                    profile = _j.loads(ppath.read_text(encoding="utf-8"))
-                except:
-                    profile = {}
+            from core.services import profile_store
+            profile = profile_store.load(user_id)
             # Generate cover via doc_writer if we have name — in test mode use deterministic fallback to avoid LLM hang
             if job.get("company") and job.get("title"):
                 if os.getenv("PYTEST_CURRENT_TEST"):

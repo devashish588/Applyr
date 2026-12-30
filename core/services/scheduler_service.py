@@ -131,6 +131,15 @@ def _ensure_owner_table(_conn_obj=None):
                 pass
 
 
+def _run_owner():
+    """Run as whoever started it. A run nobody started (cron) is the only account's,
+    so it uses that person's saved preferences and resume and drafts for them; with
+    several accounts it belongs to nobody and uses profile.json."""
+    from core.ai import keys as ai_keys
+    uid = ai_keys.current_user()
+    return ai_keys.acting_as(uid if uid is not None else ai_keys.single_user_id())
+
+
 class SchedulerService:
     """
     Singleton scheduler service.
@@ -402,8 +411,8 @@ class SchedulerService:
         try:
             from pipeline.orchestrator import Orchestrator
 
-            orchestrator = Orchestrator()
-            results = orchestrator.run_full_pipeline(triggered_by="scheduler")
+            with _run_owner():
+                results = Orchestrator().run_full_pipeline(triggered_by="scheduler")
 
             items_found = results.get("jobs_found", 0)
             items_filtered = results.get("jobs_filtered", 0)
@@ -673,8 +682,8 @@ class SchedulerService:
         try:
             from pipeline.orchestrator import Orchestrator
 
-            orchestrator = Orchestrator()
-            results = orchestrator.run_full_pipeline(triggered_by=triggered_by)
+            with _run_owner():
+                results = Orchestrator().run_full_pipeline(triggered_by=triggered_by)
 
             items_found = results.get("jobs_found", 0)
             items_filtered = results.get("jobs_filtered", 0)
