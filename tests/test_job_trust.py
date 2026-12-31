@@ -24,6 +24,12 @@ def test_fresh_job_on_company_board_scores_full():
     assert "On the company's own job board" in why and "Posted 3 days ago" in why
 
 
+def test_check_date_stays_true_when_read_later():
+    # The reasons are saved as text and shown until the next check, so "today" would go stale.
+    _, why = score(_job(last_checked_at=_ago(1)), now=NOW)
+    assert "Checked open on 21 Dec" in why
+
+
 def test_closed_job_scores_zero():
     pts, why = score(_job(closed_at=_ago(0)), now=NOW)
     assert pts == 0 and why == ["No longer on the company's job board"]

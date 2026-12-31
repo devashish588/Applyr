@@ -1,0 +1,59 @@
+name: Daily job check
+
+# Once a day: closes jobs that are gone from their company's board, hides jobs
+# nobody could confirm in the last 24 hours, and scores the library again with
+# the current job preferences. The hosted backend can't do this itself: its
+# in-process scheduler is off (SCHEDULER_ENABLED=false in render.yaml).
+#
+# Needs one repo secret, DATABASE_URL (the one scheduled-discovery.yml uses).
+# To run it by hand: Actions tab -> Daily job check -> Run workflow.
+#
+# Logs of a public repo are public, so only the run's counts are shown.
+
+on:
+  schedule:
+    - cron: "10 3 * * *" # 08:40 IST (UTC+5:30); GitHub is busiest, and latest, on the hour
+  workflow_dispatch: {}
+
+# Shared with scheduled-discovery.yml: both write to the jobs table, so one waits for the other.
+concurrency:
+  group: scheduled-discovery
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.repository == 'devashish588/Applyr'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+    steps:
+      - name: Check secrets
+        run: |
+          if [ -z "$DATABASE_URL" ]; then
+            echo "::error title=Job check not run::DATABASE_URL secret is not set (Settings -> Secrets and variables -> Actions)."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -r requirements.txt
+
+      - name: Check jobs
+        run: |
+          set +e
+          python scripts/refresh_job_trust.py > check.log 2>&1
+          code=$?
+          set -e
+          if ! grep -E '^  "[a-z_]+": [0-9]+,?$' check.log; then
+            echo "No results from the script (its output is withheld from public logs; exit code $code)."
+            # Name the exception class only, never its message.
+            err=$(grep -oE "^[A-Za-z_][A-Za-z0-9_.]*(Error|Exception)\b" check.log | tail -1 || true)
+            [ -z "$err" ] || echo "Last exception: $err"
+          fi
+          exit $code
