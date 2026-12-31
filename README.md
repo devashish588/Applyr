@@ -134,6 +134,7 @@ Hosting costs $0 and needs no card. It uses four free services. Step-by-step set
 - **Vercel** serves the frontend (`frontend/vercel.json`) and forwards every `/api/*` request to Render, so the browser sees one address and sign-in uses a first-party cookie.
 - **Render** runs the backend web service (`render.yaml`, applied as a Blueprint). The free web service sleeps after 15 minutes idle and wakes on the next request (about a minute). In the Render dashboard, set `DATABASE_URL` (Neon), `FRONTEND_URL` and `PUBLIC_URL` (both the Vercel address), `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET`, `TAVILY_API_KEY` and any server AI keys.
 - **GitHub Actions** runs scheduled discovery (`.github/workflows/scheduled-discovery.yml`) at 09:00, 12:00, 15:00 and 18:00 IST. Each run executes `scripts/run_scheduled_discovery.py` directly against Neon. This is free because the repo is public. Render Cron Jobs are not free (minimum $1/month), so `render.yaml` has none.
+- **GitHub Actions** also runs the daily job check (`.github/workflows/daily-job-check.yml`) at 08:40 IST. It closes jobs that are gone, hides jobs nobody could confirm in the last 24 hours, and scores the library again with the current job preferences. It needs only the `DATABASE_URL` secret. To run it now: Actions tab, **Daily job check**, **Run workflow**.
 - **Neon** holds the Postgres database.
 
 **Repo secrets for scheduled discovery** (Settings → Secrets and variables → Actions):

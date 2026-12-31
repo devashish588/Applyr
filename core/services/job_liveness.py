@@ -12,7 +12,8 @@
    repost counts from the library (same company + normalised title, new URL,
    within 90 days).
 
-Runs from the scheduler once a day and from scripts/refresh_job_trust.py.
+Runs once a day: from .github/workflows/daily-job-check.yml through
+scripts/refresh_job_trust.py, or from the in-process scheduler where that is on.
 """
 from __future__ import annotations
 

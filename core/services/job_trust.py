@@ -128,7 +128,7 @@ def score(job: dict, repost_count: int = 0, now: datetime | None = None) -> tupl
 
     checked = _dt(job.get("last_checked_at"))
     if checked and (now - checked).days <= 2:
-        why.append(f"Checked open {_days((now - checked).days)}")
+        why.append(f"Checked open on {checked.strftime('%d %b')}")  # a date: this text is saved and read later
     # PRD phase 4: a listed job must be confirmed open, by the daily check or by its
     # source listing it again. One nobody could confirm in 24 hours is hidden.
     relisted = _dt(job.get("last_seen_at"))
