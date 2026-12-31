@@ -3,8 +3,8 @@
 1. Liveness: re-fetch each Greenhouse, Lever and Ashby board that has open jobs
    in the library and compare job IDs. A job whose ID is gone gets closed_at;
    one still listed gets last_checked_at. Workday jobs are checked one by one
-   through their public job API. Other hosts get a plain
-   page check (404/410 = closed). Jobs Discover shows go first and are never cut
+   through their public job API. Other hosts get a plain page check (404/410,
+   or a notice that the job is closed). Jobs Discover shows go first and are never cut
    by the per-run cap (PRD phase 4: every shown job checked within 24 hours).
    A job its source listed again in the last 24 hours counts as live, which
    covers sites that block automated checks (Indeed, Glassdoor, LinkedIn).
@@ -133,13 +133,43 @@ def _relisted(last_seen: str | None, now: datetime) -> bool:
     return now - seen.astimezone(timezone.utc) <= timedelta(hours=RELISTED_HOURS)
 
 
+# "Sorry this job is no longer available": some sites keep a closed job's page up. Matched only
+# at the start of a piece of text, so "until this position has been filled" is not a match.
+CLOSED_NOTICE = re.compile(
+    r"\s*(?:(?:we(?:'|\u2019)re |we are )?sorry\b[,.!:]?\s*|unfortunately,?\s*)?(?:but )?(?:this|the) "
+    r"(?:job|position|role|vacancy|posting|listing|opening|opportunity)\b(?: (?:posting|listing|opening|ad|advert))?"
+    r"(?: (?:that )?you(?:'|\u2019)?(?: a)?re (?:looking for|trying to (?:view|access)))? "
+    r"(?:(?:is|are) no longer (?:available|open|active|accepting applications)|"
+    r"has (?:now )?expired|has (?:already |now )?been (?:filled|closed))\b", re.I)
+STILL_ADVERTISED = re.compile(r'"@type"\s*:\s*"JobPosting"')  # JSON-LD that search engines list the job from
+
+
+def _says_closed(html: str) -> bool:
+    """Does the page show a notice that this job is closed? Closing a job is final, so a
+    notice that may be hidden (scripts, hidden parts, a job still marked up as open) doesn't count."""
+    if not re.search(r"no longer|expired|been (?:filled|closed)", html, re.I) or STILL_ADVERTISED.search(html):
+        return False
+    from bs4 import BeautifulSoup
+    soup = BeautifulSoup(html, "html.parser")
+    for tag in soup.select('script, style, template, noscript, [hidden], [aria-hidden="true"], '
+                           '[style*="display:none"], [style*="display: none"]'):
+        tag.decompose()
+    texts = list(soup.stripped_strings)
+    if any("{{" in text for text in texts):  # an unfilled template holds every message, shown or not
+        return False
+    return any(CLOSED_NOTICE.match(text) for text in texts)
+
+
 def _page_open(url: str) -> tuple[bool | None, str]:
-    """(True = page loads / False = 404 or 410 / None = can't tell, schema.org datePosted or "")."""
+    """(True = page loads / False = 404, 410 or a "job closed" notice / None = can't tell,
+    schema.org datePosted or "")."""
     from core.services.job_source_adapters import _http_get
     status, text, cat = _http_get(url)
     if status in (404, 410):
         return False, ""
     if not cat and status and status < 400:
+        if _says_closed(text or ""):
+            return False, ""
         m = DATE_POSTED.search(text or "")
         return True, (m.group(1)[:19] if m else "")
     return None, ""
