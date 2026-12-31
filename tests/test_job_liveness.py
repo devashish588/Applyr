@@ -5,6 +5,8 @@ No network or database: the job list, the HTTP helpers and the save step are fak
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 
+import pytest
+
 import core.services.job_liveness as lv
 import core.services.job_source_adapters as ad
 
@@ -78,6 +80,47 @@ def test_unreadable_page_falls_back_to_relisted(monkeypatch):
             (2, "https://careers.acmecorp.in/job/2", None, True)]
     out, saved = _run(monkeypatch, rows, http_get=lambda url: (503, "", "HTTP_ERROR"))
     assert saved["open"] == [1] and out["unknown"] == 1
+
+
+def _page_result(monkeypatch, html):
+    rows = [(1, "https://careers.acmecorp.in/job/1", None, True)]
+    _, saved = _run(monkeypatch, rows, http_get=lambda url: (200, html, None))
+    return saved
+
+
+@pytest.mark.parametrize("html", [
+    # Dice, as served on 31 Dec 2026
+    '<div><svg></svg>Sorry this job is no longer available. The Similar Jobs shown below might interest you.</div>',
+    # SmartRecruiters: the closed page keeps its schema.org attributes
+    '<main itemscope itemtype="http://schema.org/JobPosting"><button disabled>Sorry, this job has expired</button></main>',
+    "<h2>This position has been filled.</h2>",
+    "<p>We&#39;re sorry, the job posting has expired</p>",
+    "<div>This job is no longer accepting applications</div>",
+    "<p>\n  The position you are looking for is no longer open.\n</p>",
+])
+def test_page_that_says_the_job_is_closed_closes_it(monkeypatch, html):
+    saved = _page_result(monkeypatch, f"<html><body><h1>Engineer</h1>{html}</body></html>")
+    assert saved["closed"] == [1] and saved["open"] == []
+
+
+@pytest.mark.parametrize("html", [
+    '<script>var messages = {closed: "<p>This job is no longer available</p>"}</script>',
+    '<template><p>This job is no longer available</p></template>',
+    "<!-- <p>This job is no longer available</p> -->",
+    '<div hidden><p>This job is no longer available</p></div>',
+    '<div style="display: none"><p>This job is no longer available</p></div>',
+    "<p>Applications are reviewed until this position has been filled.</p>",
+    "<p>Once the job has expired, we keep your details for 6 months.</p>",
+    "<p>If this job is no longer available, try our other roles.</p>",
+    "<p>You will replace a system that is no longer available.</p>",
+    # BrassRing: every message the page might need, before its script fills in the job
+    "<p>This job is no longer available</p><button>{{settings.ApplyButtonText}}</button>",
+    # Hidden by a stylesheet we can't see: the job's own markup says it is still advertised.
+    '<script type="application/ld+json">{"@type": "JobPosting"}</script><p class="x1">This job is no longer available</p>',
+])
+def test_open_page_that_only_mentions_closing_stays_open(monkeypatch, html):
+    saved = _page_result(monkeypatch, f"<html><body><h1>Engineer</h1>{html}<p>Apply now</p></body></html>")
+    assert saved["open"] == [1] and saved["closed"] == []
 
 
 def test_read_from_board_needs_the_board_as_source():
