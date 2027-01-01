@@ -13,6 +13,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query"
 import { fetchJobSources, createJobSource, updateJobSource, deleteJobSource, testJobSource, fetchJobSourcesHealth } from "@/api/job_sources"
 import { fetchMasterResume, uploadMasterResume, removeMasterResume, resumeFileUrl } from "@/api/resume"
 import { AIKeysCard } from "@/components/settings/ai-keys-card"
+import { ScheduledAccountCard } from "@/components/settings/scheduled-account-card"
 import { JobPreferencesCard } from "@/components/settings/job-preferences-card"
 
 export default function SettingsPage() {
@@ -60,6 +61,8 @@ export default function SettingsPage() {
             <AIKeysCard />
             <JobPreferencesCard />
           </div>
+
+          <ScheduledAccountCard />
 
           {canEdit && <details className="rounded-xl border border-border p-4">
             <summary className="cursor-pointer text-[13px] font-medium text-text-secondary">Server settings, for whoever runs this Applyr</summary>

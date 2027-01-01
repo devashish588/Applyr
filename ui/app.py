@@ -4272,7 +4272,9 @@ from core.services.contacts.routes import bp as contacts_bp  # noqa: E402
 limiter.limit("120 per hour", exempt_when=lambda: request.endpoint == "contacts.get_search")(contacts_bp)
 app.register_blueprint(contacts_bp)
 from core.services.funded_startups import bp as funded_bp  # noqa: E402
+from core.services.scheduled_account import bp as scheduled_account_bp  # noqa: E402
 app.register_blueprint(funded_bp)
+app.register_blueprint(scheduled_account_bp)
 
 
 # ── Run ───────────────────────────────────────────────────────────────────────
