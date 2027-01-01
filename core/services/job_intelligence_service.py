@@ -53,8 +53,9 @@ EMPLOYMENT_TYPE_PATTERNS = [
 
 # ── Experience year extraction ────────────────────────────────────────
 EXPERIENCE_PATTERNS = [
-    r"(\d{1,2})\s*[\+\-]\s*(\d{1,2})\s*(?:\+\s*)?years?(?:\s+of)?(?:\s+experience)?",
-    r"(\d{1,2})\s+to\s+(\d{1,2})\s*years?(?:\s+of)?(?:\s+experience)?",
+    # A range missed here is read as its upper end alone ("0-3 Yrs" as 3+ years).
+    r"(\d{1,2})\s*[\+\-–—]\s*(\d{1,2})\s*(?:\+\s*)?(?:years?|yrs?)\b(?:\s+of)?(?:\s+experience)?",
+    r"(\d{1,2})\s+to\s+(\d{1,2})\s*(?:years?|yrs?)\b(?:\s+of)?(?:\s+experience)?",
     r"(\d{1,2})\s*\+\s*years?(?:\s+of)?(?:\s+experience)?",
     r"(\d{1,2})\s*years?(?:\s+of)?(?:\s+experience)?",
     r"(\d{1,2})\s*yr?s?(?:\s+of)?(?:\s+experience)?",

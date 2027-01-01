@@ -20,7 +20,7 @@ from core.services.github_job_lists import role_matcher
 from core.services.role_match import as_matcher
 
 FEED_URL = "https://cdn.fresherflow.in/feeds/feed-index.json"
-MAX_JOBS = int(os.getenv("FRESHERFLOW_MAX_JOBS", "40"))
+MAX_JOBS = int(os.getenv("FRESHERFLOW_MAX_JOBS", "100"))
 MAX_AGE_DAYS = int(os.getenv("FRESHERFLOW_MAX_AGE_DAYS", "30"))
 
 _TYPE_LABELS = {"FULL_TIME": "Full-time", "INTERNSHIP": "Internship", "APPRENTICESHIP": "Apprenticeship",

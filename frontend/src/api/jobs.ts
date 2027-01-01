@@ -15,6 +15,8 @@ export interface JobListParams {
   sort?: string
   /** Include closed jobs and jobs that failed the real-job check. */
   show_hidden?: boolean
+  /** Only the jobs that miss one rule by a little. */
+  almost?: boolean
 }
 
 /** Filter keys stored in the Discover URL (and remembered between visits). */
@@ -47,6 +49,7 @@ function jobListQuery(params?: JobListParams): string {
   }
   if (params?.big_tech) sp.set("big_tech", "1")
   if (params?.show_hidden) sp.set("show_hidden", "1")
+  if (params?.almost) sp.set("view", "almost")
   const qs = sp.toString()
   return qs ? `/api/jobs?${qs}` : "/api/jobs"
 }

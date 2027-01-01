@@ -61,7 +61,7 @@ def test_jobspy_site_terms_location_country(monkeypatch):
     assert js.site_for("naukri.com") == "naukri" and js.site_for("in.indeed.com") == "indeed"
     assert js.site_for("example.com") is None
     prof = {"personal": {"city": "Pune"}, "job_preferences": {"target_roles": ["Backend Engineer"]}}
-    assert js.search_terms(prof, {"roles_json": ["ml engineer", "ML Engineer", "data scientist", "x"]}) == ["Backend Engineer", "ml engineer", "data scientist"]
+    assert js.search_terms(prof, {"roles_json": ["ml engineer", "ML Engineer", "data scientist", "x"]}) == ["Backend Engineer", "ml engineer", "data scientist", "x"]
     assert js.search_terms(prof, None) == ["Backend Engineer"]
     assert js.search_terms({}, None) == ["software engineer"]
     assert js.search_location(prof) == "Pune" and js.country_for("Pune") == "india"
@@ -88,7 +88,7 @@ def test_jobspy_fetch_maps_rows_and_dedups():
     src = SimpleNamespace(host="in.indeed.com")
     prof = {"personal": {"city": "Bengaluru"}, "job_preferences": {"target_roles": ["ML Engineer", "Data Scientist"], "fulltime_only": True}}
     jobs, cat, err, raw = js.fetch_jobs(src, prof, None, scrape=fake)
-    assert cat == "SUCCESS" and raw == 6 and len(calls) == 2  # two roles in the profile
+    assert cat == "SUCCESS" and raw == 12 and len(calls) == 4  # two roles, near the city and in all of India
     assert calls[0]["country_indeed"] == "india" and calls[0]["location"] == "Bengaluru"
     assert [j["title"] for j in jobs] == ["ML Engineer (Fresher)"]  # intern dropped, dup + blank dropped
     j = jobs[0]

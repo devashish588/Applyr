@@ -15,7 +15,8 @@ Settings (env):
                     non-remote target location
   JOBSPY_COUNTRY    Indeed/Glassdoor country (india, usa, uk, ...); default
                     inferred from the location
-  JOBSPY_RESULTS    results per search term per board (default 15)
+  JOBSPY_TERMS      how many of the user's roles to search for (default 5)
+  JOBSPY_RESULTS    results per search term, place and board (default 25)
   JOBSPY_HOURS_OLD  only postings newer than this (default 168 = 7 days)
 """
 from __future__ import annotations
@@ -26,6 +27,7 @@ import re
 from datetime import date, datetime
 from typing import Callable, Tuple
 
+from core.services.fit_rules import INDIA, india_based
 from core.services.github_job_lists import clean_text
 
 # host fragment -> JobSpy site name
@@ -37,8 +39,7 @@ SITES = {
     "google.com": "google",
     "ziprecruiter.com": "zip_recruiter",
 }
-MAX_TERMS = int(os.getenv("JOBSPY_TERMS", "3"))
-_INDIA = re.compile(r"(?i)\b(india|bengaluru|bangalore|hyderabad|pune|chennai|mumbai|delhi|noida|gurgaon|gurugram|kolkata|ahmedabad)\b")
+MAX_TERMS = int(os.getenv("JOBSPY_TERMS", "5"))
 
 
 def site_for(host: str) -> str | None:
@@ -71,8 +72,16 @@ def search_location(profile: dict | None) -> str:
     return ""
 
 
+def search_places(profile: dict | None, resume_data: dict | None = None) -> list[str]:
+    """Near the user first; someone in India also gets the whole country, where most remote jobs are."""
+    near = search_location(profile)
+    if os.getenv("JOBSPY_LOCATION") or not (INDIA.search(near) or india_based(profile, resume_data)):
+        return [near]
+    return list(dict.fromkeys([near or "India", "India"]))
+
+
 def country_for(location: str) -> str:
-    return os.getenv("JOBSPY_COUNTRY") or ("india" if _INDIA.search(location or "") else "usa")
+    return os.getenv("JOBSPY_COUNTRY") or ("india" if INDIA.search(location or "") else "usa")
 
 
 def _val(v):
@@ -143,20 +152,23 @@ def fetch_jobs(source, profile: dict | None, resume_data: dict | None = None,
         except ImportError:
             return [], "UNSUPPORTED", "JobSpy is not installed (pip install python-jobspy)", 0
         scrape = _scrape
-    location = search_location(profile)
-    per_term = int(os.getenv("JOBSPY_RESULTS", "15"))
+    places = search_places(profile, resume_data)
+    in_india = "India" in places  # a small town's name alone doesn't say which country it is in
+    per_term = int(os.getenv("JOBSPY_RESULTS", "25"))
     hours = int(os.getenv("JOBSPY_HOURS_OLD", "168"))
     fulltime_only = bool(((profile or {}).get("job_preferences") or {}).get("fulltime_only"))
 
     from core.services.role_match import RoleMatcher
     matcher = RoleMatcher.for_user(profile, resume_data)  # boards' own search is loose
     jobs, seen, raw, errors = [], set(), 0, []
-    for term in search_terms(profile, resume_data):
+    for place, term in [(p, t) for p in places for t in search_terms(profile, resume_data)]:
+        if len(errors) >= 2 and not raw:
+            break  # the board is refusing us: don't keep asking
         kw = dict(site_name=[site], search_term=term, results_wanted=per_term, hours_old=hours)
-        if location:
-            kw["location"] = location
+        if place:
+            kw["location"] = place
         if site in ("indeed", "glassdoor"):
-            kw["country_indeed"] = country_for(location)
+            kw["country_indeed"] = country_for("India" if in_india else place)
         try:
             df = scrape(**kw)
         except Exception as e:  # network, blocking, board changes

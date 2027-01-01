@@ -1901,7 +1901,7 @@ def api_job_sources_test(source_id):
         duration = int((time.time() - t0) * 1000)
         status = "success" if cat in ("SUCCESS", "NO_RESULTS", "FILTERED") else "failed"
         # Truthful terminology mapping
-        mode_label = {"SEARCH":"Search discovery","HTML":"Direct source","RSS":"RSS feed","JSON":"JSON/API","ATS":"ATS/API","SCRAPLING_HTTP":"Scraping HTTP","GITHUB_LIST":"GitHub job list","FRESHERFLOW":"FresherFlow feed","JOBSPY":"JobSpy board"}.get(actual_mode, actual_mode)
+        mode_label = {"SEARCH":"Search discovery","HTML":"Direct source","RSS":"RSS feed","JSON":"JSON/API","ATS":"ATS/API","SCRAPLING_HTTP":"Scraping HTTP","GITHUB_LIST":"GitHub job list","FRESHERFLOW":"FresherFlow feed","HIRASTRA":"Hirastra lists","JOBSPY":"JobSpy board"}.get(actual_mode, actual_mode)
         # Site-mismatch for this dry-run (observability only, do not drop)
         site_mismatch_count = 0
         site_mismatch_examples: list[dict] = []
@@ -2264,7 +2264,8 @@ def api_jobs():
         sort = request.args.get("sort") or None
         show_hidden = request.args.get("show_hidden") in ("1", "true")
         pg = get_db().get_jobs_page(q=q, experience=experience, page=page, page_size=page_size,
-                                    filters=filters, sort=sort, show_hidden=show_hidden)
+                                    filters=filters, sort=sort, show_hidden=show_hidden,
+                                    almost=request.args.get("view") == "almost")
         jobs = pg["jobs"]
         for j in jobs:  # real-job score reasons are stored as JSON text (migration 028)
             try:

@@ -82,6 +82,11 @@ _CATEGORY_RULES = {
 }
 CATEGORIES = {k: f"(title ~* '{broad}' AND title ~* '{specific}')" for k, (broad, specific) in _CATEGORY_RULES.items()}
 
+
+def technical_title() -> str:
+    return "(" + " OR ".join(CATEGORIES[k] for k in ("software", "data_ai", "devops")) + ")"
+
+
 # ── Big tech (FAANG+) ─────────────────────────────────────────────────────────
 _BIG_TECH = ("google|alphabet|meta|meta platforms|facebook|apple|amazon|aws|amazon web services|netflix|"
              "microsoft|nvidia|tesla|openai|anthropic|oracle|ibm|salesforce|adobe|snowflake|palantir|stripe|"

@@ -19,7 +19,7 @@ _SITE_NAMES = {
     "linkedin.com": "LinkedIn", "wellfound.com": "Wellfound", "indeed.com": "Indeed",
     "ycombinator.com": "Y Combinator", "weworkremotely.com": "We Work Remotely", "remoteok.com": "RemoteOK",
     "builtin.com": "Built In", "dice.com": "Dice", "glassdoor.com": "Glassdoor", "naukri.com": "Naukri",
-    "remotive.com": "Remotive", "arc.dev": "Arc.dev", "fresherflow.in": "FresherFlow",
+    "remotive.com": "Remotive", "arc.dev": "Arc.dev", "fresherflow.in": "FresherFlow", "hirastra.com": "Hirastra",
 }
 
 _REASONS = {
