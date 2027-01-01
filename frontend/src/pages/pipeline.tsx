@@ -166,6 +166,14 @@ export default function PipelinePage({ embedded = false }: { embedded?: boolean 
             </div>
           )}
 
+          {/* Another run is in progress */}
+          {!isRunning && events[events.length - 1]?.step === "busy" && (
+            <div role="status" className="mb-4 flex items-start gap-3 rounded-xl border border-amber/20 bg-amber/[0.04] p-4">
+              <Clock className="h-4 w-4 text-amber mt-0.5 shrink-0" aria-hidden />
+              <p className="text-xs text-text-secondary">{events[events.length - 1].msg}</p>
+            </div>
+          )}
+
           {/* Blocked banner */}
           {blocked && !isRunning && (
             <div className="mb-4 rounded-xl border border-red/20 bg-red/[0.04] p-4">

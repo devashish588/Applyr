@@ -1807,7 +1807,7 @@ class DBClient:
         try:
             with conn.cursor(cursor_factory=extras.RealDictCursor) as cur:
                 cur.execute(
-                    "SELECT * FROM pipeline_events WHERE run_id = %s ORDER BY id ASC",
+                    "SELECT * FROM pipeline_events WHERE run_id = %s AND step IS DISTINCT FROM 'heartbeat' ORDER BY id ASC",
                     (run_id,)
                 )
                 return [dict(r) for r in cur.fetchall()]

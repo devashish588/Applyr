@@ -217,3 +217,70 @@ def test_checking_who_is_signed_in_is_never_refused(limited):
 def test_watching_a_contact_search_is_never_refused(limited):
     """The page asks every 1.5 seconds, which is 120 requests in 3 minutes."""
     assert 429 not in _codes(limited(990001), "/api/contact-searches/none", 125)
+
+
+# ── A run whose server went away is noticed in minutes, not half an hour ─────
+
+def _beat(db, run_id, minutes_ago):
+    db.sql("DELETE FROM pipeline_events WHERE run_id = %s AND step = 'heartbeat'", (run_id,))
+    db.sql("INSERT INTO pipeline_events (run_id, timestamp, step) VALUES (%s,%s,'heartbeat')",
+           (run_id, (datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)).isoformat()))
+
+
+@pytest.mark.parametrize("trigger", ["scheduled", "cron"])
+def test_a_run_whose_server_stopped_frees_the_way_within_minutes(db, web, trigger):
+    dead = db.add(minutes_ago=8, triggered_by=trigger)
+    db.event(dead, minutes_ago=6)
+    _beat(db, dead, minutes_ago=5)
+    assert web.app.test_client().post("/api/run-now").status_code == 200
+    assert db.status(dead) == "TIMED_OUT"
+
+
+def test_a_slow_run_that_still_beats_is_never_closed(db, web):
+    slow = db.add(minutes_ago=200)
+    db.event(slow, minutes_ago=100)
+    _beat(db, slow, minutes_ago=1)
+    assert web.app.test_client().post("/api/run-now").status_code == 409
+    assert db.status(slow) == "running"
+
+
+def test_a_dead_run_from_a_machine_on_indian_time_does_not_block_for_hours(db, web):
+    """Its start was saved without a time zone, so a server on UTC reads it as 5.5 hours from now."""
+    dead = db.add(minutes_ago=-(5 * 60 + 30) + 40)
+    assert web.app.test_client().post("/api/run-now").status_code == 200
+    assert db.status(dead) == "TIMED_OUT"
+
+
+def test_a_started_run_beats_until_it_ends_and_its_log_hides_it(db):
+    from core.services import run_claim
+    run_id = f"ub-{uuid.uuid4().hex[:8]}"
+    beats = lambda: [r[0] for r in db.sql(
+        "SELECT timestamp FROM pipeline_events WHERE run_id = %s AND step = 'heartbeat'", (run_id,), fetch=True)]
+    assert run_claim.claim_run(run_id, "scheduled")
+    first = beats()
+    assert len(first) == 1
+    with run_claim.beating(run_id, every=0.05):
+        for _ in range(100):
+            if beats() != first:
+                break
+            threading.Event().wait(0.05)
+        assert len(beats()) == 1 and beats() != first
+        assert dbc._db_instance.get_pipeline_events(run_id) == []
+    last = beats()
+    threading.Event().wait(0.3)
+    assert beats() == last
+
+
+def test_the_refusal_says_what_is_running_and_since_when(db, web):
+    db.add(minutes_ago=3, triggered_by="cron", status="RUNNING", naive=False)
+    body = web.app.test_client().post("/api/run-now").get_json()
+    assert "already running" in body["error"]
+    assert "scheduled run" in body["error"] and "3 minutes ago" in body["error"]
+    assert body["run_id"] is None  # it has no live log to open
+
+
+def test_the_refusal_points_to_a_run_started_in_the_app(db, web):
+    mine = db.add(minutes_ago=1)
+    body = web.app.test_client().post("/api/run-now").get_json()
+    assert "started in the app" in body["error"] and "scheduled run" not in body["error"]
+    assert body["run_id"] == mine

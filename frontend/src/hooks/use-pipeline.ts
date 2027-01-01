@@ -34,10 +34,10 @@ export function usePipeline() {
     } catch (err: any) {
       const msg = err?.response?.data?.error || String(err)
       if (msg.includes("already running") || err?.response?.status === 409) {
-        // Another run (often the scheduled one) holds the lock: not a failure.
-        const activeId = usePipelineStore.getState().runId
+        // Another run is in progress: not a failure, and nothing wrong with the resume.
+        const activeId = err?.response?.data?.run_id
         if (activeId) navigate(`/pipeline/${activeId}`)
-        addEvent({ step: "blocked", msg: "Discovery is already running (scheduled run). New jobs appear when it finishes.", pct: 0, agent: "", status: "blocked" })
+        else addEvent({ step: "busy", msg, pct: 0, agent: "", status: "busy" })
         return
       }
       addEvent({ step: "error", msg, pct: 0, agent: "", status: "error" })

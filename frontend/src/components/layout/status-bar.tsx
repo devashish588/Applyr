@@ -9,9 +9,9 @@ export function StatusBar() {
 
   const _pct = Number.isFinite(Number(currentPct)) ? Number(currentPct) : 0
   const last = events[events.length - 1]
-  const blocked = !isRunning && !error && last?.step === "blocked"
+  const blocked = !isRunning && !error && (last?.step === "blocked" || last?.step === "busy")
   const status = error ? { icon: XCircle, color: "text-red/80", label: "Error" }
-    : blocked ? { icon: Activity, color: "text-amber", label: "Busy" }
+    : blocked ? { icon: Activity, color: "text-amber", label: last?.step === "busy" ? "Busy" : "Blocked" }
     : isRunning ? { icon: Loader2, color: "text-accent-sub", label: "Running" }
     : _pct >= 100 || events.some((e) => e.step === "done") ? { icon: CheckCircle2, color: "text-green/80", label: "Done" }
     : { icon: Activity, color: "text-text-faint", label: "Idle" }
