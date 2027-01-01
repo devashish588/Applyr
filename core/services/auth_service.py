@@ -166,6 +166,12 @@ def _checked_password(password: str) -> str:
     return password
 
 
+def _accounts_changed() -> None:
+    """Whether there is only one account is remembered for a minute: a new one must count at once."""
+    from core.ai import keys
+    keys.clear_cache()
+
+
 def register(email: str, password: str, name: str = "") -> int:
     """Create an email account and return its id."""
     email = email.strip().lower()
@@ -183,6 +189,7 @@ def register(email: str, password: str, name: str = "") -> int:
                         (email, name.strip()[:120] or None, generate_password_hash(password)))
             user_id = cur.fetchone()[0]
             conn.commit()
+            _accounts_changed()
             return user_id
     except errors.UniqueViolation:
         raise SignInError("This email already has an account. Sign in instead.") from None
@@ -243,6 +250,7 @@ def upsert_user(conn, google_sub: str, email: str, name: Optional[str]) -> int:
             (google_sub, email, name),
         )
         row = cur.fetchone()
+        _accounts_changed()
         return row[0] if not isinstance(row, dict) else row["id"]
 
 

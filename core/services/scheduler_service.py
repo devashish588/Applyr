@@ -467,7 +467,9 @@ class SchedulerService:
         Finishing the run (any terminal status) frees the way for the next one."""
         from core.services.run_claim import claim_run
         try:
-            return claim_run(run_id, triggered_by, status="RUNNING")
+            # Saved as the run of the account it works for, so that account can watch it.
+            with _run_owner():
+                return claim_run(run_id, triggered_by, status="RUNNING")
         except Exception as e:
             logger.error("Run lock acquire failed: %s", _sanitize_error(str(e)))
             return False

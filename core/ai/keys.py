@@ -139,14 +139,21 @@ def single_user_id() -> Optional[int]:
 
 
 def owner_user_id() -> Optional[int]:
-    """Whose install this is: the only account, or with several the oldest one that
-    has a resume. Scheduled runs and the shared library's rules follow this person."""
+    """Whose install this is: the only account, or with several the one the owner chose
+    (core/services/scheduled_account.py), else the oldest that has a resume. Scheduled runs and the shared library's rules follow this person."""
     uid = single_user_id()
     if uid is not None:
         return uid
     try:
         with _db().db_conn() as conn:
             with conn.cursor() as cur:
+                # A chosen account that has since removed its resume can't be searched for.
+                cur.execute("SELECT to_regclass('scheduled_account') IS NOT NULL")
+                if cur.fetchone()[0]:
+                    cur.execute("SELECT s.user_id FROM scheduled_account s WHERE s.chosen_at IS NOT NULL AND EXISTS "
+                                "(SELECT 1 FROM resumes r WHERE r.user_id = s.user_id AND r.active = TRUE)")
+                    if (chosen := cur.fetchone()):
+                        return chosen[0]
                 cur.execute("SELECT MIN(user_id) FROM resumes WHERE active = TRUE AND user_id IS NOT NULL")
                 return cur.fetchone()[0]
     except Exception:
