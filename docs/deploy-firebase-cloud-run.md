@@ -118,7 +118,7 @@ When the new site works, you can suspend the Render services from the Render
 dashboard.
 
 ## Not covered yet
-- **Gmail sending** reads `email_module/credentials.json`, which isn't in the image. On Cloud Run, Settings shows Gmail as not set up until that file is supplied another way.
+- **Gmail sending** uses `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`. Turn on the Gmail API in the same Google Cloud project.
 - **Uploaded files** are kept on the server's disk only until the backend next sleeps. What Applyr parses from them is saved in Neon.
 
 ## Changing the region later

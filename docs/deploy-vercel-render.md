@@ -73,6 +73,10 @@ In Google Cloud Console → APIs & Services → Credentials → your OAuth clien
   - `https://<your-app>.vercel.app/api/auth/callback`
   - `https://<your-app>.vercel.app/api/gmail/callback`
 
+The same client sends email: turn on the **Gmail API** for the project (APIs &
+Services → Library), then choose **Connect Gmail** in Applyr's Settings. No
+credentials file is needed.
+
 While the OAuth consent screen is in **Testing**, only the test users you add
 there can sign in (up to 100), and Google expires the Gmail connection after
 7 days, so you reconnect Gmail weekly. Removing both limits needs Google's
@@ -97,9 +101,9 @@ Open the Vercel address, sign in with Google, and load Today. Then run
 
 ## Known limits
 
-- **Uploaded resume files don't survive a restart.** Render's free plan has no
-  permanent disk. The parsed resume lives in Neon, so Today keeps working;
-  only re-parsing or downloading the original file needs a fresh upload.
+- **Uploaded resumes are kept in Neon** as well, because Render's free plan has no
+  permanent disk. One uploaded before migration 035 needs uploading again before
+  it can be attached to an email.
 - **Signed-out visitors share one rate limit.** Signed-in people each have their
   own. Signed-out requests are limited by address, and behind Vercel and
   Render's own proxy every visitor arrives from a proxy address, so sign-in is

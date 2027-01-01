@@ -4,6 +4,8 @@ POST   /api/contact-searches              start a search (saved job, link or pas
 GET    /api/contact-searches/<id>         progress and, when done, the result (the client polls)
 GET    /api/jobs/<job_id>/contact-search  the latest finished search for a saved job
 POST   /api/contacts/<id>/draft           write a draft for a contact with a usable address
+GET    /api/contact-queue                 saved jobs with someone to write to
+POST   /api/outreach/<id>/send            send it from the caller's own Gmail, resume attached
 PATCH  /api/outreach/<id>                 save edits, or mark opened / sent / replied / bounced
 POST   /api/contacts/<id>/report          report a wrong person or a wrong address
 POST   /api/opt-outs                      public: ask to be left out (confirmed by a link to that address)
@@ -24,7 +26,7 @@ import time
 from flask import Blueprint, jsonify, request
 
 from core.services import auth_service
-from core.services.contacts import drafts, finder, job_reader, patterns, store
+from core.services.contacts import auto, drafts, job_reader, patterns, store
 
 logger = logging.getLogger(__name__)
 bp = Blueprint("contacts", __name__)
@@ -48,8 +50,7 @@ def _run_search(sid: str, user_id, info: job_reader.JobInfo):
                 pass
 
     try:
-        result = finder.run(info, progress=progress, suppressed=store.suppressed_checker())
-        store.finish_search(sid, user_id, result)
+        auto.search(sid, user_id, info, drafts.resume_facts(user_id)["name"], progress)
     except Exception as e:
         logger.exception("[contacts] search %s failed", sid)
         store.fail_search(sid, f"The search failed ({type(e).__name__}). Try again.")
@@ -125,12 +126,74 @@ def latest_for_job(job_id):
         return jsonify({"search": None, "storage_ready": False})
 
 
+@bp.route("/api/contact-queue", methods=["GET"])
+@auth_service.login_required
+def contact_queue():
+    try:
+        return jsonify({"searches": store.ready_to_contact(_uid())})
+    except Exception as e:
+        logger.error("[contacts] queue unavailable: %s", type(e).__name__)
+        return jsonify({"searches": [], "storage_ready": False})
+
+
+def _resume_file(uid):
+    from core.services.master_resume_service import get_master_resume_service
+    return get_master_resume_service().active_file(uid)
+
+
+def _send_block(uid, status) -> str | None:
+    """Why this can't go out with one click, in words for the person. None when it can."""
+    from core.services.gmail_service import get_gmail_service
+    if status not in ("published", "verified"):
+        return "Applyr only sends to addresses it could confirm. You can still open this one in Gmail."
+    if not get_gmail_service().is_ready(uid):
+        return "Connect Gmail in Settings to send from here."
+    if not _resume_file(uid):
+        return "Add your resume again to send it from here: the server no longer has the file."
+    return None
+
+
+@bp.route("/api/outreach/<int:oid>/send", methods=["POST"])
+@auth_service.login_required
+def send_outreach(oid):
+    uid = _uid()
+    o = store.update_outreach(oid, uid)
+    if not o:
+        return jsonify({"error": "Not found"}), 404
+    data = request.get_json(silent=True) or {}
+    subject = " ".join(str(data.get("subject") or o["subject"] or "").split())[:200]
+    body = str(data.get("body") or o["body"] or "").strip()
+    if not subject or not body or len(body) > 5000:
+        return jsonify({"error": "Write a subject and a message of up to 5,000 characters."}), 400
+    contact = store.get_contact(o["contact_id"], uid) if o["contact_id"] else None
+    if not contact or contact.get("reported") or (contact.get("email") or "").lower() != o["to_email"].lower():
+        return jsonify({"error": "This address is no longer listed for the contact. Search again."}), 400
+    if store.is_suppressed(o["to_email"]):
+        return jsonify({"error": "This person has asked not to be contacted through Applyr."}), 400
+    if store.sent_today(uid) >= store.LIMITS["sends_per_day"]:
+        return jsonify({"error": f"You've sent {store.LIMITS['sends_per_day']} emails today. Sending more could get your Gmail marked as spam."}), 429
+    block = _send_block(uid, contact["status"])
+    if block:
+        return jsonify({"error": block}), 400
+    resume = _resume_file(uid)
+    if not store.claim_send(oid, uid, subject, body):
+        return jsonify({"error": "This email was already sent."}), 409
+    from core.services.gmail_service import get_gmail_service
+    sent = get_gmail_service().send_email(uid, o["to_email"], subject, body, files=[resume])
+    if sent.get("success"):
+        return jsonify({"state": "sent", "to": o["to_email"], "attached": resume[0]})
+    if sent.get("unsure"):
+        return jsonify({"error": "The connection dropped while sending. Look in Gmail's Sent folder before trying again."}), 502
+    store.unclaim_send(oid, uid)
+    return jsonify({"error": "Gmail didn't accept the email. Reconnect Gmail in Settings and try again."}), 502
+
+
 def _gmail_account(uid):
     try:
         with auth_service.db_conn() as c, c.cursor() as cur:
             cur.execute("SELECT gmail_email FROM users WHERE id=%s", (uid,))
             row = cur.fetchone()
-            return row[0] if row and row[0] else None
+            return row[0] if row and row[0] and "@" in row[0] else None
     except Exception:
         return None
 
@@ -162,6 +225,7 @@ def create_draft(contact_id):
     return jsonify({"outreach_id": oid, "to": c["email"], "status": c["status"], "subject": d["subject"], "body": d["body"],
                     "source": d["source"], "warnings": warnings, "kind": "follow_up" if follow_up else "first",
                     "gmail_url": drafts.gmail_compose_url(c["email"], d["subject"], d["body"], _gmail_account(uid)),
+                    "send_block": _send_block(uid, c["status"]),
                     "reminder": "Attach your resume in Gmail before you send."}), 201
 
 

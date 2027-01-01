@@ -14,7 +14,8 @@ from psycopg2.extras import RealDictCursor
 
 LIMITS = {
     "searches_per_day": int(os.getenv("CONTACT_SEARCHES_PER_DAY", "10")),
-    "drafts_per_day": int(os.getenv("CONTACT_DRAFTS_PER_DAY", "10")),
+    "drafts_per_day": int(os.getenv("CONTACT_DRAFTS_PER_DAY", "20")),
+    "sends_per_day": int(os.getenv("CONTACT_EMAILS_PER_DAY", "15")),
     "emails_per_contact": 2,          # one first email and one follow-up
     "users_per_contact_7d": 3,
 }
@@ -94,16 +95,26 @@ def purge_expired():
 
 def searches_today(user_id: Optional[int]) -> int:
     with _conn() as c, c.cursor() as cur:
-        cur.execute("SELECT COUNT(*) FROM contact_searches WHERE user_id IS NOT DISTINCT FROM %s "
+        # to_jsonb: rows made before migration 035 have no "auto" and count as the person's own.
+        cur.execute("SELECT COUNT(*) FROM contact_searches s WHERE user_id IS NOT DISTINCT FROM %s "
+                    "AND created_at > NOW() - INTERVAL '1 day' AND NOT COALESCE((to_jsonb(s)->>'auto')::boolean, FALSE)", (user_id,))
+        return cur.fetchone()[0]
+
+
+def auto_searches_today(user_id: Optional[int]) -> int:
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("SELECT COUNT(*) FROM contact_searches WHERE user_id IS NOT DISTINCT FROM %s AND auto "
                     "AND created_at > NOW() - INTERVAL '1 day'", (user_id,))
         return cur.fetchone()[0]
 
 
-def create_search(user_id: Optional[int], *, job_id=None, source_url=None, title="", company="", domain="") -> str:
+def create_search(user_id: Optional[int], *, job_id=None, source_url=None, title="", company="", domain="", auto=False) -> str:
     sid = secrets.token_urlsafe(12)
     with _conn() as c, c.cursor() as cur:
         cur.execute("INSERT INTO contact_searches (id, user_id, job_id, source_url, title, company, domain, progress) "
                     "VALUES (%s,%s,%s,%s,%s,%s,%s,%s)", (sid, user_id, job_id, source_url, title, company, domain, "Starting"))
+        if auto:
+            cur.execute("UPDATE contact_searches SET auto = TRUE WHERE id = %s", (sid,))
         c.commit()
     return sid
 
@@ -171,6 +182,53 @@ def latest_for_job(job_id: int, user_id: Optional[int]) -> Optional[dict]:
                     "AND expires_at > NOW() ORDER BY created_at DESC LIMIT 1", (job_id, user_id))
         row = cur.fetchone()
     return get_search(row[0], user_id) if row else None
+
+
+def ready_to_contact(user_id: Optional[int], limit: int = 30) -> list[dict]:
+    """Jobs still open whose search found someone, newest search per job, until this person
+    has written to anyone found for it."""
+    with _conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("""
+            SELECT s.id, s.job_id, s.status, s.progress, s.error, s.result_json, j.title, j.company, j.url, j.fit_score
+            FROM (SELECT DISTINCT ON (job_id) * FROM contact_searches
+                  WHERE user_id IS NOT DISTINCT FROM %s AND status = 'done' AND job_id IS NOT NULL
+                    AND created_at > NOW() - INTERVAL '14 days' ORDER BY job_id, created_at DESC) s
+            JOIN jobs j ON j.id = s.job_id AND j.closed_at IS NULL AND j.hidden_at IS NULL
+            WHERE NOT EXISTS (SELECT 1 FROM outreach o JOIN contacts ct ON ct.id = o.contact_id
+                              WHERE ct.job_id = s.job_id AND o.user_id IS NOT DISTINCT FROM %s
+                                AND o.state IN ('sent', 'replied', 'bounced'))
+            ORDER BY j.fit_score DESC NULLS LAST, s.created_at DESC LIMIT %s""", (user_id, user_id, limit))
+        rows = [dict(r) for r in cur.fetchall()]
+    out = []
+    for r in rows:
+        res = json.loads(r.pop("result_json") or "{}")
+        if res.get("contact") or res.get("linkedin_people") or (res.get("fallback") or {}).get("inbox"):
+            job = {k: r.pop(k) for k in ("title", "company", "url", "fit_score")}
+            out.append({**r, "result": res, "saved_job": {"id": r["job_id"], **job}})
+    return out
+
+
+# ── sending ───────────────────────────────────────────────────────────────────
+def sent_today(user_id: Optional[int]) -> int:
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("SELECT COUNT(*) FROM outreach WHERE user_id IS NOT DISTINCT FROM %s AND sent_at > NOW() - INTERVAL '1 day'", (user_id,))
+        return cur.fetchone()[0]
+
+
+def claim_send(oid: int, user_id: Optional[int], subject: str, body: str) -> bool:
+    """Mark a draft sent before sending it, so a double click can't send it twice."""
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("UPDATE outreach SET state='sent', sent_at=NOW(), updated_at=NOW(), subject=%s, body=%s "
+                    "WHERE id=%s AND user_id IS NOT DISTINCT FROM %s AND state IN ('draft','opened')", (subject, body, oid, user_id))
+        c.commit()
+        return cur.rowcount == 1
+
+
+def unclaim_send(oid: int, user_id: Optional[int]) -> None:
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("UPDATE outreach SET state='draft', sent_at=NULL, updated_at=NOW() "
+                    "WHERE id=%s AND user_id IS NOT DISTINCT FROM %s AND state='sent'", (oid, user_id))
+        c.commit()
 
 
 # ── contacts and drafts ───────────────────────────────────────────────────────

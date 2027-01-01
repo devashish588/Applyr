@@ -539,6 +539,10 @@ class Orchestrator:
                     logger.info(f"[orchestrator] Batch extra attributions recorded: {sum(len(v) for v in _extra.values())}")
             except Exception as e:
                 logger.warning(f"[orchestrator] batch extra attribution failed: {_sanitize_error(str(e))}")
+            if not (job_text or job_file):
+                from core.services.contacts import auto
+                self.results["contacts_found"] = auto.after_run(
+                    self.user_id, lambda text: self._emit("contacts", text, agent="outreach"))
             # Determine final status with fallback distinction
             if self.results["fallback_used"]:
                 self.results["status"] = "completed_with_fallback" if applied_count>0 or len(new_listings)>0 else "completed_empty"

@@ -307,6 +307,7 @@ class MasterResumeService:
                 )
                 rid = cur.fetchone()[0]
             conn.commit()
+            self._keep_file(rid, data)
 
             # Parse with existing parser (do not rewrite architecture)
             parsed_json = None
@@ -405,6 +406,47 @@ class MasterResumeService:
                 conn.close()
             except Exception:
                 pass
+
+    @staticmethod
+    def _keep_file(resume_id: int, data: bytes) -> None:
+        """Keep the file in the database too: the server's disk is wiped on a restart."""
+        conn = _conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute("INSERT INTO resume_files (resume_id, data) VALUES (%s,%s) "
+                            "ON CONFLICT (resume_id) DO UPDATE SET data = EXCLUDED.data", (resume_id, data))
+            conn.commit()
+        except Exception as e:  # migration 035 not run yet
+            conn.rollback()
+            logger.warning("[master_resume] file not kept in the database: %s", type(e).__name__)
+        finally:
+            conn.close()
+
+    def file_of(self, rec: Optional[Dict[str, Any]]) -> Optional[bytes]:
+        """The uploaded file's bytes, from disk or the database. None when neither has it."""
+        if not rec or not rec.get("id"):
+            return None
+        path = Path(rec.get("stored_path") or "")
+        if rec.get("stored_path") and path.is_file():
+            return path.read_bytes()
+        conn = _conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT data FROM resume_files WHERE resume_id = %s", (rec["id"],))
+                row = cur.fetchone()
+            conn.rollback()
+            return bytes(row[0]) if row else None
+        except Exception:
+            conn.rollback()
+            return None
+        finally:
+            conn.close()
+
+    def active_file(self, user_id: Optional[int]) -> Optional[tuple]:
+        """(file name, bytes) of this person's current resume, to attach to an email."""
+        rec = self.get_active(user_id)
+        data = self.file_of(rec)
+        return (rec["filename"], data) if data else None
 
     def reparse_active(self, user_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
         """Parse the active resume's stored file again with the current parser."""
