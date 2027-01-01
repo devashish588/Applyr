@@ -1199,6 +1199,18 @@ class DBClient:
             where += " AND (fit_flags IS NULL OR fit_flags = '[]')"
         return where
 
+    def almost_where(self) -> str:
+        """Open, real jobs that miss exactly one rule by a little: a year or two more experience,
+        the next level up, or a technical title outside the target roles. Jobs in the wrong
+        country or far too senior are not close. "" before migrations 028 and 029."""
+        if not (self.jobs_has_trust() and self.jobs_has_fit_flags()):
+            return ""
+        from core.services.job_filters import technical_title
+        from core.services.job_trust import HIDE_BELOW
+        return (f"closed_at IS NULL AND (real_score IS NULL OR real_score >= {int(HIDE_BELOW)}) AND ("
+                r"fit_flags ~ '^\[\s*\"(Asks for [23]\+ years|Level II or above)\"\s*\]$' OR "
+                rf"(fit_flags ~ '^\[\s*\"Not one of your target roles\"\s*\]$' AND {technical_title()}))")
+
     def jobs_date_col(self) -> str:
         """COALESCE(posted_at, scraped_at) once migration 026 has added posted_at."""
         if getattr(self, "_posted_at_col", None) is None:
@@ -1218,7 +1230,7 @@ class DBClient:
     def get_jobs_page(self, q: str | None = None, experience: str | None = None,
                       page: int = 1, page_size: int = 100,
                       filters: dict | None = None, sort: str | None = None,
-                      show_hidden: bool = False) -> dict:
+                      show_hidden: bool = False, almost: bool = False) -> dict:
         """Server-side active-library page (Phase 43).
 
         Flow: canonical + visible base -> search -> experience -> exact COUNT
@@ -1235,7 +1247,7 @@ class DBClient:
             q, experience, include_hidden=False, canonical_only=True,
             filters=filters, date_col=_date)
         _ = _filtered
-        _trust = self.trust_where(show_hidden)
+        _trust = (self.almost_where() or "FALSE") if almost else self.trust_where(show_hidden)
         if _trust:
             _where = f"{_where} AND {_trust}" if _where else _trust
         _base = f"FROM jobs WHERE {_where}" if _where else "FROM jobs"

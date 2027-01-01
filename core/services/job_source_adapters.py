@@ -721,6 +721,12 @@ def fresherflow_adapter(source, profile: dict | None = None,
     from core.services.fresherflow_feed import fetch_jobs
     return fetch_jobs(source, profile, _http_get, resume_data)
 
+def hirastra_adapter(source, profile: dict | None = None,
+                     resume_data: dict | None = None) -> Tuple[list[dict], str, str | None, int]:
+    from core.services.hirastra_feed import fetch_jobs
+    return fetch_jobs(source, profile, _http_get, resume_data)
+
+
 def jobspy_adapter(source, profile: dict | None = None,
                    resume_data: dict | None = None) -> Tuple[list[dict], str, str | None, int]:
     """LinkedIn/Indeed/Naukri/... through JobSpy — see core/services/jobspy_source.py."""
@@ -1033,6 +1039,8 @@ def dispatch(source, profile: dict | None = None, resume_data: dict | None = Non
         return _norm(github_list_adapter(source, profile, resume_data))
     if "fresherflow" in adapter:
         return _norm(fresherflow_adapter(source, profile, resume_data))
+    if "hirastra" in adapter or (source.source_type or "").lower() == "hirastra":
+        return _norm(hirastra_adapter(source, profile, resume_data))
     if "jobspy" in adapter:
         return _norm(jobspy_adapter(source, profile, resume_data))
     if "search" in adapter:
@@ -1087,6 +1095,8 @@ def _mode_to_adapter(mode: str) -> str:
         return "GitHubListAdapter"
     if m == "FRESHERFLOW":
         return "FresherFlowAdapter"
+    if m == "HIRASTRA":
+        return "HirastraAdapter"
     if m == "JOBSPY":
         return "JobSpyAdapter"
     return "GenericHTMLAdapter"

@@ -314,16 +314,25 @@ def rescore(conn) -> dict:
         has_fit = cur.fetchone() is not None
     misfit = 0
     if has_fit:  # PRD R7: fresher / India / role rules, recomputed so preference changes apply
+        from core.services.experience_bands import parse_min_max
         from core.services.fit_rules import check, fit_context
         profile, resume, matcher = fit_context(max_age=0)
-        fits = []
+        fits, years = [], []
         for j in jobs:
+            # Jobs saved while "0-3 Yrs" was read as 3+ years get the range they state.
+            if j.get("exp_min_years"):
+                lo, hi = parse_min_max(j.get("jd_text"))
+                if lo is not None and lo < j["exp_min_years"]:
+                    j["exp_min_years"] = lo
+                    years.append((lo, hi, j["id"]))
             flags = check(j, profile, resume, matcher)
             misfit += bool(flags)
             fits.append((reasons_json(flags), j["id"]))
         with conn.cursor() as cur:
             from psycopg2.extras import execute_batch
             execute_batch(cur, "UPDATE jobs SET fit_flags = %s WHERE id = %s", fits, page_size=500)
+            if years:
+                execute_batch(cur, "UPDATE jobs SET exp_min_years = %s, exp_max_years = %s WHERE id = %s", years, page_size=500)
     conn.commit()
     return {"scored": len(updates), "below_threshold": hidden, "not_a_fit": misfit}
 

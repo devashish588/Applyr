@@ -317,6 +317,7 @@ class Orchestrator:
             "non_job_filtered":     0,
             "jobs_rejected":        0,
             "jobs_filtered":        0,
+            "good_matches":         0,
             "applications_drafted": 0,
             "jobs_applied":         0,
             "applications_submitted": 0,
@@ -502,17 +503,12 @@ class Orchestrator:
                     self.results["jobs_deferred"] = len(candidates) - max_scored
                     break
                 scored += 1
-                if applied_count >= self.max_per_run:
-                    logger.info(f"[orchestrator] Hit MAX_EMAILS_PER_RUN={self.max_per_run}")
-                    break
-                if self._daily_count() >= self.max_per_day:
-                    logger.info(f"[orchestrator] Hit MAX_APPLICATIONS_PER_DAY={self.max_per_day}")
-                    break
-
-                result = self._step_process_job(job)
-                if result:
+                # The email limits stop drafting, never scoring: good jobs past them still get a score.
+                draft = applied_count < self.max_per_run and self._daily_count() < self.max_per_day
+                good = self.results["good_matches"]
+                if self._step_process_job(job, draft=draft):
                     applied_count += 1
-                else:
+                elif self.results["good_matches"] == good:
                     rejected += 1
 
             self.results["jobs_applied"] = applied_count
@@ -1080,7 +1076,8 @@ class Orchestrator:
         if items:
             get_attribution_service().record_observations(items)
 
-    def _step_process_job(self, job):
+    def _step_process_job(self, job, draft=True):
+        """Score one job and, when it fits and `draft` is on, prepare the application. True if prepared."""
         title   = job.get("title",   "Unknown Role")
         company = self._sanitize_company(job.get("company"))
         logger.info(f"\n[orchestrator] -> Processing: {title} at {company}")
@@ -1113,6 +1110,14 @@ class Orchestrator:
                 self._emit("skip_job", f"Skipped {company}: {reason}", agent="fit_scorer", status="done")
                 self.results["skipped"] += 1
                 self._save_to_db(job, app_result, status="skipped")
+                return False
+
+            self.results["good_matches"] += 1
+            if not draft:
+                # Its documents are made when the person opens the job and chooses Prepare.
+                app_result = {**app_result, "tailored_resume_path": None, "cover_letter_path": None}
+                self._save_to_db(job, app_result, status="found")
+                self._emit("job_done", f"{title} at {company} fits you", agent="fit_scorer", status="done")
                 return False
 
             self._emit("tailoring", f"Tailoring resume for {company}", agent="job_application")

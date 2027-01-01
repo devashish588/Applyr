@@ -54,6 +54,7 @@ _HOST_MAP = {
     "bamboohr.com": ("ats", "ATSAdapter"),
     "raw.githubusercontent.com": ("github_list", "GitHubListAdapter"),
     "cdn.fresherflow.in": ("fresherflow", "FresherFlowAdapter"),
+    "hirastra.com": ("hirastra", "HirastraAdapter"),
     "rss": ("rss", "RSSAdapter"),
     "feed": ("rss", "RSSAdapter"),
     "api": ("json", "JSONAdapter"),
@@ -67,7 +68,7 @@ VALID_FAILURE_CATEGORIES = {
 
 # Source policy vocabulary (single enum)
 SOURCE_ROLES = {"EMPLOYER","JOB_BOARD","AGGREGATOR","ATS","FEED","SEARCH","CUSTOM","UNKNOWN"}
-SOURCE_MODES = {"HTML","RSS","JSON","ATS","SEARCH","SCRAPLING_HTTP","PLAYWRIGHT","GITHUB_LIST","FRESHERFLOW","JOBSPY","UNSUPPORTED","AUTO"}
+SOURCE_MODES = {"HTML","RSS","JSON","ATS","SEARCH","SCRAPLING_HTTP","PLAYWRIGHT","GITHUB_LIST","FRESHERFLOW","HIRASTRA","JOBSPY","UNSUPPORTED","AUTO"}
 
 # Minimal built-in host → policy (source_role, primary_mode, direct_fetch_allowed, search_discovery_allowed)
 # Wellfound and boards → JOB_BOARD SEARCH direct false (must not direct crawl)
@@ -99,6 +100,7 @@ _BUILTIN_POLICY = {
     "raw.githubusercontent.com": ("FEED","GITHUB_LIST", True, False),
     # FresherFlow's public catalog of Indian fresher jobs (one JSON file).
     "cdn.fresherflow.in": ("FEED","FRESHERFLOW", True, False),
+    "hirastra.com": ("FEED","HIRASTRA", True, False),
 }
 
 # Source types whose mode never depends on host or role: a board read through
@@ -106,6 +108,7 @@ _BUILTIN_POLICY = {
 _FIXED_TYPE_POLICY = {
     "github_list": ("FEED", "GITHUB_LIST", True, False),
     "fresherflow": ("FEED", "FRESHERFLOW", True, False),
+    "hirastra": ("FEED", "HIRASTRA", True, False),
     "jobspy": ("JOB_BOARD", "JOBSPY", True, False),
 }
 
@@ -174,6 +177,8 @@ def _classify_url(url: str, explicit_type: str | None = None) -> tuple[str, str]
             return "jobspy", "JobSpyAdapter"
         if t == "fresherflow":
             return "fresherflow", "FresherFlowAdapter"
+        if t == "hirastra":
+            return "hirastra", "HirastraAdapter"
         if t == "github_list":
             return "github_list", "GitHubListAdapter"
     low = url.lower()

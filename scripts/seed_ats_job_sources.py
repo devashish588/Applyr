@@ -68,6 +68,7 @@ ASHBY_BOARDS = [
 # FresherFlow: verified fresher jobs from Indian company career portals.
 FEEDS = [
     ("https://cdn.fresherflow.in/feeds/feed-index.json", "FresherFlow — India fresher jobs"),
+    ("https://hirastra.com/jobs", "Hirastra — India fresher jobs"),
 ]
 
 # Job boards read through JobSpy (core/services/jobspy_source.py), searched by

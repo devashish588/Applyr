@@ -98,7 +98,7 @@ function postedAgo(iso: string | null | undefined, now = Date.now()): string | n
   return `${months}mo ago`
 }
 
-export default function DiscoverJobsPage({ embedded = false }: { embedded?: boolean }) {
+export default function DiscoverJobsPage({ embedded = false, almost = false }: { embedded?: boolean; almost?: boolean }) {
   const [searchParams, setSearchParams] = useSearchParams()
   const qParam = searchParams.get("q") || ""
   const expParam = searchParams.get("experience") || "all"
@@ -113,7 +113,7 @@ export default function DiscoverJobsPage({ embedded = false }: { embedded?: bool
   const { data: result, isLoading, error, refetch } = useDiscoverJobs({
     q: qParam, experience: expParam, page: pageParam, job_type: jobTypeParam, posted_within: postedParam,
     location: locationParam, category: categoryParam, big_tech: bigTechParam, sort: sortParam === "newest" ? undefined : sortParam,
-    show_hidden: showHiddenParam,
+    show_hidden: showHiddenParam && !almost, almost,
   })
   const trustHidden = result?.trust_hidden ?? 0
   const jobs = result?.jobs
@@ -224,12 +224,12 @@ export default function DiscoverJobsPage({ embedded = false }: { embedded?: bool
         <div className="flex-1 overflow-y-auto p-6">
           <div className="mb-4 flex items-center justify-between">
             <div>
-              <h2 className="text-[15px] font-medium tracking-tight">Discover Jobs</h2>
-              <p className="text-[12px] text-text-muted">Browse jobs discovered for your profile</p>
+              <h2 className="text-[15px] font-medium tracking-tight">{almost ? "Almost fits" : "Discover Jobs"}</h2>
+              <p className="text-[12px] text-text-muted">{almost ? "Open jobs that miss just one of your rules, such as asking for 2 years of experience" : "Browse jobs discovered for your profile"}</p>
               <p className="text-[11px] text-text-faint">
                 {hasActiveSearch
                   ? `Showing ${rangeStart}–${rangeEnd} of ${matchingCount} matching filters · ${totalLibrary} in library`
-                  : `Showing ${rangeStart}–${rangeEnd} of ${matchingCount} in library`}
+                  : `Showing ${rangeStart}–${rangeEnd} of ${matchingCount}${almost ? "" : " in library"}`}
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -290,7 +290,7 @@ export default function DiscoverJobsPage({ embedded = false }: { embedded?: bool
             >
               <Building2 className="h-3.5 w-3.5" />Big tech
             </button>
-            {(trustHidden > 0 || showHiddenParam) && (
+            {!almost && (trustHidden > 0 || showHiddenParam) && (
               <button
                 type="button"
                 aria-pressed={showHiddenParam}
@@ -332,8 +332,8 @@ export default function DiscoverJobsPage({ embedded = false }: { embedded?: bool
             ) : (
               <div className="flex flex-col items-center justify-center gap-2 py-16 text-text-muted">
                 <Compass className="h-8 w-8 opacity-15" />
-                <p className="text-[13px]">No opportunities yet</p>
-                <p className="text-[11px] text-text-faint">Click &quot;Run Discovery&quot; to find matching roles</p>
+                <p className="text-[13px]">{almost ? "No near misses right now" : "No opportunities yet"}</p>
+                <p className="text-[11px] text-text-faint">{almost ? "Jobs appear here when they miss only one of your rules" : "Click \"Run Discovery\" to find matching roles"}</p>
               </div>
             )
           ) : (
@@ -473,7 +473,7 @@ function JobCard({ job, index, isSelected, onSelect }: { job: Job; index: number
           <p className="mt-1.5 text-[11px] leading-snug text-text-faint">{job.real_reasons.join(" · ")}</p>
         )}
         {job.fit_flags && job.fit_flags.length > 0 && (
-          <p className="mt-1 text-[11px] leading-snug text-amber">Not a fit: {job.fit_flags.join(" · ")}</p>
+          <p className="mt-1 text-[11px] leading-snug text-amber">{job.fit_flags.length === 1 ? "Misses one rule" : "Not a fit"}: {job.fit_flags.join(" · ")}</p>
         )}
         <div className="mt-2 flex gap-1.5">
           <Link to={`/jobs/${job.id}`} onClick={e=>e.stopPropagation()} className="rounded-lg border border-border px-2.5 py-1 text-[10px] text-text-secondary transition-colors hover:bg-white/[0.03]">View details →</Link>
