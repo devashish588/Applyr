@@ -5,6 +5,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from psycopg2.extras import RealDictCursor
 
+from core.services import my_jobs
 from core.services.hiring_posts import read_dates
 from core.services.auth_service import db_conn
 
@@ -29,7 +30,7 @@ def upcoming(user_id, today: date | None = None) -> dict:
                        WHERE i.status = 'SCHEDULED' AND i.scheduled_at IS NOT NULL
                          AND a.user_id IS NOT DISTINCT FROM %s""", (user_id,))
         booked = [(d, dict(r)) for r in cur.fetchall() if (d := _day(r["scheduled_at"])) and d >= today]
-        cur.execute(f"""SELECT id, title, company, location, jd_text FROM jobs
+        cur.execute(f"""SELECT id, title, company, location, jd_text FROM {my_jobs.source()}
                         WHERE (source = 'walk_in' OR title ~* 'walk[- ]?in') AND {get_db().shown_where()}
                         ORDER BY id DESC LIMIT 200""")
         walk_ins = []

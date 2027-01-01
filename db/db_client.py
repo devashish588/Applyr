@@ -26,6 +26,18 @@ logger  = logging.getLogger(__name__)
 PERSONAL_JOB_COLS = ("email_subject", "email_body", "tailored_resume_path", "cover_letter_path")
 
 
+def _jobs(alias: str = "jobs") -> str:
+    """The jobs table for a FROM: as the acting account sees it (core/services/my_jobs.py)."""
+    from core.services import my_jobs
+    return my_jobs.source(alias)
+
+
+def _own_jobs() -> int | None:
+    """The account whose own fit, score and hidden state are kept apart from the shared row."""
+    from core.services import my_jobs
+    return my_jobs.acting()
+
+
 def _acting_user() -> int | None:
     """The account the current request or run is for; None without accounts."""
     from core.ai import keys as ai_keys
@@ -666,7 +678,8 @@ class DBClient:
                 except Exception:
                     exp_min_new, exp_max_new = None, None
                 hidden_at_new = None
-                if canon_id or is_dup_of:
+                own = _own_jobs()
+                if not own and (canon_id or is_dup_of):
                     try:
                         if canon_id:
                             cur.execute(
@@ -708,8 +721,8 @@ class DBClient:
                     job.get("location"),
                     job.get("type"),
                     job.get("hr_email"),
-                    (app_result or {}).get("fit_score"),
-                    status,
+                    None if own else (app_result or {}).get("fit_score"),
+                    "found" if own else status,
                     now,
                     now,
                     now if status == "sent" else None,
@@ -750,10 +763,13 @@ class DBClient:
                             from core.services.fit_rules import check as _fit_check, fit_context
                             _prof, _res, _m = fit_context()
                             _flags = _fit_check({**job, "exp_min_years": exp_min_new}, _prof, _res, _m)
-                            cur.execute("UPDATE jobs SET fit_flags = %s WHERE url = %s AND fit_flags IS NULL",
-                                        (reasons_json(_flags), job["url"]))
+                            if not own:
+                                cur.execute("UPDATE jobs SET fit_flags = %s WHERE url = %s AND fit_flags IS NULL",
+                                            (reasons_json(_flags), job["url"]))
                     except Exception as _e:
                         logger.debug(f"[db] trust score skipped: {_e}")
+                if own and job.get("url"):
+                    self._save_own(cur, own, [(job["url"], status, (app_result or {}).get("fit_score"))])
             conn.commit()
         except Exception as e:
             conn.rollback()
@@ -877,6 +893,11 @@ class DBClient:
                     (c == "posted_at" and not has_posted) or
                     (c in ("last_checked_at", "real_score", "real_reasons") and not has_trust) or
                     (c == "fit_flags" and not has_fit))]
+                own = _own_jobs()
+                if own:  # what this person's rules and status say stays with them
+                    at = {c: cols.index(c) for c in ("status", "hidden_at", "fit_flags")}
+                    values = [tuple("found" if i == at["status"] else None if i in (at["hidden_at"], at["fit_flags"]) else x
+                                    for i, x in enumerate(v)) for v in values]
                 inserted = 0
                 sql = (f"INSERT INTO jobs ({', '.join(cols[i] for i in keep)}) VALUES %s "
                        f"ON CONFLICT DO NOTHING RETURNING id, url")
@@ -892,6 +913,8 @@ class DBClient:
                           for r, v in later if r["link_to"] in ids]
                 if linked:
                     inserted += len(execute_values(cur, sql, linked, page_size=500, fetch=True))
+                if own:
+                    self._save_own(cur, own, [(r["job"]["url"], status, None) for r in rows])
             conn.commit()
             return inserted
         except Exception:
@@ -899,6 +922,19 @@ class DBClient:
             raise
         finally:
             self._put_conn(conn)
+
+    @staticmethod
+    def _save_own(cur, uid: int, rows: list) -> int:
+        """Keep [(url, status, fit_score)] for one account. Whether each fits is worked out by my_jobs.check()."""
+        from core.services import my_jobs
+        cur.execute("SELECT url, id FROM jobs WHERE url = ANY(%s)", ([u for u, _, _ in rows],))
+        ids = dict(cur.fetchall())
+        keep = lambda s: "found" if s in ("draft", "ready", "sent") else s  # those live in job_drafts
+        scored = [{"job_id": ids[u], "status": keep(s), "fit_score": f} for u, s, f in rows if u in ids and f is not None]
+        rest = [{"job_id": ids[u], "status": keep(s)} for u, s, f in rows if u in ids and f is None]
+        my_jobs.save(cur, uid, scored)
+        my_jobs.save(cur, uid, rest)
+        return len(scored) + len(rest)
 
     def update_job_result(self, url: str, app_result: dict = None, email: dict = None,
                           status: str = "skipped") -> bool:
@@ -909,9 +945,15 @@ class DBClient:
         self._disk_invalidate("all_jobs")
         app_result, email = app_result or {}, email or {}
         now = datetime.now().isoformat()
+        own = _own_jobs()
         conn = self._conn()
         try:
             with conn.cursor() as cur:
+                if own:
+                    cur.execute("UPDATE jobs SET hr_email = COALESCE(hr_email, %s) WHERE url = %s", (email.get("to"), url))
+                    hit = self._save_own(cur, own, [(url, status, app_result.get("fit_score"))]) > 0
+                    conn.commit()
+                    return hit
                 cur.execute("""
                     UPDATE jobs SET fit_score = COALESCE(%s, fit_score), status = %s,
                            cover_letter_path = COALESCE(%s, cover_letter_path),
@@ -943,9 +985,9 @@ class DBClient:
             with conn.cursor(cursor_factory=extras.RealDictCursor) as cur:
                 cur.execute(f"""
                     SELECT title, company, url, source, location, type, hr_email, jd_text,
-                           {date}scraped_at FROM jobs
+                           {date}scraped_at FROM {_jobs()}
                     WHERE status = 'found' AND fit_score IS NULL AND hidden_at IS NULL
-                      {open_only} AND is_duplicate_of IS NULL
+                      {"AND fit_flags = '[]'" if _own_jobs() else ""} {open_only} AND is_duplicate_of IS NULL
                       AND NOT (url = ANY(%s))
                     ORDER BY scraped_at DESC LIMIT %s
                 """, (list(exclude_urls), limit))
@@ -1057,8 +1099,8 @@ class DBClient:
         conn = self._conn()
         try:
             with conn.cursor(cursor_factory=extras.RealDictCursor) as cur:
-                cur.execute("""
-                    SELECT * FROM jobs
+                cur.execute(f"""
+                    SELECT * FROM {_jobs()}
                     WHERE lower(company) = lower(%s)
                     ORDER BY scraped_at DESC
                 """, (company,))
@@ -1125,11 +1167,13 @@ class DBClient:
         # keeps its keyed cache.
         _where, _params, _filtered = self._active_jobs_where(q, experience, include_hidden, False)
         _ckey = f"all_jobs_{limit}_{1 if include_hidden else 0}"
+        if _own_jobs():
+            _filtered = True  # the saved copy is the shared list; an account's own never goes in it
         if not _filtered:
             cached = self._disk_get(_ckey, ttl=300) if limit <= 100 else None
             if cached is not None:
                 return self.own_view(cached[:limit], conn)
-        _sql = "SELECT * FROM jobs"
+        _sql = f"SELECT * FROM {_jobs()}"
         if _where:
             _sql += " WHERE " + _where
         # Stable order: existing scraped_at DESC first, id DESC tiebreak.
@@ -1159,7 +1203,7 @@ class DBClient:
         """
         _where, _params, _filtered = self._active_jobs_where(q, experience, include_hidden, canonical_only)
         _ = _filtered
-        _sql = "SELECT COUNT(*) FROM jobs"
+        _sql = f"SELECT COUNT(*) FROM {_jobs()}"
         if _where:
             _sql += " WHERE " + _where
         conn = self._conn()
@@ -1239,6 +1283,8 @@ class DBClient:
         need raw rows use get_all_jobs). No caching (user-paced freshness).
         Returns {"jobs", "filtered_total", "page", "page_size"}.
         """
+        from core.services import my_jobs
+        my_jobs.check()
         _page = max(1, int(page))
         _size = max(1, min(100, int(page_size)))
         from core.services.job_filters import order_by
@@ -1250,7 +1296,7 @@ class DBClient:
         _trust = (self.almost_where() or "FALSE") if almost else self.trust_where(show_hidden)
         if _trust:
             _where = f"{_where} AND {_trust}" if _where else _trust
-        _base = f"FROM jobs WHERE {_where}" if _where else "FROM jobs"
+        _base = f"FROM {_jobs()}" + (f" WHERE {_where}" if _where else "")
         conn = self._conn()
         try:
             with conn.cursor(cursor_factory=extras.RealDictCursor) as cur:
@@ -1274,13 +1320,15 @@ class DBClient:
         ranks globally then slices the requested page. Full rows: the rank
         path needs title/location/jd_text plus persisted baselines.
         """
+        from core.services import my_jobs
+        my_jobs.check()
         _where, _params, _filtered = self._active_jobs_where(
             None, None, include_hidden=False, canonical_only=True, company=company)
         _ = _filtered
         _trust = self.trust_where(False)
         if _trust:
             _where = f"{_where} AND {_trust}" if _where else _trust
-        _sql = "SELECT * FROM jobs"
+        _sql = f"SELECT * FROM {_jobs()}"
         if _where:
             _sql += " WHERE " + _where
         _sql += " ORDER BY id ASC"
@@ -1379,11 +1427,19 @@ class DBClient:
                 # a successful no-op with affected=0 (idempotency).
                 value = now if hidden else None
                 state_pred = "hidden_at IS NULL" if hidden else "hidden_at IS NOT NULL"
-                cur.execute(
-                    f"UPDATE jobs SET hidden_at = %s WHERE id = ANY(%s) AND {state_pred}",
-                    (value, members),
-                )
-                affected = cur.rowcount
+                own = _own_jobs()
+                if own:
+                    cur.execute(f"SELECT id FROM {_jobs()} WHERE id = ANY(%s) AND {state_pred}", (members,))
+                    change = [{"job_id": i, "hidden_at": value} for (i,) in cur.fetchall()]
+                    from core.services import my_jobs
+                    my_jobs.save(cur, own, change)
+                    affected = len(change)
+                else:
+                    cur.execute(
+                        f"UPDATE jobs SET hidden_at = %s WHERE id = ANY(%s) AND {state_pred}",
+                        (value, members),
+                    )
+                    affected = cur.rowcount
             conn.commit()
             self._disk_invalidate("all_jobs_100_1")
             self._disk_invalidate("all_jobs_100_0")
@@ -1623,7 +1679,12 @@ class DBClient:
         conn = self._conn()
         try:
             with conn.cursor() as cur:
-                if fit_score is not None:
+                own = _own_jobs()
+                if own:
+                    from core.services import my_jobs
+                    my_jobs.save(cur, own, [{"job_id": job_id, "match_details_json": match_details_json,
+                                             **({} if fit_score is None else {"fit_score": fit_score})}])
+                elif fit_score is not None:
                     cur.execute(
                         "UPDATE jobs SET match_details_json = %s, fit_score = %s WHERE id = %s",
                         (match_details_json, fit_score, job_id)
@@ -1654,11 +1715,17 @@ class DBClient:
         conn = self._conn()
         try:
             with conn.cursor() as cur:
-                extras.execute_values(
-                    cur,
-                    "UPDATE jobs SET match_details_json = v.md, fit_score = COALESCE(v.fs, jobs.fit_score) "
-                    "FROM (VALUES %s) AS v(id, md, fs) WHERE jobs.id = v.id",
-                    rows, template="(%s::int, %s::text, %s::int)", page_size=500)
+                own = _own_jobs()
+                if own:
+                    from core.services import my_jobs
+                    my_jobs.save(cur, own, [{"job_id": j, "match_details_json": md} for j, md, fs in rows if fs is None])
+                    my_jobs.save(cur, own, [{"job_id": j, "match_details_json": md, "fit_score": fs} for j, md, fs in rows if fs is not None])
+                else:
+                    extras.execute_values(
+                        cur,
+                        "UPDATE jobs SET match_details_json = v.md, fit_score = COALESCE(v.fs, jobs.fit_score) "
+                        "FROM (VALUES %s) AS v(id, md, fs) WHERE jobs.id = v.id",
+                        rows, template="(%s::int, %s::text, %s::int)", page_size=500)
             conn.commit()
             return len(rows)
         except Exception as e:
@@ -1672,7 +1739,7 @@ class DBClient:
         conn = self._conn()
         try:
             with conn.cursor(cursor_factory=extras.RealDictCursor) as cur:
-                cur.execute("SELECT * FROM jobs WHERE id = %s", (job_id,))
+                cur.execute(f"SELECT * FROM {_jobs()} WHERE id = %s", (job_id,))
                 row = cur.fetchone()
                 return self.own_view([dict(row)], conn)[0] if row else None
         finally:

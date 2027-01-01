@@ -14,6 +14,7 @@ from typing import Callable
 
 from psycopg2.extras import RealDictCursor
 
+from core.services import my_jobs
 from core.services.contacts import drafts, finder, job_reader, linkedin, store
 
 logger = logging.getLogger(__name__)
@@ -39,9 +40,9 @@ def search(sid: str, user_id, info: job_reader.JobInfo, sender: str, progress: C
 def best_jobs(user_id: int, limit: int) -> list[dict]:
     """Open jobs that fit, whose company this person has not looked up or written to lately."""
     with store._conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
-        cur.execute("""
+        cur.execute(f"""
             SELECT j.id, j.title, j.company, j.location, j.url, j.jd_text FROM (
-                SELECT DISTINCT ON (LOWER(company)) * FROM jobs
+                SELECT DISTINCT ON (LOWER(company)) * FROM {my_jobs.source(uid=user_id)}
                 WHERE fit_score >= %s AND (fit_flags IS NULL OR fit_flags = '[]') AND closed_at IS NULL
                   AND hidden_at IS NULL AND is_duplicate_of IS NULL AND (real_score IS NULL OR real_score >= 50)
                   AND COALESCE(company, '') NOT IN ('', 'Unknown', 'Company Not Extracted')

@@ -143,7 +143,10 @@ def world(monkeypatch, tmp_path):
     def job(company, score=80, **extra):
         cols = {"title": "AI Engineer", "company": f"{company}{tag}", "url": f"https://x.example/{uuid.uuid4().hex}", "source": "test",
                 "status": "found", "scraped_at": "2026-12-30T00:00:00", "real_score": 90, "fit_flags": "[]", "fit_score": score, **extra}
-        return sql(f"INSERT INTO jobs ({', '.join(cols)}) VALUES ({', '.join(['%s'] * len(cols))}) RETURNING id", tuple(cols.values()), True)[0][0]
+        own = {k: cols.pop(k) for k in ("fit_flags", "fit_score")}
+        jid = sql(f"INSERT INTO jobs ({', '.join(cols)}) VALUES ({', '.join(['%s'] * len(cols))}) RETURNING id", tuple(cols.values()), True)[0][0]
+        sql("INSERT INTO user_jobs (user_id, job_id, fit_flags, fit_score) VALUES (%s,%s,%s,%s)", (me, jid, own["fit_flags"], own["fit_score"]))
+        return jid
 
     def outreach(uid, status="published", job_id=None):
         addr = f"asha{uuid.uuid4().hex[:6]}@acme.test"

@@ -3,6 +3,7 @@ import json
 from typing import Any, Dict, Optional
 import psycopg2
 from psycopg2.extras import RealDictCursor
+from core.services import my_jobs
 from core.services.application_service import _resolve_database_url
 
 def _conn():
@@ -22,7 +23,7 @@ class InterviewPrepService:
                 if not app:
                     raise ValueError("Application not found")
                 app = dict(app)
-                cur.execute("SELECT * FROM jobs WHERE id=%s", (app["job_id"],))
+                cur.execute(f"SELECT * FROM {my_jobs.source()} WHERE id=%s", (app["job_id"],))
                 job = cur.fetchone()
                 job = dict(job) if job else {}
         finally:

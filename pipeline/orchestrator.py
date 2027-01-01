@@ -548,7 +548,8 @@ class Orchestrator:
             except Exception as e:
                 logger.warning(f"[orchestrator] batch extra attribution failed: {_sanitize_error(str(e))}")
             if not (job_text or job_file):
-                from core.services import funded_startups
+                from core.services import funded_startups, my_jobs
+                my_jobs.check(wait=True)  # contacts are looked up for jobs that fit
                 from core.services.contacts import auto
                 self._emit("contacts", "Reading news of startups that just raised money", agent="outreach", pct=91)
                 self.results["startups_funded"] = funded_startups.after_run()
@@ -1068,6 +1069,15 @@ class Orchestrator:
                    agent="orchestrator", status="done")
         return saved
 
+    def _own_email(self, job) -> dict | None:
+        """A first email made only of facts in this person's resume. None without one: then the old template is used."""
+        from core.services.contacts import drafts
+        facts = drafts.resume_facts(self.user_id) if self.user_id is not None else {}
+        if not facts.get("name"):
+            return None
+        subject, body = drafts.template(facts, "", job.get("title") or "", self._sanitize_company(job.get("company")))
+        return {"to": job.get("hr_email") or "", "subject": subject, "body": body, "missing_placeholders": []}
+
     def _with_backlog(self, candidates):
         """This run's jobs plus saved jobs earlier runs didn't get to score."""
         try:
@@ -1167,7 +1177,7 @@ class Orchestrator:
             self._emit("draft_email", f"Drafting email for {company}", agent="email_drafting")
 
             try:
-                email = build_cold_email(job, self.profile, app_result)
+                email = self._own_email(job) or build_cold_email(job, self.profile, app_result)
                 if not email.get("body") or email.get("missing_placeholders"):
                     logger.warning(
                         f"[orchestrator] Template email incomplete "

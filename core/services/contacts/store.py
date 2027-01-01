@@ -12,6 +12,8 @@ from typing import Optional
 
 from psycopg2.extras import RealDictCursor
 
+from core.services import my_jobs
+
 LIMITS = {
     "searches_per_day": int(os.getenv("CONTACT_SEARCHES_PER_DAY", "10")),
     "drafts_per_day": int(os.getenv("CONTACT_DRAFTS_PER_DAY", "20")),
@@ -193,7 +195,7 @@ def ready_to_contact(user_id: Optional[int], limit: int = 30) -> list[dict]:
             FROM (SELECT DISTINCT ON (job_id) * FROM contact_searches
                   WHERE user_id IS NOT DISTINCT FROM %s AND status = 'done' AND job_id IS NOT NULL
                     AND created_at > NOW() - INTERVAL '14 days' ORDER BY job_id, created_at DESC) s
-            JOIN jobs j ON j.id = s.job_id AND j.closed_at IS NULL AND j.hidden_at IS NULL
+            JOIN """ + my_jobs.source("j", user_id) + """ ON j.id = s.job_id AND j.closed_at IS NULL AND j.hidden_at IS NULL
             WHERE NOT EXISTS (SELECT 1 FROM outreach o JOIN contacts ct ON ct.id = o.contact_id
                               WHERE ct.job_id = s.job_id AND o.user_id IS NOT DISTINCT FROM %s
                                 AND o.state IN ('sent', 'replied', 'bounced'))

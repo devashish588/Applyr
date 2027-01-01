@@ -234,31 +234,15 @@ def halluc_conn():
     c.close()
 
 class TestStudioHallucination:
-    def test_unsupported_metric_rejected(self, halluc_conn):
+    @pytest.mark.parametrize("made_up", ["Built a RAG application serving 1M users with 99.9% accuracy.", "Developed an ML model improving accuracy by 37%.",
+                                         "Built a web application used by 500,000 users."])
+    def test_a_made_up_number_never_reaches_the_resume_or_letter(self, halluc_conn, made_up):
         from core.services.studio_service import StudioService
         jid=_studio_create_job(halluc_conn, jd_text="Python required. Must have AWS.")
-        halluc_text = "Built a RAG application serving 1M users with 99.9% accuracy."
-        with patch.dict(os.environ, {"PYTEST_CURRENT_TEST": ""}), patch("agents.doc_writer_agent.DocWriterAgent.generate_tailored_resume", return_value=halluc_text):
+        with patch.dict(os.environ, {"PYTEST_CURRENT_TEST": ""}), patch("core.services.application_writer._ask", return_value=made_up):
             ctx=StudioService().build(jid)
-            assert ctx["tailoring_proposal"]["status"] == "REQUIRES_REVIEW"
-            assert "unsupported_claims_detected" in str(ctx["resume_diff"]) or len(ctx["resume_diff"].get("unsupported_claims_detected",[]))>0
-            assert ctx["tailoring_proposal"]["status"] != "READY" or len(ctx["resume_diff"]["unsupported_claims_detected"])>0
-
-    def test_unsupported_percentage_rejected(self, halluc_conn):
-        from core.services.studio_service import StudioService
-        jid=_studio_create_job(halluc_conn, jd_text="ML model experience required.")
-        halluc_text = "Developed an ML model improving accuracy by 37%."
-        with patch.dict(os.environ, {"PYTEST_CURRENT_TEST": ""}), patch("agents.doc_writer_agent.DocWriterAgent.generate_tailored_resume", return_value=halluc_text):
-            ctx=StudioService().build(jid)
-            assert ctx["tailoring_proposal"]["status"] == "REQUIRES_REVIEW"
-
-    def test_unsupported_scale_rejected(self, halluc_conn):
-        from core.services.studio_service import StudioService
-        jid=_studio_create_job(halluc_conn, jd_text="Web application required.")
-        halluc_text = "Built a web application used by 500,000 users."
-        with patch.dict(os.environ, {"PYTEST_CURRENT_TEST": ""}), patch("agents.doc_writer_agent.DocWriterAgent.generate_tailored_resume", return_value=halluc_text):
-            ctx=StudioService().build(jid)
-            assert ctx["tailoring_proposal"]["status"] == "REQUIRES_REVIEW"
+        assert made_up not in ctx["tailoring_proposal"]["preview"] and ctx["tailoring_proposal"]["made_by"] != "ai"
+        assert made_up not in ctx["cover_letter"]["text"] and ctx["cover_letter"]["status"] == "DRAFT"
 
     def test_supported_metric_allowed(self, halluc_conn):
         from core.services.studio_service import StudioService
@@ -271,7 +255,7 @@ class TestStudioHallucination:
         halluc_conn.commit()
         jid=_studio_create_job(halluc_conn, jd_text="Python required.")
         halluc_text = "Reduced processing time by 30%."
-        with patch.dict(os.environ, {"PYTEST_CURRENT_TEST": ""}), patch("agents.doc_writer_agent.DocWriterAgent.generate_tailored_resume", return_value=halluc_text):
+        with patch.dict(os.environ, {"PYTEST_CURRENT_TEST": ""}), patch("core.services.application_writer._ask", return_value=halluc_text):
             ctx=StudioService().build(jid)
             # Supported metric should NOT be flagged solely because it contains "30%"
             # It is supported (in resume), so should be READY not REQUIRES_REVIEW due to metric
@@ -288,18 +272,17 @@ class TestStudioHallucination:
         from core.services.studio_service import StudioService
         jid=_studio_create_job(halluc_conn, jd_text="Python required.")
         halluc_text = "Built a RAG application using Python."
-        with patch.dict(os.environ, {"PYTEST_CURRENT_TEST": ""}), patch("agents.doc_writer_agent.DocWriterAgent.generate_tailored_resume", return_value=halluc_text):
+        with patch.dict(os.environ, {"PYTEST_CURRENT_TEST": ""}), patch("core.services.application_writer._ask", return_value=halluc_text):
             ctx=StudioService().build(jid)
             assert ctx["tailoring_proposal"]["status"] == "READY"
 
-    def test_requires_review_not_auto_approved(self, halluc_conn):
+    def test_preparing_never_creates_an_application(self, halluc_conn):
         from core.services.studio_service import StudioService
         jid=_studio_create_job(halluc_conn, jd_text="Python required.")
         halluc_text = "Built a RAG application serving 1M users."
-        with patch.dict(os.environ, {"PYTEST_CURRENT_TEST": ""}), patch("agents.doc_writer_agent.DocWriterAgent.generate_tailored_resume", return_value=halluc_text):
+        with patch.dict(os.environ, {"PYTEST_CURRENT_TEST": ""}), patch("core.services.application_writer._ask", return_value=halluc_text):
             ctx=StudioService().build(jid)
-            assert ctx["tailoring_proposal"]["status"] == "REQUIRES_REVIEW"
-            assert ctx["tailoring_proposal"]["status"] != "READY"
+            assert ctx["cover_letter"]["status"] != "READY"
             with halluc_conn.cursor() as cur:
                 cur.execute("SELECT count(*) FROM applications WHERE job_id=%s", (jid,))
                 assert cur.fetchone()[0]==0

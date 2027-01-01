@@ -119,8 +119,8 @@ def test_its_open_jobs_in_applyr_are_listed(world, monkeypatch):
     monkeypatch.setattr(fs, "refresh", lambda *a, **k: 0)
     fs.save([_r()])
     for title, flags in (("Sales Head", '["Not one of your target roles"]'), ("AI Engineer", "[]")):
-        world.sql("INSERT INTO jobs (title, company, url, source, status, scraped_at, fit_flags) VALUES (%s,'Klee Nest',%s,'t','found','2026-12-30',%s)",
-                  (title, f"https://x.example/{uuid.uuid4().hex}", flags))
+        world.sql("WITH j AS (INSERT INTO jobs (title, company, url, source, status, scraped_at) VALUES (%s,'Klee Nest',%s,'t','found','2026-12-30') RETURNING id) "
+                  "INSERT INTO user_jobs (user_id, job_id, fit_flags) SELECT %s, id, %s FROM j", (title, f"https://x.example/{uuid.uuid4().hex}", world.me, flags))
     roles = world.c.get("/api/funded?hours=24").get_json()["rounds"][0]["roles"]
     assert [(r["title"], r["fits"]) for r in roles] == [("AI Engineer", True), ("Sales Head", False)]
 

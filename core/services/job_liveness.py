@@ -22,6 +22,7 @@ import logging
 import re
 import time
 from collections import defaultdict
+from core.services import my_jobs
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 
@@ -205,7 +206,7 @@ def check_liveness(connect, generic_limit: int = GENERIC_PER_RUN, shown_where: s
     now_dt = datetime.now(timezone.utc)
     shown_sql = f"({shown_where})" if shown_where else "FALSE"
     with connect() as conn, conn.cursor() as cur:
-        cur.execute(f"SELECT id, url, last_seen_at, {shown_sql} AS shown FROM jobs WHERE closed_at IS NULL "
+        cur.execute(f"SELECT id, url, last_seen_at, {shown_sql} AS shown FROM {my_jobs.source()} WHERE closed_at IS NULL "
                     "AND is_duplicate_of IS NULL AND url LIKE 'http%%' "
                     f"ORDER BY {shown_sql} DESC, last_checked_at NULLS FIRST, id DESC")
         rows = cur.fetchall()
@@ -317,6 +318,7 @@ def rescore(conn) -> dict:
         from core.services.experience_bands import parse_min_max
         from core.services.fit_rules import check, fit_context
         profile, resume, matcher = fit_context(max_age=0)
+        own = my_jobs.acting()
         fits, years = [], []
         for j in jobs:
             # Jobs saved while "0-3 Yrs" was read as 3+ years get the range they state.
@@ -325,6 +327,8 @@ def rescore(conn) -> dict:
                 if lo is not None and lo < j["exp_min_years"]:
                     j["exp_min_years"] = lo
                     years.append((lo, hi, j["id"]))
+            if own:
+                continue  # each account's are kept apart, see my_jobs
             flags = check(j, profile, resume, matcher)
             misfit += bool(flags)
             fits.append((reasons_json(flags), j["id"]))
@@ -334,6 +338,12 @@ def rescore(conn) -> dict:
             if years:
                 execute_batch(cur, "UPDATE jobs SET exp_min_years = %s, exp_max_years = %s WHERE id = %s", years, page_size=500)
     conn.commit()
+    if has_fit and own:
+        my_jobs.check(wait=True)
+        with conn.cursor() as cur:
+            cur.execute(f"SELECT COUNT(*) FROM {my_jobs.source()} WHERE is_duplicate_of IS NULL AND fit_flags <> '[]'")
+            misfit = cur.fetchone()[0]
+        conn.commit()
     return {"scored": len(updates), "below_threshold": hidden, "not_a_fit": misfit}
 
 
@@ -373,6 +383,14 @@ def _pool_connect(db):
 
 
 def refresh_trust(generic_limit: int = GENERIC_PER_RUN) -> dict:
+    """The daily check, for the install's owner. Other accounts' jobs are checked when they next look."""
+    from core.ai import keys as ai_keys
+    uid = ai_keys.current_user()
+    with ai_keys.acting_as(uid if uid is not None else ai_keys.owner_user_id()):
+        return _refresh_trust(generic_limit)
+
+
+def _refresh_trust(generic_limit: int) -> dict:
     from db.db_client import get_db
     db = get_db()
     connect = _pool_connect(db)
