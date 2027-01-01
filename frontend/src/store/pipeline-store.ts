@@ -1,75 +1,78 @@
 import { create } from "zustand"
 import type { PipelineEvent } from "@/types/api"
+import type { RunProgress } from "@/api/pipeline"
 
 interface PipelineState {
+  /** Asked the server for a run and waiting for its answer (up to a minute if it was asleep). */
+  isStarting: boolean
   isRunning: boolean
   runId: string | null
+  /** Started by the schedule, not by someone pressing the button. */
+  scheduled: boolean
+  /** When the run began, on this device's clock. */
+  startedAt: number | null
+  /** The newest saved step seen, to ask only for later ones. */
+  lastEventId: number
   events: PipelineEvent[]
   currentStep: string
   currentPct: number
   currentMsg: string
   error: string | null
 
+  beginStart: () => void
   startRun: (runId: string) => void
   addEvent: (event: PipelineEvent) => void
-  /** Show a run's saved history: clears events without marking it running. */
-  loadRun: (runId: string) => void
+  /** Add what the server reported. `askedFor` is the run the question was about: an answer about an older one is dropped. */
+  apply: (progress: RunProgress, askedFor: string | null) => void
   reset: () => void
 }
 
+const idle = {
+  isStarting: false, isRunning: false, runId: null, scheduled: false, startedAt: null, lastEventId: 0,
+  events: [], currentStep: "", currentPct: 0, currentMsg: "Getting ready", error: null,
+}
+const ENDS = ["done", "error", "blocked", "busy", "timeout"]
+
+const pctOf = (e: PipelineEvent) => Math.max(0, Math.min(100, Number(e.pct) || 0))
+
+function withEvents(s: Pick<PipelineState, "events" | "currentPct" | "currentMsg" | "currentStep" | "error" | "lastEventId">, added: PipelineEvent[]) {
+  const last = added[added.length - 1]
+  if (!last) return {}
+  return {
+    events: [...s.events, ...added],
+    currentStep: last.step,
+    currentMsg: last.msg,
+    currentPct: added.reduce((top, e) => Math.max(top, pctOf(e)), s.currentPct),
+    lastEventId: added.reduce((top, e) => Math.max(top, e.id ?? 0), s.lastEventId),
+    error: last.step === "error" ? last.msg : s.error,
+  }
+}
+
 export const usePipelineStore = create<PipelineState>((set) => ({
-  isRunning: false,
-  runId: null,
-  events: [],
-  currentStep: "",
-  currentPct: 0,
-  currentMsg: "Ready",
-  error: null,
+  ...idle,
+
+  beginStart: () => set({ ...idle, isStarting: true, currentMsg: "Starting" }),
 
   startRun: (runId) =>
-    set({
-      isRunning: true,
-      runId,
-      events: [],
-      currentStep: "init",
-      currentPct: 0,
-      currentMsg: "Initializing...",
-      error: null,
+    set({ ...idle, isRunning: true, runId, startedAt: Date.now(), currentStep: "init", currentMsg: "Starting" }),
+
+  addEvent: (event) =>
+    set((s) => ({ ...withEvents(s, [event]), isStarting: false, isRunning: !ENDS.includes(event.step) })),
+
+  apply: ({ run, events, final }, askedFor) =>
+    set((s) => {
+      if (!run || s.isStarting || (s.isRunning ? s.runId : null) !== askedFor) return {}
+      const fresh = s.runId !== run.run_id
+      const from = fresh ? { ...idle } : s
+      return {
+        ...(fresh ? idle : {}),
+        runId: run.run_id,
+        scheduled: run.scheduled,
+        startedAt: run.elapsed_seconds == null ? from.startedAt ?? Date.now() : Date.now() - run.elapsed_seconds * 1000,
+        ...withEvents(from, final ? [...events, final] : events),
+        isRunning: run.running,
+      }
     }),
 
-  addEvent: (event) => {
-    const rawPct = (event as any).pct
-    const n = Number(rawPct ?? 0)
-    const safePct = Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : 0
-    return set((state) => ({
-      events: [...state.events, event],
-      currentStep: event.step,
-      currentPct: safePct,
-      currentMsg: event.msg,
-      isRunning: !["done", "error", "blocked", "busy", "timeout"].includes(event.step),
-      error: event.step === "error" ? event.msg : state.error,
-    }))
-  },
-
-  loadRun: (runId) =>
-    set({
-      isRunning: false,
-      runId,
-      events: [],
-      currentStep: "",
-      currentPct: 0,
-      currentMsg: "",
-      error: null,
-    }),
-
-  reset: () =>
-    set({
-      isRunning: false,
-      runId: null,
-      events: [],
-      currentStep: "",
-      currentPct: 0,
-      currentMsg: "Ready",
-      error: null,
-    }),
+  reset: () => set(idle),
 }))

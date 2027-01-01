@@ -670,7 +670,7 @@ _DONE_STATUSES = ("completed", "completed_empty", "completed_with_fallback",
                   "succeeded", "success", "partial")
 
 
-def _final_event_from_run_log(run: dict, last_terminal: dict | None) -> dict | None:
+def _final_event_from_run_log(run: dict, last_terminal: dict | None = None) -> dict | None:
     """The closing SSE event for a saved run, built from its run_log row.
 
     Returns None while the row still says running (no outcome to show yet).
@@ -692,7 +692,10 @@ def _final_event_from_run_log(run: dict, last_terminal: dict | None) -> dict | N
         for key in ("jobs_found", "jobs_filtered", "jobs_applied"):
             if results.get(key) is None and run.get(key) is not None:
                 results[key] = run.get(key)
-        msg = "Pipeline complete!" if low == "completed" else f"Pipeline complete ({low.replace('_', ' ')})"
+        from core.services.run_progress import finish_text
+        msg = finish_text(results, status)
+        if low == "partial" and run.get("error_summary"):
+            msg += f" ({str(run['error_summary'])[:200]})"
         return {**base, "step": "done", "msg": msg, "results": results}
     if low == "blocked":
         reason = ""
@@ -915,8 +918,7 @@ def _execute_pipeline_run(run_id: str, q: queue.Queue, job_text: str = None, job
         logger.warning(f"[app] Pipeline BLOCKED: {orch.resume_block_reason}")
         return True  # <-- STOP. Do not run pipeline.
 
-    _emit_event(run_id, "init", "Initializing pipeline...", 5, "orchestrator")
-    _emit_event(run_id, "discover", "Searching for jobs...", 10, "web_research")
+    _emit_event(run_id, "init", "Getting your resume and job preferences", 2, "orchestrator")
 
     t0 = time.time()
     results = orch.run_full_pipeline(
@@ -925,23 +927,6 @@ def _execute_pipeline_run(run_id: str, q: queue.Queue, job_text: str = None, job
         job_file=job_file,
     )
     total_ms = int((time.time() - t0) * 1000)
-
-    _emit_event(run_id, "discover_done",
-               f"Found {results.get('jobs_found', 0)} jobs",
-               30, "web_research", "done",
-               count=results.get("jobs_found", 0))
-    _emit_event(run_id, "parse_done",
-               f"Filtered to {results.get('jobs_filtered', 0)} new jobs",
-               50, "resume_parser", "done")
-    _emit_event(run_id, "score_done",
-               f"Scored and ranked jobs",
-               60, "fit_scorer", "done")
-    _emit_event(run_id, "tailor_done",
-               f"Tailored {results.get('jobs_applied', 0)} applications",
-               75, "job_application", "done")
-    _emit_event(run_id, "email_done",
-               f"Prepared {results.get('jobs_applied', 0)} draft(s)",
-               90, "email_drafting", "done")
 
     get_db().update_run_log(
         run_id,
@@ -955,7 +940,8 @@ def _execute_pipeline_run(run_id: str, q: queue.Queue, job_text: str = None, job
     )
     orch.save_run_summary()
 
-    _emit_event(run_id, "done", "Pipeline complete!", 100,
+    from core.services.run_progress import finish_text
+    _emit_event(run_id, "done", finish_text(results, results.get("status") or ""), 100,
                "orchestrator", "done", duration_ms=total_ms,
                results=results)
     return True
@@ -1672,8 +1658,7 @@ def _claim_run(run_id: str, triggered_by: str):
         active = run_claim.active_run()
         if active:
             text = f"Discovery is already running: {active['text']}. You can start another when it finishes."
-            # Only a run started in the app has a live log to open.
-            if not active["scheduled"] and _may_read_run(active["run_id"]):
+            if _may_read_run(active["run_id"]):
                 open_id = active["run_id"]
     except Exception as e:
         logger.warning("[app] Could not read the active run: %s", type(e).__name__)
@@ -1757,6 +1742,22 @@ def api_paste_post():
     except Exception as e:
         logger.error("Paste post failed: %s", e, exc_info=True)
         return jsonify({"success": False, "error": "Could not read the post."}), 500
+
+
+@app.route("/api/pipeline/progress")
+@limiter.exempt  # every open tab asks every few seconds while a run works
+def api_pipeline_progress():
+    """The run in progress (or ?run_id=) with its steps after ?after=, wherever the run is working."""
+    from core.services import run_progress
+    after = request.args.get("after", 0, type=int)
+    try:
+        out = run_progress.snapshot(request.args.get("run_id"), after, _may_read_run, _final_event_from_run_log)
+    except Exception as e:
+        logger.error("[app] Could not read run progress: %s", type(e).__name__)
+        return jsonify({"error": "Could not read the run's progress"}), 503
+    if out["final"]:
+        _TODAY_CACHE.pop(auth_service.current_user_id(), None)  # new jobs: rank again on the next look
+    return jsonify(out)
 
 
 @app.route("/api/pipeline/logs/<run_id>")
@@ -2899,6 +2900,17 @@ def api_followups_sync():
     except Exception as e:
         logger.error("Reply sync failed: %s", e, exc_info=True)
         return jsonify({"success": False, "error": "Could not check Gmail. Reconnect Gmail in Settings and try again."}), 502
+
+
+@app.route("/api/coming-up")
+def api_coming_up():
+    """Booked interviews and walk-ins still ahead, for the For you page."""
+    try:
+        from core.services.coming_up import upcoming
+        return jsonify(upcoming(auth_service.current_user_id()))
+    except Exception as e:
+        logger.error("Coming up failed: %s", type(e).__name__)
+        return jsonify({"error": "Could not load your interviews and walk-ins"}), 500
 
 
 _TODAY_CACHE: dict = {}  # {user_id: (time, ranked jobs)}

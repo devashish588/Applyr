@@ -15,9 +15,11 @@ on:
     - cron: "10 3 * * *" # 08:40 IST (UTC+5:30); GitHub is busiest, and latest, on the hour
   workflow_dispatch: {}
 
-# Shared with scheduled-discovery.yml: both write to the jobs table, so one waits for the other.
+# Its own queue: GitHub keeps one run waiting per group and cancels the rest, so sharing
+# scheduled-discovery.yml's queue made this check and the discovery runs cancel each other.
+# The script waits for a discovery run that is working, so they still don't overlap.
 concurrency:
-  group: scheduled-discovery
+  group: daily-job-check
   cancel-in-progress: false
 
 jobs:
@@ -25,7 +27,7 @@ jobs:
     # In a fork, set the repository variable SCHEDULED_RUNS to true once the secrets are in.
     if: github.repository == 'devashish588/Applyr' || vars.SCHEDULED_RUNS == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120 # up to 45 of them waiting for a discovery run
     permissions:
       contents: read
     env:

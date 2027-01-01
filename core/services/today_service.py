@@ -75,7 +75,7 @@ def why_it_fits(job: dict, baseline: dict | None, now: datetime, resume_skills=N
         m = re.search(r"(\d{1,2})\s*\+?\s*(?:-|to)?\s*\d{0,2}\s*years?", job.get("jd_text") or "", re.I)
         years = int(m.group(1)) if m and int(m.group(1)) <= 15 else None
     lines.append("No years of experience asked" if years in (None, "", 0)
-                 else f"Asks for {years}+ year{'s' if int(years) != 1 else ''}")
+                 else f"Asks for {float(years):g}+ year{'s' if float(years) != 1 else ''}")
     loc = (job.get("location") or "").strip()
     if loc:
         lines.append(f"Where: {loc}")

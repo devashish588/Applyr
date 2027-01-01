@@ -5,6 +5,7 @@ import { ErrorBoundary } from "@/components/error-boundary"
 import { AuthGate } from "@/components/auth-gate"
 import { AppLayout } from "@/components/layout/app-layout"
 import DashboardPage from "@/pages/dashboard"
+import ForYouPage from "@/pages/for-you"
 import WelcomePage, { welcomeSkipped } from "@/pages/welcome"
 import { fetchOnboarding } from "@/api/onboarding"
 import JobsPage from "@/pages/jobs"
@@ -46,12 +47,12 @@ function MovedTo({ path, tab }: { path: string; tab: string }) {
   return <Navigate to={`${path}?${params.toString()}`} replace />
 }
 
-/** A new account sets itself up first; everyone else gets Today. */
+/** A new account sets itself up first; everyone else gets For you. */
 function Home() {
   const skipped = welcomeSkipped()
   const { data } = useQuery({ queryKey: ["onboarding"], queryFn: fetchOnboarding, enabled: !skipped })
   if (!skipped && data && data.step !== "done") return <Navigate to="/welcome" replace />
-  return <DashboardPage />
+  return <ForYouPage />
 }
 
 export default function App() {
@@ -64,6 +65,7 @@ export default function App() {
           <Route path="/welcome" element={<WelcomePage />} />
           <Route element={<AppLayout />}>
             <Route path="/" element={<Home />} />
+            <Route path="/progress" element={<DashboardPage />} />
             <Route path="/discover" element={<JobsPage />} />
             <Route path="/opportunities" element={<ApplicationsPage />} />
             <Route path="/pipeline" element={<MovedTo path="/discover" tab="sources" />} />

@@ -45,7 +45,7 @@ from core.services.scheduler_service import _sanitize_error
 BOARD_WORKERS = 8
 
 
-def _prefetch_boards(sources, profile, resume_data) -> dict:
+def _prefetch_boards(sources, profile, resume_data, on_read=None) -> dict:
     """Fetch every company-board (ats) source in parallel: {source id: (result, ms, error)}."""
     from concurrent.futures import ThreadPoolExecutor
     from core.services.job_source_adapters import dispatch_with_policy
@@ -61,7 +61,12 @@ def _prefetch_boards(sources, profile, resume_data) -> dict:
             return src.id, (None, (time.time() - t) * 1000, e)
 
     with ThreadPoolExecutor(max_workers=BOARD_WORKERS) as ex:
-        return dict(ex.map(one, boards))
+        out = {}
+        for n, (src_id, result) in enumerate(ex.map(one, boards), 1):
+            out[src_id] = result
+            if on_read and (n % 50 == 0 or n == len(boards)):
+                on_read(n, len(boards))
+        return out
 
 logger = logging.getLogger(__name__)
 
@@ -336,8 +341,10 @@ class Orchestrator:
     def _emit(self, step: str, msg: str, agent="orchestrator", status="running", **extra):
         if getattr(self, "_quiet_sources", False) and step in ("source_start", "source_done"):
             return  # company boards get one summary line instead (see _step_discover)
+        # How far along the run is: a step that doesn't say keeps the last answer, and it never goes back.
+        self._pct = max(getattr(self, "_pct", 0), int(extra.pop("pct", 0)))
         if self.event_callback:
-            self.event_callback(self.run_id, step, msg, agent=agent, status=status, **extra)
+            self.event_callback(self.run_id, step, msg, agent=agent, status=status, pct=self._pct, **extra)
 
     # Public: main entry point
     def run_full_pipeline(self, triggered_by="scheduled",
@@ -363,7 +370,7 @@ class Orchestrator:
 
         try:
             # STEP 1: get job listings
-            self._emit("discover", "Searching for jobs...", agent="web_research")
+            self._emit("discover", "Searching for jobs", agent="web_research", pct=4)
             job_listings = self._step_discover(triggered_by, job_text, job_file)
             self.results["jobs_found"] = len(job_listings)
             # Full gate-survivor list (with per-source _source_id tags) for later
@@ -373,7 +380,7 @@ class Orchestrator:
 
             if not job_listings:
                 logger.warning("[orchestrator] No jobs found -- pipeline ending early")
-                self._emit("done", "No jobs found", status="done")
+                self._emit("dedup", "No jobs found at any source this time", status="done", pct=95)
                 self.results["status"] = "completed_empty"
                 self.results["jobs_inserted"] = 0
                 self.results["jobs_duplicate"] = 0
@@ -416,7 +423,7 @@ class Orchestrator:
                 self._batch_grouped = {}
 
             # STEP 2: deduplicate against DB
-            self._emit("dedup", "Deduplicating jobs", agent="orchestrator")
+            self._emit("dedup", f"Found {len(job_listings):,} jobs; removing the ones you already have", agent="orchestrator", pct=54)
             new_listings = self._deduplicate(job_listings)
             self.results["jobs_filtered"] = len(new_listings)
             self.results["jobs_inserted"] = len(new_listings)
@@ -494,14 +501,15 @@ class Orchestrator:
                 logger.warning(f"[orchestrator] prioritise failed, keeping source order: {_sanitize_error(str(e))}")
             if candidates:
                 self._emit("scoring", f"Scoring the best {min(len(candidates), max_scored)} of "
-                           f"{len(candidates)} unscored jobs", agent="fit_scorer")
-            scored = 0
+                           f"{len(candidates)} unscored jobs", agent="fit_scorer", pct=62)
+            scored, to_score = 0, min(len(candidates), max_scored)
             for job in candidates:
                 if scored >= max_scored:
                     logger.info(f"[orchestrator] Hit MAX_JOBS_SCORED_PER_RUN={max_scored}; "
                                 f"{len(candidates) - max_scored} saved jobs wait for the next run's scoring")
                     self.results["jobs_deferred"] = len(candidates) - max_scored
                     break
+                self._pct = max(getattr(self, "_pct", 0), 62 + 28 * scored // max(to_score, 1))
                 scored += 1
                 # The email limits stop drafting, never scoring: good jobs past them still get a score.
                 draft = applied_count < self.max_per_run and self._daily_count() < self.max_per_day
@@ -542,6 +550,7 @@ class Orchestrator:
             if not (job_text or job_file):
                 from core.services import funded_startups
                 from core.services.contacts import auto
+                self._emit("contacts", "Reading news of startups that just raised money", agent="outreach", pct=91)
                 self.results["startups_funded"] = funded_startups.after_run()
                 self.results["contacts_found"] = auto.after_run(
                     self.user_id, lambda text: self._emit("contacts", text, agent="outreach"))
@@ -611,7 +620,10 @@ class Orchestrator:
             run_id = self.run_id
             # PRD phase 4: company job boards (500+) are plain API reads, so they are
             # fetched side by side first; the loop below then logs and saves each one.
-            prefetched = _prefetch_boards(sources, self.profile, resume_data)
+            prefetched = _prefetch_boards(
+                sources, self.profile, resume_data,
+                lambda n, total: self._emit("source_start", f"Read {n} of {total} company job boards",
+                                            agent="web_research", pct=4 + 16 * n // total))
 
             def _one_source(src):  # logs one source's result; company boards run side by side below
                 t0 = time.time()
@@ -817,7 +829,10 @@ class Orchestrator:
                         svc.finish_source_run(rid, res)
                     except Exception:
                         pass
-                    self._emit("source_done", f"Source {src.host}: {len(jobs)} jobs ({cat}) via {actual_mode}{' (fallback)' if fallback_used else ''}",
+                    outcome = (f"{len(jobs)} job{'' if len(jobs) == 1 else 's'}" if jobs else
+                               "couldn't be read this time" if status == "failed" else
+                               "skipped, because of your job preferences" if cat == "FILTERED" else "no matching jobs")
+                    self._emit("source_done", f"{src.name or src.host}: {outcome}",
                                agent="web_research", status="done" if status == "success" else "error",
                                source_id=src.id, host=src.host, adapter=actual_adapter, mode=actual_mode, fallback_used=fallback_used,
                                jobs_found=len(jobs), provider_raw_count=provider_raw_count, llm_extracted_count=llm_extracted_count, site_mismatch_count=site_mismatch_count, failure_category=cat, duration_ms=duration)
@@ -896,6 +911,7 @@ class Orchestrator:
                         pass
                     per_source.append(res)
                     self.results["errors"].append(f"{src.host}: {safe}")
+                    self._emit("source_done", f"{src.name or src.host}: couldn't be read this time", agent="web_research", status="error")
                     logger.error(f"[orchestrator] source {src.host} failed: {safe}")
 
             def _safe_one(src):
@@ -905,14 +921,17 @@ class Orchestrator:
                     logger.error(f"[orchestrator] source {getattr(src, 'host', '?')} could not be logged: {e}")
 
             boards = [s for s in sources if s.id in prefetched]
-            for src in sources:
-                if src.id not in prefetched:
-                    _safe_one(src)
+            others = [s for s in sources if s.id not in prefetched]
+            for n, src in enumerate(others):
+                self._emit("source_start", f"Reading {src.name or src.host} ({n + 1} of {len(others)})",
+                           agent="web_research", pct=20 + 30 * n // len(others))
+                _safe_one(src)
             # Each board's log is a few database round trips; 700+ boards one by one took over an
             # hour (and in parallel the round trips only got slower), so board logs are queued and
             # written together, and the per-board progress lines become one summary line.
             if boards:
                 n_before = len(all_listings)
+                self._emit("source_start", f"Checking the jobs from {len(boards)} company job boards", agent="web_research", pct=50)
                 self._quiet_sources = True
                 try:
                     with getattr(svc, "deferred_logs", __import__("contextlib").nullcontext)():

@@ -10,11 +10,11 @@ import { ApplyrLogo } from "@/components/ui/logo"
  * Six pages that follow the search in order (PRD R11): find, decide, apply,
  * follow up. Merged pages keep their own address and light up their parent:
  * Pipeline under Jobs; Inbox and Interview Prep under Applications; Studio
- * under Resume. Analytics and Career Copilot stay reachable from Today and
+ * under Resume. Analytics and Career Copilot stay reachable from For you and
  * the command palette (Ctrl K).
  */
 const navItems: { path: string; icon: React.ElementType; label: string; also?: string[] }[] = [
-  { path: "/", icon: Home, label: "Today" },
+  { path: "/", icon: Home, label: "For you", also: ["/progress"] },
   { path: "/discover", icon: Compass, label: "Jobs", also: ["/pipeline", "/jobs/"] },
   { path: "/opportunities", icon: Briefcase, label: "Applications", also: ["/applications/", "/inbox", "/interview"] },
   { path: "/network", icon: Users, label: "Contacts" },
@@ -34,7 +34,7 @@ export function AppSidebar() {
 
   const isOn = (item: (typeof navItems)[number]) => {
     const p = location.pathname
-    if (item.path === "/") return p === "/"
+    if (item.path === "/") return p === "/" || p === "/progress"
     return p === item.path || p.startsWith(item.path + "/") || (item.also || []).some((a) => p === a || p.startsWith(a))
   }
 
@@ -49,7 +49,7 @@ export function AppSidebar() {
         className={() =>
           cn(
             "group relative flex items-center rounded-lg text-[13px] font-medium transition-all duration-150",
-            collapsed ? "justify-center px-0 py-2.5" : "gap-2.5 px-3 py-[7px]",
+            collapsed ? "w-10 justify-center px-0 py-2.5" : "gap-2.5 px-3 py-[7px]",
             on
               ? "bg-white/[0.04] text-text-primary"
               : "text-text-muted hover:bg-white/[0.03] hover:text-text-secondary"
@@ -116,7 +116,7 @@ export function AppSidebar() {
 
       {/* Navigation */}
       <nav className={cn("flex flex-1 flex-col gap-0.5 overflow-y-auto py-2.5", collapsed ? "px-1.5" : "px-2")}>
-        <div className="space-y-0.5">
+        <div className={collapsed ? "flex flex-col gap-0.5" : "space-y-0.5"}>
           {navItems.map((item) => renderLink(item))}
         </div>
       </nav>

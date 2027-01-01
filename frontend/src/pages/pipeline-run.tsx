@@ -1,152 +1,145 @@
-import { useEffect, useRef } from "react"
-import { useParams, Link, useNavigate } from "react-router-dom"
-import { Rocket, Clock, Search, FileText, Sparkles, Mail, Users, Zap, Terminal, Activity, Play, ExternalLink } from "lucide-react"
-import { motion } from "framer-motion"
+import { useEffect, useRef, useState } from "react"
+import { Link, useParams } from "react-router-dom"
+import { useQuery } from "@tanstack/react-query"
+import { Check, Loader2, Rocket } from "lucide-react"
 import { Topbar } from "@/components/layout/topbar"
 import { Button, Badge } from "@/components/ui"
-import { usePipeline } from "@/hooks/use-pipeline"
-import { useJobs } from "@/hooks/use-jobs"
+import { LoadError } from "@/components/ui/load-error"
+import { fetchRunProgress } from "@/api/pipeline"
 import { useDashboard } from "@/hooks/use-dashboard"
-import { followPipelineStream } from "@/api/pipeline"
+import { usePipeline } from "@/hooks/use-pipeline"
+import { useElapsed } from "@/hooks/use-run-watcher"
+import { RUN_STAGES, clock, stageReached } from "@/lib/run-stages"
 import { usePipelineStore } from "@/store/pipeline-store"
 import { cn } from "@/lib/utils"
+import type { PipelineEvent } from "@/types/api"
 
-const agentIcons: Record<string, any> = {
-  orchestrator: Rocket, web_research: Search, resume_parser: FileText,
-  job_application: Sparkles, email_drafting: Mail, apollo: Users,
-  outreach: Mail, followup_scheduler: Rocket, fit_scorer: Zap,
-}
+const time = (iso?: string) => (iso ? new Date(iso).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "")
 
+/** One discovery run: what it is doing now, step by step, and how it ended. */
 export default function PipelineRunPage() {
-  const { runId } = useParams()
-  const navigate = useNavigate()
-  const { events, isRunning, start } = usePipeline()
-  const { data: jobs } = useJobs()
-  const { analytics } = useDashboard()
-  const totalLibrary = analytics?.total_jobs ?? jobs?.length ?? 0
+  const { runId = "" } = useParams()
   const store = usePipelineStore()
+  const { start, isRunning: anyRunning } = usePipeline()
+  const followed = store.runId === runId
+  const library = useDashboard().analytics?.total_jobs
+  // The run in progress is in the store, kept fresh for every page. Any other is read once from its saved log.
+  const saved = useQuery({ queryKey: ["run", runId], queryFn: () => fetchRunProgress(runId, 0), enabled: !followed && !!runId,
+    refetchInterval: (q) => (q.state.data?.run?.running ? 2500 : false) })
+
+  const events: PipelineEvent[] = followed ? store.events
+    : [...(saved.data?.events ?? []), ...(saved.data?.final ? [saved.data.final] : [])]
+  const isRunning = followed ? store.isRunning : !!saved.data?.run?.running
+  const end = isRunning ? undefined : events.find((e) => ["done", "error", "blocked"].includes(e.step))
+  const pct = end?.step === "done" ? 100 : followed ? store.currentPct : events.reduce((top, e) => Math.max(top, e.pct || 0), 0)
+  const elapsed = useElapsed(store.startedAt, followed && isRunning)
+  const stage = end?.step === "done" ? RUN_STAGES.length : stageReached(events)
+  const now = events[events.length - 1]
+
+  // Keep the newest step in view, unless the person scrolled up to read.
   const logRef = useRef<HTMLDivElement>(null)
-
-  // One stream serves both cases: live events while the run is in this
-  // backend's memory, otherwise the saved events and real final status from
-  // the database (finished run, or backend restarted).
+  const [pinned, setPinned] = useState(true)
   useEffect(() => {
-    if (!runId) return
-    if (usePipelineStore.getState().runId !== runId) usePipelineStore.getState().loadRun(runId)
-    let replaying = false
-    return followPipelineStream(runId, (ev) => {
-      const s = usePipelineStore.getState()
-      // The database is authoritative: a replay replaces what's on screen.
-      if (ev.replay && !replaying) {
-        replaying = true
-        s.loadRun(runId)
-      }
-      s.addEvent(ev)
-    })
-  }, [runId])
+    if (pinned && logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight
+  }, [events.length, pinned])
 
-  useEffect(() => {
-    if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight
-  }, [store.events.length])
-
-  const done = store.events.some(e => e.step === "done")
-  const blocked = store.events.some(e => e.step === "blocked")
-  const error = store.events.some(e => e.step === "error")
-
-  // Run-result counts come from the terminal done event, never from the
-  // library population. A replayed done event carries the saved run summary;
-  // when that lacks counts they stay null rather than inventing values.
-  const doneEvent = store.events.find(e => e.step === "done")
-  const _found: unknown = doneEvent?.results?.jobs_found
-  const _inserted: unknown = doneEvent?.results?.jobs_inserted
-  const _filtered: unknown = doneEvent?.results?.jobs_filtered
-  // Each drafted application gets a tailored resume and an email draft.
-  const _tailored: unknown = doneEvent?.results?.applications_drafted
-  const _drafts: unknown = doneEvent?.results?.emails_drafted
-  const runFound = typeof _found === "number" ? _found : null
-  const runNew = typeof _inserted === "number" ? _inserted
-    : typeof _filtered === "number" ? _filtered : null
+  const results = end?.results ?? {}
+  const figure = (key: string) => (typeof results[key] === "number" ? (results[key] as number) : null)
+  const figures = [
+    { label: "Jobs read", value: figure("jobs_found") },
+    { label: "Already known", value: figure("jobs_duplicate") },
+    { label: "New", value: figure("jobs_inserted") },
+    { label: "New ones for you", value: figure("jobs_saved_unscored") },
+    { label: "Good fits", value: figure("good_matches") },
+    { label: "Contacts found", value: figure("contacts_found") },
+  ].filter((f) => f.value !== null)
 
   return (
     <>
       <Topbar parent={{ to: "/discover?tab=sources", label: "Sources and runs" }} title="Run" icon={<Rocket className="h-4 w-4 text-text-muted" />} />
-      <div className="flex-1 overflow-y-auto p-6 max-w-6xl mx-auto space-y-6">
-        <div className="flex items-center gap-2 text-xs">
-          <Link to="/" className="text-text-muted hover:text-text-primary">← Dashboard</Link>
-          <span className="text-text-faint">/</span>
-          <span className="font-mono text-text-primary">RUN-{runId}</span>
-          <Badge variant={isRunning ? "accent" : blocked ? "red" : done ? "green" : error ? "red" : "neutral"} status={isRunning ? "pulse" : "none"}>
-            {isRunning ? "RUNNING" : blocked ? "BLOCKED" : done ? "COMPLETED" : error ? "FAILED" : "IDLE"}
-          </Badge>
-        </div>
-
-        <div className="rounded-xl border border-border bg-surface p-5">
-          <div className="text-[11px] font-medium uppercase tracking-wider text-text-faint">Pipeline Progress</div>
-          <div className="mt-3 space-y-2">
-            {[
-              { key: "discover", label: "Job Discovery", done: store.events.some(e => e.step === "discover_done"), active: store.currentStep === "discover" },
-              { key: "analyze", label: "Job Analysis", done: store.events.some(e => e.step === "parse_done"), active: store.currentStep === "parse_done" },
-              { key: "match", label: "Candidate Matching", done: store.events.some(e => e.step === "score_done"), active: store.currentStep === "score_done" },
-              { key: "rank", label: "Priority Ranking", done: store.events.some(e => e.step === "tailor_done"), active: store.currentStep === "tailor_done" },
-              { key: "save", label: "Dashboard Update", done, active: false },
-            ].map(s => (
-              <div key={s.key} className="flex items-center gap-2 text-xs">
-                <span className={s.done ? "text-green" : s.active ? "text-accent" : "text-text-faint"}>{s.done ? "✓" : s.active ? "●" : "○"}</span>
-                <span className={s.done ? "text-text-primary" : s.active ? "text-accent" : "text-text-muted"}>{s.label}</span>
-                <span className="ml-auto text-[10px] text-text-faint">{s.done ? "Done" : s.active ? "Processing..." : "Waiting"}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        <div className="flex flex-col overflow-hidden rounded-xl border border-border bg-black/40">
-          <div className="flex items-center justify-between border-b border-border/80 bg-white/[0.02] px-4 py-3">
-            <div className="flex items-center gap-2 text-[11px] font-medium uppercase tracking-wider text-text-muted">
-              <Terminal className="h-3.5 w-3.5 text-accent" /> Activity
-            </div>
-            <span className="font-mono text-[10px] text-text-faint">{isRunning ? "live · keep Applyr open until it finishes" : "live"}</span>
-          </div>
-          <div ref={logRef} className="h-[300px] overflow-y-auto p-4 font-mono text-[11px] space-y-1">
-            {store.events.map((e, i) => {
-              const Icon = agentIcons[e.agent || ""] || Clock
-              return (
-                <div key={i} className="flex items-start gap-2">
-                  <span className="w-8 text-right tabular-nums text-[10px] text-text-faint">{e.pct ? `${Math.round(e.pct)}%` : ""}</span>
-                  <Icon size={12} className="mt-0.5 text-text-faint" />
-                  <span className="text-text-secondary">{e.msg}</span>
+      <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+        <div className="mx-auto max-w-4xl space-y-5">
+          {!followed && saved.isLoading ? (
+            <p role="status" className="text-[13px] text-text-secondary">Loading this run…</p>
+          ) : !followed && saved.isError ? (
+            <LoadError what="this run" onRetry={() => saved.refetch()} />
+          ) : !followed && !saved.data?.run ? (
+            <p className="text-[13px] text-text-secondary">This run wasn't found.</p>
+          ) : (
+            <>
+              <section className="rounded-xl border border-border bg-surface p-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <h1 className="text-[16px] font-semibold tracking-tight">
+                    {isRunning ? "Looking for jobs" : end?.step === "done" ? "Discovery finished" : end ? "Discovery stopped" : "Discovery run"}
+                  </h1>
+                  {isRunning ? (
+                    <span className="flex items-center gap-2 font-mono text-[12px] tabular-nums text-text-secondary">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-accent-sub" aria-hidden /> {pct}%{followed && ` · ${clock(elapsed)}`}
+                    </span>
+                  ) : <Badge variant={end?.step === "done" ? "green" : "amber"}>{end?.step === "done" ? "Done" : "Stopped"}</Badge>}
                 </div>
-              )
-            })}
-            {isRunning && <div className="text-accent text-xs animate-pulse">{store.currentMsg}…</div>}
-            {!isRunning && done && (
-              <div className="text-green text-xs">
-                {runFound !== null && runNew !== null
-                  ? `✓ Pipeline completed — ${runFound} jobs extracted · ${runNew} new · ${Math.max(0, runFound - runNew)} already known`
-                  : `✓ Pipeline completed`}
-                <div className="text-text-secondary">
-                  {[
-                    `Job Library: ${totalLibrary} total`,
-                    typeof _tailored === "number" && `Tailored: ${_tailored} this run`,
-                    typeof _drafts === "number" && `Drafts prepared: ${_drafts} this run`,
-                    analytics && `${analytics.applications_drafted} ready to apply (existing backlog)`,
-                  ].filter(Boolean).join(" · ")}
+                <p role="status" className="mt-1 text-[13px] text-text-secondary">
+                  {end ? end.msg : isRunning ? `Usually 5 to 20 minutes. You can use other pages meanwhile${followed && !store.scheduled ? ", but keep Applyr open in a tab until it finishes" : "; this keeps going even if you close Applyr"}.` : ""}
+                </p>
+                <div role="progressbar" aria-label="Discovery progress" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}
+                  className="mt-4 h-1.5 overflow-hidden rounded-full bg-white/[0.06]">
+                  <div className={cn("h-full rounded-full transition-[width] duration-700", end && end.step !== "done" ? "bg-amber" : end ? "bg-green" : "bg-accent")} style={{ width: `${Math.max(2, pct)}%` }} />
                 </div>
-              </div>
-            )}
-          </div>
-        </div>
+                <ol className="mt-4 grid gap-2 sm:grid-cols-2">
+                  {RUN_STAGES.map((label, i) => {
+                    const done = i < stage, here = isRunning && i === Math.max(0, stage)
+                    return (
+                      <li key={label} className={cn("flex items-center gap-2 text-[13px]", done || here ? "text-text-primary" : "text-text-secondary")}>
+                        {done ? <Check className="h-3.5 w-3.5 text-green" aria-hidden /> : here ? <Loader2 className="h-3.5 w-3.5 animate-spin text-accent-sub" aria-hidden />
+                          : <span className="mx-1 h-1.5 w-1.5 rounded-full bg-border-strong" aria-hidden />}
+                        {label}<span className="sr-only">{done ? " (done)" : here ? " (now)" : " (not yet)"}</span>
+                      </li>
+                    )
+                  })}
+                </ol>
+                {figures.length > 0 && (
+                  <div className="mt-5 border-t border-border pt-4">
+                  <h2 className="mb-2 text-[13px] font-medium">This run</h2>
+                  <dl className="flex flex-wrap gap-x-8 gap-y-3">
+                    {figures.map((f) => (
+                      <div key={f.label}>
+                        <dt className="text-[12px] text-text-secondary">{f.label}</dt>
+                        <dd className="text-[20px] font-semibold tabular-nums">{f.value!.toLocaleString()}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                  {library != null && <p className="mt-3 text-[12px] text-text-secondary">Job Library: {library.toLocaleString()} jobs in total, from every run.</p>}
+                  </div>
+                )}
+                {end && (
+                  <div className="mt-5 flex flex-wrap gap-2">
+                    {end.step === "blocked" ? <Link to="/resume"><Button size="sm">Check your resume</Button></Link>
+                      : <Link to="/discover"><Button size="sm">See jobs</Button></Link>}
+                    <Button size="sm" variant="secondary" onClick={start} disabled={anyRunning}>Run again</Button>
+                  </div>
+                )}
+              </section>
 
-        {done && (
-          <div className="flex gap-2">
-            <Link to="/discover"><Button size="sm">View Opportunities</Button></Link>
-            <Link to="/"><Button size="sm" variant="ghost">Back to Dashboard</Button></Link>
-          </div>
-        )}
-        {blocked && (
-          <div className="rounded-xl border border-red/20 bg-red/[0.04] p-4 text-xs">
-            Pipeline blocked — check resume. <Link to="/resume" className="text-accent underline">Resume Studio</Link>
-          </div>
-        )}
+              <section aria-label="Step by step" className="overflow-hidden rounded-xl border border-border bg-black/40">
+                <h2 className="flex items-center justify-between border-b border-border bg-white/[0.02] px-4 py-3 text-[13px] font-medium">
+                  Step by step <span className="text-[12px] font-normal text-text-secondary">{events.length} {events.length === 1 ? "step" : "steps"}</span>
+                </h2>
+                <div ref={logRef} tabIndex={0} onScroll={(e) => { const el = e.currentTarget; setPinned(el.scrollHeight - el.scrollTop - el.clientHeight < 40) }}
+                  className="h-[45vh] min-h-[260px] overflow-y-auto p-4 font-mono text-[12px] leading-relaxed">
+                  {events.length === 0 && <p className="text-text-secondary">{isRunning ? "Getting ready…" : "This run saved no steps."}</p>}
+                  {events.map((e, i) => (
+                    <div key={e.id ?? `x${i}`} className="flex gap-3">
+                      <span className="shrink-0 tabular-nums text-text-muted">{time(e.timestamp)}</span>
+                      <span className={cn("min-w-0 break-words", ["error", "blocked"].includes(e.step) ? "text-red" : e.status === "error" ? "text-amber"
+                        : e.step === "done" ? "text-green" : isRunning && e === now ? "text-text-primary" : "text-text-secondary")}>{e.msg}</span>
+                    </div>
+                  ))}
+                  {isRunning && events.length > 0 && <div className="mt-1 h-3.5 w-2 animate-pulse bg-accent-sub" aria-hidden />}
+                </div>
+              </section>
+            </>
+          )}
+        </div>
       </div>
     </>
   )

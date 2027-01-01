@@ -65,3 +65,16 @@ export function followPipelineStream(runId: string, onEvent: (ev: PipelineEvent)
   }
   return () => es.close()
 }
+
+export interface RunProgress {
+  run: { run_id: string; running: boolean; scheduled: boolean; elapsed_seconds: number | null } | null
+  events: PipelineEvent[]
+  /** How it ended; null while it works. */
+  final: PipelineEvent | null
+}
+
+/** The run in progress (or `runId`) and its steps after `after`, wherever the run is working. */
+export async function fetchRunProgress(runId: string | null, after: number): Promise<RunProgress> {
+  const { data } = await client.get("/api/pipeline/progress", { params: { run_id: runId ?? undefined, after } })
+  return data
+}

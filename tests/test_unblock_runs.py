@@ -272,11 +272,11 @@ def test_a_started_run_beats_until_it_ends_and_its_log_hides_it(db):
 
 
 def test_the_refusal_says_what_is_running_and_since_when(db, web):
-    db.add(minutes_ago=3, triggered_by="cron", status="RUNNING", naive=False)
+    run = db.add(minutes_ago=3, triggered_by="cron", status="RUNNING", naive=False)
     body = web.app.test_client().post("/api/run-now").get_json()
     assert "already running" in body["error"]
     assert "scheduled run" in body["error"] and "3 minutes ago" in body["error"]
-    assert body["run_id"] is None  # it has no live log to open
+    assert body["run_id"] == run  # scheduled runs save their steps too, so there is a log to open
 
 
 def test_the_refusal_points_to_a_run_started_in_the_app(db, web):

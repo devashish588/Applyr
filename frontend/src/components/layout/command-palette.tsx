@@ -41,7 +41,8 @@ export function CommandPalette() {
   const commands: Command[] = useMemo(() => {
     const go = (path: string) => () => { setCommandOpen(false); navigate(path) }
     return [
-      { label: "Today", group: "Navigate", icon: "home", path: "/", action: go("/") },
+      { label: "For you", group: "Navigate", icon: "home", path: "/", action: go("/") },
+      { label: "Your progress", group: "Navigate", icon: "analytics", path: "/progress", action: go("/progress") },
       { label: "Jobs", group: "Navigate", icon: "compass", path: "/discover", action: go("/discover") },
       { label: "Applications", group: "Navigate", icon: "kanban", path: "/opportunities", action: go("/opportunities") },
       { label: "Sources and runs", group: "Navigate", icon: "rocket", path: "/discover?tab=sources", action: go("/discover?tab=sources") },

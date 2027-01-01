@@ -279,6 +279,9 @@ def test_scheduled_run_acts_as_the_owner(world, monkeypatch):
     seen = []
 
     class FakeRun:
+        def __init__(self, **_kwargs):
+            pass
+
         def run_full_pipeline(self, triggered_by):
             seen.append(ai_keys.current_user())
             return {}

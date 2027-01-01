@@ -85,7 +85,7 @@ export default function AnalyticsPage() {
   if (error && !analytics) {
     return (
       <>
-        <Topbar parent={{ to: "/", label: "Today" }} title="Analytics" icon={<BarChart3 className="h-4 w-4" />} />
+        <Topbar parent={{ to: "/", label: "For you" }} title="Analytics" icon={<BarChart3 className="h-4 w-4" />} />
         <LoadError what="analytics" onRetry={() => refetch()} />
       </>
     )
@@ -93,7 +93,7 @@ export default function AnalyticsPage() {
 
   return (
     <>
-      <Topbar parent={{ to: "/", label: "Today" }} title="Analytics" icon={<BarChart3 className="h-4 w-4" />} />
+      <Topbar parent={{ to: "/", label: "For you" }} title="Analytics" icon={<BarChart3 className="h-4 w-4" />} />
       <div className="flex-1 overflow-y-auto p-6">
         <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.35 }}>
           {/* Header with time range and confidence legend */}

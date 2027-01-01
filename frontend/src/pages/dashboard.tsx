@@ -11,8 +11,6 @@ import { cn, sanitizeCompany } from "@/lib/utils"
 import { getNextActionForApplication } from "@/lib/next-action"
 import { PriorityBadge } from "@/components/ui/priority-badge"
 import { Link } from "react-router-dom"
-import { TodayShortlist } from "@/components/today/today-shortlist"
-import { FollowUpsCard } from "@/components/today/follow-ups-card"
 import { useToday } from "@/hooks/use-today"
 import { LoadError } from "@/components/ui/load-error"
 
@@ -39,7 +37,7 @@ export default function DashboardPage() {
   if (isLoading) {
     return (
       <>
-        <Topbar title="Today" icon={<Home className="h-4 w-4" />} links={[{ to: "/analytics", label: "Analytics" }, { to: "/copilot", label: "Career Copilot" }]} />
+        <Topbar parent={{ to: "/", label: "For you" }} title="Your progress" icon={<Home className="h-4 w-4" />} links={[{ to: "/analytics", label: "Analytics" }, { to: "/copilot", label: "Career Copilot" }]} />
         <div className="flex-1 overflow-y-auto p-6">
           <div className="space-y-3">
             {[1, 2, 3].map((i) => (
@@ -54,7 +52,7 @@ export default function DashboardPage() {
   if (error) {
     return (
       <>
-        <Topbar title="Today" icon={<Home className="h-4 w-4" />} links={[{ to: "/analytics", label: "Analytics" }, { to: "/copilot", label: "Career Copilot" }]} />
+        <Topbar parent={{ to: "/", label: "For you" }} title="Your progress" icon={<Home className="h-4 w-4" />} links={[{ to: "/analytics", label: "Analytics" }, { to: "/copilot", label: "Career Copilot" }]} />
         <LoadError what="your dashboard" onRetry={retry} />
       </>
     )
@@ -74,7 +72,7 @@ export default function DashboardPage() {
 
     return (
       <>
-        <Topbar title="Today" icon={<Home className="h-4 w-4" />} links={[{ to: "/analytics", label: "Analytics" }, { to: "/copilot", label: "Career Copilot" }]} />
+        <Topbar parent={{ to: "/", label: "For you" }} title="Your progress" icon={<Home className="h-4 w-4" />} links={[{ to: "/analytics", label: "Analytics" }, { to: "/copilot", label: "Career Copilot" }]} />
         <div className="flex-1 overflow-y-auto p-6">
           <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.35 }}>
             <h1 className="text-[18px] font-semibold tracking-tight">
@@ -167,7 +165,7 @@ export default function DashboardPage() {
 
   return (
     <>
-      <Topbar title="Today" icon={<Home className="h-4 w-4" />} links={[{ to: "/analytics", label: "Analytics" }, { to: "/copilot", label: "Career Copilot" }]} />
+      <Topbar parent={{ to: "/", label: "For you" }} title="Your progress" icon={<Home className="h-4 w-4" />} links={[{ to: "/analytics", label: "Analytics" }, { to: "/copilot", label: "Career Copilot" }]} />
       <div className="flex-1 overflow-y-auto p-6">
         <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.35 }}>
           {/* Header */}
@@ -184,14 +182,8 @@ export default function DashboardPage() {
             </div>
           </div>
 
-          {/* Today's shortlist (PRD R9) */}
-          <TodayShortlist />
-
-          {/* Follow-ups and replies, filled from Gmail headers (PRD phase 3) */}
-          <FollowUpsCard />
-
           {/* KPIs */}
-          <div className="mb-6 grid grid-cols-4 gap-3">
+          <div className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
             <StatCard label="Jobs in Library" value={totalJobs} sub="Total persisted" icon={Briefcase} />
             <StatCard label="Applied" value={nums?.applied_total ?? 0} sub="Marked applied on the board" icon={Send} />
             <StatCard label="This Week" value={nums?.applied_this_week ?? 0} sub="Applied in the last 7 days" icon={Calendar} />
@@ -204,7 +196,7 @@ export default function DashboardPage() {
           </div>
 
           {/* Action + Progress */}
-          <div className="mb-6 grid grid-cols-2 gap-3">
+          <div className="mb-6 grid grid-cols-1 gap-3 lg:grid-cols-2">
             {/* Next Action */}
             <div className="rounded-xl border border-accent/[0.08] bg-accent/[0.02] p-5">
               <div className="mb-3 flex items-center gap-2">
@@ -323,7 +315,7 @@ function OutcomeSection({
         <BarChart3 className="h-3 w-3" />
         Outcome
       </div>
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
         <div className="rounded-xl border border-border bg-surface p-5">
           <div className="mb-3 text-[12px] font-medium text-text-secondary">Funnel</div>
           <div className="space-y-2">
@@ -409,7 +401,7 @@ function ActiveWorkSection() {
         <h2 className="text-[11px] font-medium uppercase tracking-wider text-text-faint">Today&apos;s priorities</h2>
         <span className="h-px flex-1 bg-border" />
       </div>
-      <div className="grid grid-cols-3 gap-3">
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
         <div className="rounded-xl border border-border bg-surface p-5">
           <div className="mb-3 text-[13px] font-medium text-text-primary">Jobs to review</div>
           {needingReview.length === 0 ? <p className="text-[12px] text-text-muted">No jobs needing review — run discovery</p> : needingReview.map((j: any, i:number) => (
