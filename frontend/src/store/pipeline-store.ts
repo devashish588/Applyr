@@ -46,7 +46,7 @@ export const usePipelineStore = create<PipelineState>((set) => ({
       currentStep: event.step,
       currentPct: safePct,
       currentMsg: event.msg,
-      isRunning: !["done", "error", "blocked", "timeout"].includes(event.step),
+      isRunning: !["done", "error", "blocked", "busy", "timeout"].includes(event.step),
       error: event.step === "error" ? event.msg : state.error,
     }))
   },

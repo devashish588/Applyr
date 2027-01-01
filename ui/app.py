@@ -948,7 +948,9 @@ def _run_pipeline_thread(run_id: str, job_text: str = None, job_file: str = None
         # run can never remain indefinitely `running` from this path.
         terminal_closed = False
         try:
-            terminal_closed = _execute_pipeline_run(run_id, q, job_text, job_file)
+            from core.services.run_claim import beating
+            with beating(run_id):
+                terminal_closed = _execute_pipeline_run(run_id, q, job_text, job_file)
         except Exception as e:
             safe = _sanitize_worker_error(e)
             logger.error(f"[app] Pipeline thread error: {safe}", exc_info=True)
@@ -1634,7 +1636,17 @@ def _claim_run(run_id: str, triggered_by: str):
     except Exception as e:
         logger.error("[app] Could not start run %s: %s", run_id, _sanitize_worker_error(e))
         return jsonify({"success": False, "error": "Couldn't start discovery: the database didn't answer. Try again in a minute."}), 503
-    return jsonify({"success": False, "error": "Discovery is already running."}), 409
+    text, open_id = "Discovery is already running.", None
+    try:
+        active = run_claim.active_run()
+        if active:
+            text = f"Discovery is already running: {active['text']}. You can start another when it finishes."
+            # Only a run started in the app has a live log to open.
+            if not active["scheduled"] and _may_read_run(active["run_id"]):
+                open_id = active["run_id"]
+    except Exception as e:
+        logger.warning("[app] Could not read the active run: %s", type(e).__name__)
+    return jsonify({"success": False, "error": text, "run_id": open_id}), 409
 
 # ── Pipeline ──────────────────────────────────────────────────────────────────
 
