@@ -97,6 +97,9 @@ def _why_no_email(domain: str, fmt: Optional[str], check: Callable) -> str:
     if res.catch_all:
         return (f"{domain} accepts every address, so its mail server can't confirm one, and the company "
                 "hasn't published any addresses to learn its format from. Applyr won't guess.")
+    if res.note == mail_check.BLOCKED_NOTE:
+        return (f"No address for them is published, and this server can't ask {domain} whether one exists. "
+                "Applyr won't guess: use the hiring inbox or LinkedIn.")
     if not res.reachable:
         return f"Couldn't reach {domain}'s mail server to check ({res.note or 'no answer'}). Applyr won't guess."
     return "None of the usual addresses could be confirmed. Applyr won't guess."

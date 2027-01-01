@@ -33,6 +33,10 @@ MAX_RCPT = 8
 SMTP_TIMEOUT = 12
 _CACHE_TTL = 24 * 3600
 _cache: dict[str, tuple[float, object]] = {}
+# Hosts such as Render and most clouds block port 25 for everyone. Asking once, of a server
+# that is always there, saves a long wait per company and lets the app say why.
+_PORT_TEST = "gmail-smtp-in.l.google.com"
+BLOCKED_NOTE = "this server isn't allowed to ask mail servers"
 _lock = threading.Lock()
 
 
@@ -52,6 +56,17 @@ def _store(key: str, value):
     with _lock:
         _cache[key] = (time.time(), value)
     return value
+
+
+def port_open() -> bool:
+    hit = _cached("port25")
+    if hit is not None:
+        return bool(hit)
+    try:
+        socket.create_connection((_PORT_TEST, 25), timeout=5).close()
+        return _store("port25", True)
+    except OSError:
+        return _store("port25", False)
 
 
 def mx_hosts(domain: str) -> list[str]:
@@ -135,7 +150,9 @@ def check(domain: str, addresses: list[str], *, connect=None) -> DomainCheck:
         out.results = {a: "reject" for a in addresses}
         return _store(f"smtp:{domain}", out)
 
-    if todo and (out.catch_all is None or out.reachable):
+    if connect is None and not port_open():
+        out.note = BLOCKED_NOTE
+    elif todo and (out.catch_all is None or out.reachable):
         connect = connect or (lambda host: smtplib.SMTP(host, 25, timeout=SMTP_TIMEOUT))
         for host in out.mx[:2]:
             try:

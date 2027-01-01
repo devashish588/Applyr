@@ -40,6 +40,23 @@ _JOB = re.compile(r"^(?:(?:CEO|CTO|COO|CFO|MD|CPO|Dr\.?|Mr\.?|Ms\.?)\s+)+")
 _NOT_PEOPLE = re.compile(r"(?i)\b(iit|iim|bits|nit|university|institute|alumni|ventures|capital|labs|group|india)\b")
 
 
+_BIG_USD_MN = 500
+
+
+def not_a_startup(company: str, amount: str | None) -> bool:
+    """A big company's project or subsidiary ("LTN Compute (L&T)", "$1 billion" for a factory), not a startup's round."""
+    if re.search(r"\([A-Z][\w&. ]+\)\s*$", company):
+        return True
+    m = re.search(r"([\d,.]*\d)\s?([A-Za-z]+(?:\s+crore)?)", amount or "")
+    if not m:
+        return False
+    rupees = not re.search(r"\$", amount)
+    unit = re.sub(r"\s+", " ", m.group(2).lower())
+    millions = {"k": .001, "mn": 1, "m": 1, "million": 1, "bn": 1000, "b": 1000, "billion": 1000, "lakh": .1, "cr": 10, "crore": 10,
+                "lakh crore": 1_000_000}.get(unit, 0)
+    return float(m.group(1).replace(",", "")) * millions / (85 if rupees else 1) >= _BIG_USD_MN
+
+
 def company_key(name: str) -> str:
     return re.sub(r"[^a-z0-9]", "", (name or "").lower())
 
@@ -137,9 +154,9 @@ def read_tracker(html: str, base: str) -> list[dict]:
         except ValueError:
             continue
         company = " ".join((link or td[1]).get_text(" ").split())
-        if not company:
-            continue
         amount = AMOUNT.search(cells[2])
+        if not company or not_a_startup(company, amount.group(0) if amount else None):
+            continue
         out.append({"company": company, "amount": amount.group(0) if amount else None,
                     "round": None if cells[3].lower() in ("", "undisclosed", "equity") else cells[3],
                     "investors": cells[4][:200] or None, "city": " ".join(city.get_text(" ").split()) if city else None,

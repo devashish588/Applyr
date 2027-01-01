@@ -101,8 +101,8 @@ def test_people_must_appear_on_the_page():
 
 def test_heuristic_reader_skips_headings():
     text = "Professional Services\nAlign Talent to Mission Needs\nPriya Nair\nHead of Engineering\nRavi Rao\nTalent Partner"
-    names = [p["name"] for p in people.heuristic_people(text, "u")]
-    assert names == ["Priya Nair", "Ravi Rao"]
+    got = [(p["name"], p["role"]) for p in people.heuristic_people(text, "u")]
+    assert got == [("Priya Nair", "Head of Engineering"), ("Ravi Rao", "Talent Partner")]
 
 
 def test_scores_follow_the_prd_table():
