@@ -59,6 +59,7 @@ class Person:
     email: str = ""          # an address published next to them, if any
     in_job_post: bool = False
     on_company_site: bool = False
+    in_news: bool = False    # named as a founder in the news about the company's funding
     score: int = 0
     reasons: list[str] = field(default_factory=list)
     evidence: list[Evidence] = field(default_factory=list)
@@ -241,6 +242,8 @@ def score(p: Person, info: JobInfo) -> Person:
     s, why = 0, []
     if p.in_job_post:
         s += 70; why.append("named in the job post")
+    if p.in_news:
+        s += 70; why.append("named as a founder in the funding news")
     if p.on_company_site:
         s += 40; why.append("listed on the company's own website")
     recruiter = bool(RECRUITER.search(role))

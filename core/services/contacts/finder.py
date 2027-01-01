@@ -40,6 +40,7 @@ def _merge(into: dict[str, Person], people: list[Person], *, site: bool = False)
             into[key] = p
             continue
         cur.in_job_post |= p.in_job_post
+        cur.in_news |= p.in_news
         cur.on_company_site |= site or p.on_company_site
         cur.role = cur.role or p.role
         cur.email = cur.email or p.email
@@ -103,8 +104,8 @@ def _why_no_email(domain: str, fmt: Optional[str], check: Callable) -> str:
 
 def run(info: JobInfo, *, progress: Callable[[str], None] = lambda s: None,
         suppressed: Callable[[str], bool] = lambda e: False,
-        get=fetch.get, llm=None, check: Callable = mail_check.check, search: Optional[Callable] = None) -> dict:
-    """The whole search. Returns a JSON-able result."""
+        get=fetch.get, llm=None, check: Callable = mail_check.check, search: Optional[Callable] = None, extra=()) -> dict:
+    """The whole search. `extra` are people already known from elsewhere. Returns a JSON-able result."""
     kw = {"llm": llm} if llm else {}
     progress("Reading the job")
     if not info.domain:
@@ -112,6 +113,7 @@ def run(info: JobInfo, *, progress: Callable[[str], None] = lambda s: None,
         resolve_domain(info)
     domain = info.domain
     found: dict[str, Person] = {}
+    _merge(found, list(extra))
     _merge(found, people_in_job_post(info, **kw))
     jd_emails = patterns.clean_emails(info.text, domain) if domain else patterns.clean_emails(info.text)
 

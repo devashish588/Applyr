@@ -3,10 +3,12 @@ import { Topbar } from "@/components/layout/topbar"
 import { PageTabs, usePageTab } from "@/components/layout/page-tabs"
 import DiscoverJobsPage from "./discover-jobs"
 import PipelinePage from "./pipeline"
+import { FundedStartups } from "@/components/startups/funded-startups"
 
 const TABS = [
   { key: "jobs", label: "Jobs" },
   { key: "almost", label: "Almost fits" },
+  { key: "funded", label: "Funded startups" },
   { key: "sources", label: "Sources and runs" },
 ]
 
@@ -17,7 +19,7 @@ export default function JobsPage() {
     <>
       <Topbar title="Jobs" icon={<Compass className="h-4 w-4" />} />
       <PageTabs tabs={TABS} label="Jobs sections" />
-      {tab === "sources" ? <PipelinePage embedded /> : <DiscoverJobsPage key={tab} embedded almost={tab === "almost"} />}
+      {tab === "sources" ? <PipelinePage embedded /> : tab === "funded" ? <FundedStartups /> : <DiscoverJobsPage key={tab} embedded almost={tab === "almost"} />}
     </>
   )
 }

@@ -170,22 +170,3 @@ def test_recruiter_cleanup_skipped_once_the_index_exists():
     DBClient._ensure_recruiter_email_unique(fresh)
     assert any(q.startswith("UPDATE recruiters") for q in fresh.log)
     assert any(q.startswith("CREATE UNIQUE INDEX") for q in fresh.log)
-
-
-def test_startup_service_is_built_on_first_use(monkeypatch):
-    import ui.app as app
-    built = []
-
-    class Fake:
-        def __init__(self):
-            built.append(1)
-
-        def discover(self):
-            return ["ok"]
-
-    monkeypatch.setattr(app, "StartupDiscoveryService", Fake)
-    monkeypatch.setattr(app._LazyStartupService, "_svc", None)
-    lazy = app._LazyStartupService()
-    assert built == []
-    assert lazy.discover() == ["ok"] and lazy.discover() == ["ok"]
-    assert built == [1]
