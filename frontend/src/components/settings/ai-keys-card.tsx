@@ -66,7 +66,7 @@ export function AIKeysCard() {
 
       {signedOut && (
         <p className="rounded-lg border border-amber/20 bg-amber/[0.05] px-3 py-2 text-[12px] text-amber">
-          Sign in with Google (top right) to save your own keys.
+          Sign in to save your own keys.
         </p>
       )}
 

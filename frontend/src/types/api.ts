@@ -16,6 +16,8 @@ export interface AuthStatus {
   authenticated: boolean
   /** False on a local install that runs without sign-in. */
   login_required?: boolean
+  /** Whether this server has Google sign-in set up. */
+  google?: boolean
   user?: AuthUser
 }
 

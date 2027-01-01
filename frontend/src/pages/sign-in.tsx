@@ -1,6 +1,8 @@
 import { useSearchParams } from "react-router-dom"
 import { FileText, ListChecks, Search } from "lucide-react"
 import { loginUrl } from "@/api/auth"
+import { useAuth } from "@/hooks/use-auth"
+import { EmailSignIn } from "@/components/email-sign-in"
 import { PlainPage } from "@/components/layout/plain-page"
 
 /** Why the server sent someone back here (_sign_in_stopped in ui/app.py). */
@@ -8,6 +10,7 @@ const STOPPED: Record<string, string> = {
   cancelled: "Sign-in was cancelled. You can try again below.",
   expired: "That sign-in took too long or was opened twice. Please try again.",
   busy: "There have been too many sign-in attempts. Please try again in an hour.",
+  password: "That email already has an account with a password. Sign in with it below.",
   failed: "Signing in with Google didn't work. Please try again in a minute.",
 }
 
@@ -19,6 +22,7 @@ const STEPS = [
 
 export default function SignInPage() {
   const reason = useSearchParams()[0].get("signin")
+  const google = useAuth().data?.google ?? true
   const notice = reason && (STOPPED[reason] ?? STOPPED.failed)
 
   return (
@@ -38,7 +42,7 @@ export default function SignInPage() {
             {notice}
           </p>
         )}
-        <a
+        {google && <><a
           href={loginUrl()}
           className="flex h-11 w-full items-center justify-center gap-2.5 rounded-lg bg-white text-[14px] font-medium text-[#1F1F1F] transition-colors hover:bg-[#EDEEF0]"
         >
@@ -48,6 +52,8 @@ export default function SignInPage() {
         <p className="text-[12px] text-text-secondary">
           Google shares only your name, email address and profile picture. Signing in doesn't let Applyr read your email.
         </p>
+        <p className="pt-2 text-[12px] text-text-secondary">Or use your email:</p></>}
+        <EmailSignIn />
       </div>
 
       <ul className="space-y-4 border-t border-border pt-6">

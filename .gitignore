@@ -79,10 +79,11 @@ autofill/screenshots/*
 # Tailored resumes and cover letters
 resume/tailored/*
 resume/cover_letters/*
-resume/*.pdf
-!resume/master_resume.pdf
+resume/*.*
+/profile.json
 !resume/tailored/.gitkeep
 !resume/cover_letters/.gitkeep
+!resume/test_resume.txt
 
 # Resume cache
 resume_cache/

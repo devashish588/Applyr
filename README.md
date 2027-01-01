@@ -103,6 +103,14 @@ docs/                     # REAL_WORLD_PILOT.md
 scripts/                  # pilot_report.py
 ```
 
+## First Visit
+
+1. Sign in with Google, or create an account with an email and password. Google needs `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`; email needs nothing. There are no reset emails: `python scripts/reset_password.py person@example.com` sets a new password.
+2. Add a resume (PDF, Word or text). Applyr reads it and fills in the name, phone, links, city, roles and experience level. This works without an AI key.
+3. Check the details and choose **Find my jobs**. The first search starts.
+
+An empty database is set up by the container when it starts; without Docker, run `python scripts/migrate.py`. Your profile, resume and keys are never part of the repo.
+
 ## Local Development
 
 **Prerequisites:** Python 3.14, Node 20, PostgreSQL/Neon, `profile.json`.

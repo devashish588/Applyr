@@ -11,6 +11,11 @@ export async function fetchMe(): Promise<AuthStatus> {
   return data
 }
 
+export async function emailSignIn(what: "login" | "register", form: { name: string; email: string; password: string }): Promise<void> {
+  // The free server can take a minute to wake.
+  await client.post(`/api/auth/email/${what}`, form, { timeout: 90000 })
+}
+
 export async function logout(): Promise<void> {
   await client.post("/api/auth/logout")
 }

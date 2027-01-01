@@ -1,9 +1,14 @@
 # Applyr Database Migrations — Operator Runbook
 
 All migrations are **PostgreSQL/Neon only**, **additive**, and **idempotent**
-(`IF NOT EXISTS` guards). There is **no automatic migration runner**:
-application startup never executes DDL for these tables, and `db/schema.sql`
-is legacy SQLite documentation — do not edit it for migration work.
+(`IF NOT EXISTS` guards). `scripts/migrate.py` runs the ones a database has not
+had yet, and lists them in `schema_migrations`. The container runs it with
+`--new-only`, which sets up an **empty** database and never touches one already
+in use. `db/schema.sql` is legacy SQLite documentation — do not edit it for
+migration work.
+
+To update a database in use: GitHub → Actions → **Update database** → Run
+workflow, or `python scripts/migrate.py`. To apply one file by hand:
 
 ## How to apply a migration
 

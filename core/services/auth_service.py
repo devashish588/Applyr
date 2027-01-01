@@ -2,8 +2,8 @@
 Auth Service — Applyr 2.0 multi-user accounts
 ================================================
 
-Google OAuth login (no passwords, no reset-flow infra) + per-user BYOK LLM
-API key storage, encrypted at rest.
+Google OAuth or email-and-password login + per-user BYOK LLM API key storage,
+encrypted at rest. There are no reset emails: scripts/reset_password.py.
 
 Built on `google-auth-oauthlib` / `google-auth`, already a dependency for
 Gmail integration — no new heavy dependency added for login.
@@ -16,11 +16,14 @@ import base64
 import hashlib
 import logging
 import os
+import re
 from contextlib import contextmanager
 from functools import wraps
 from typing import Optional
 
+from psycopg2 import errors
 from psycopg2.extras import RealDictCursor
+from werkzeug.security import check_password_hash, generate_password_hash
 from flask import jsonify, redirect, request, session, url_for
 from google_auth_oauthlib.flow import Flow
 from google.oauth2 import id_token as google_id_token
@@ -136,6 +139,91 @@ def db_conn(autocommit: bool = False):
         yield conn
     finally:
         conn.close()
+
+
+# ── Email and password ─────────────────────────────────────────────────────────
+class SignInError(ValueError):
+    """Its text is shown to the person."""
+
+
+class EmailSignInNotReady(RuntimeError):
+    """Migration 033 has not been run."""
+
+
+EMAIL_RE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+MIN_PASSWORD, MAX_PASSWORD = 8, 200
+# Checked when no account has the address, so both answers take as long.
+_NO_ACCOUNT = generate_password_hash("no account has this password")
+
+
+def google_configured() -> bool:
+    return bool(os.getenv("GOOGLE_CLIENT_ID") and os.getenv("GOOGLE_CLIENT_SECRET"))
+
+
+def _checked_password(password: str) -> str:
+    if not MIN_PASSWORD <= len(password) <= MAX_PASSWORD:
+        raise SignInError(f"Use a password of at least {MIN_PASSWORD} characters.")
+    return password
+
+
+def register(email: str, password: str, name: str = "") -> int:
+    """Create an email account and return its id."""
+    email = email.strip().lower()
+    if len(email) > 254 or not EMAIL_RE.fullmatch(email):
+        raise SignInError("Enter a valid email address.")
+    _checked_password(password)
+    try:
+        with db_conn() as conn, conn.cursor() as cur:
+            cur.execute("SELECT password_hash IS NULL FROM users WHERE LOWER(email) = %s LIMIT 1", (email,))
+            row = cur.fetchone()
+            if row:
+                raise SignInError("This email signs in with Google. Use the Google button." if row[0]
+                                  else "This email already has an account. Sign in instead.")
+            cur.execute("INSERT INTO users (email, name, password_hash, last_login_at) VALUES (%s,%s,%s,NOW()) RETURNING id",
+                        (email, name.strip()[:120] or None, generate_password_hash(password)))
+            user_id = cur.fetchone()[0]
+            conn.commit()
+            return user_id
+    except errors.UniqueViolation:
+        raise SignInError("This email already has an account. Sign in instead.") from None
+    except errors.UndefinedColumn as e:
+        raise EmailSignInNotReady from e
+
+
+def sign_in(email: str, password: str) -> int:
+    """The id of the account with this email and password."""
+    try:
+        with db_conn() as conn, conn.cursor() as cur:
+            cur.execute("SELECT id, password_hash FROM users WHERE LOWER(email) = %s AND password_hash IS NOT NULL",
+                        (email.strip().lower(),))
+            user_id, saved = cur.fetchone() or (None, _NO_ACCOUNT)
+            if not check_password_hash(saved, password[:MAX_PASSWORD + 1]) or user_id is None:
+                raise SignInError("That email and password don't match an account.")
+            cur.execute("UPDATE users SET last_login_at = NOW() WHERE id = %s", (user_id,))
+            conn.commit()
+            return user_id
+    except errors.UndefinedColumn as e:
+        raise EmailSignInNotReady from e
+
+
+def set_password(email: str, password: str) -> bool:
+    """Replace an email account's password. False when no email account has that address."""
+    hashed = generate_password_hash(_checked_password(password))
+    with db_conn() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE users SET password_hash = %s WHERE LOWER(email) = %s AND password_hash IS NOT NULL",
+                    (hashed, email.strip().lower()))
+        conn.commit()
+        return cur.rowcount == 1
+
+
+def has_password_account(email: str) -> bool:
+    """Google sign-in must not open or copy an account whose address nobody has proved is theirs."""
+    try:
+        with db_conn() as conn, conn.cursor() as cur:
+            cur.execute("SELECT 1 FROM users WHERE LOWER(email) = %s AND password_hash IS NOT NULL", (email.strip().lower(),))
+            return cur.fetchone() is not None
+    except errors.UndefinedColumn:
+        return False
 
 
 # ── User upsert ────────────────────────────────────────────────────────────────

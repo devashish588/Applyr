@@ -1,10 +1,12 @@
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom"
-import { MutationCache, QueryCache, QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { MutationCache, QueryCache, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query"
 import type { AxiosError } from "axios"
 import { ErrorBoundary } from "@/components/error-boundary"
 import { AuthGate } from "@/components/auth-gate"
 import { AppLayout } from "@/components/layout/app-layout"
 import DashboardPage from "@/pages/dashboard"
+import WelcomePage, { welcomeSkipped } from "@/pages/welcome"
+import { fetchOnboarding } from "@/api/onboarding"
 import JobsPage from "@/pages/jobs"
 import ApplicationsPage from "@/pages/applications"
 import PipelineRunPage from "@/pages/pipeline-run"
@@ -44,6 +46,14 @@ function MovedTo({ path, tab }: { path: string; tab: string }) {
   return <Navigate to={`${path}?${params.toString()}`} replace />
 }
 
+/** A new account sets itself up first; everyone else gets Today. */
+function Home() {
+  const skipped = welcomeSkipped()
+  const { data } = useQuery({ queryKey: ["onboarding"], queryFn: fetchOnboarding, enabled: !skipped })
+  if (!skipped && data && data.step !== "done") return <Navigate to="/welcome" replace />
+  return <DashboardPage />
+}
+
 export default function App() {
   return (
     <ErrorBoundary>
@@ -51,8 +61,9 @@ export default function App() {
       <BrowserRouter>
         <Routes>
           <Route element={<AuthGate />}>
+          <Route path="/welcome" element={<WelcomePage />} />
           <Route element={<AppLayout />}>
-            <Route path="/" element={<DashboardPage />} />
+            <Route path="/" element={<Home />} />
             <Route path="/discover" element={<JobsPage />} />
             <Route path="/opportunities" element={<ApplicationsPage />} />
             <Route path="/pipeline" element={<MovedTo path="/discover" tab="sources" />} />

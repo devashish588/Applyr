@@ -22,7 +22,8 @@ concurrency:
 
 jobs:
   check:
-    if: github.repository == 'devashish588/Applyr'
+    # In a fork, set the repository variable SCHEDULED_RUNS to true once the secrets are in.
+    if: github.repository == 'devashish588/Applyr' || vars.SCHEDULED_RUNS == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:

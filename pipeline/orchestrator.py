@@ -152,16 +152,7 @@ class Orchestrator:
         from core.services import profile_store
         # Load profile
         self.user_id = ai_keys.current_user()
-        if self.user_id is None and not os.path.exists(self.profile_path):
-            raise FileNotFoundError(
-                f"profile.json not found at {self.profile_path}\n"
-                "Fill it in before running the pipeline."
-            )
-        if self.user_id is None:
-            with open(self.profile_path) as f:
-                self.profile = json.load(f)
-        else:
-            self.profile = profile_store.load(self.user_id)
+        self.profile = profile_store.load(self.user_id)
 
         logger.info(f"[orchestrator] Profile loaded: "
                     f"{self.profile.get('personal', {}).get('name', 'Unknown')}")
@@ -270,10 +261,8 @@ class Orchestrator:
                     missing_critical.append("name")
                 if not has_skills:
                     missing_critical.append("skills")
-                if not has_experience:
-                    missing_critical.append("experience")
-                if not has_projects:
-                    missing_critical.append("projects")
+                if not (has_experience or has_projects):  # a fresher has projects, and no jobs yet
+                    missing_critical.append("work experience or projects")
 
                 if confidence < self.min_resume_confidence or missing_critical:
                     self.resume_blocked = True
@@ -284,8 +273,7 @@ class Orchestrator:
                         "Please upload a DOCX or text-based (not scanned-image) PDF resume with:\n"
                         "  • Your name and contact information\n"
                         "  • At least 5 skills\n"
-                        "  • Work experience entries\n"
-                        "  • Project examples or achievements"
+                        "  • Work experience, internships or projects"
                     )
                     logger.error(f"[orchestrator] BLOCKED: {self.resume_block_reason}")
                 else:
