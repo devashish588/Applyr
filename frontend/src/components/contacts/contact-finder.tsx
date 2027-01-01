@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from "react"
-import { useQuery } from "@tanstack/react-query"
+import { Link } from "react-router-dom"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
-  AlertTriangle, CheckCircle2, ExternalLink, Flag, Mail, RefreshCw, Search, Send, ShieldCheck, UserRound,
+  AlertTriangle, CheckCircle2, Copy, ExternalLink, Flag, Mail, RefreshCw, Search, Send, ShieldCheck, UserRound,
 } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
-  apiError, createDraft, getContactSearch, latestContactSearch, reportContact, startContactSearch, updateOutreach,
-  type ContactEmail, type ContactResult, type Draft, type EmailStatus, type FoundContact, type SearchInput,
+  apiError, createDraft, fetchContactQueue, getContactSearch, latestContactSearch, reportContact, sendOutreach, startContactSearch, updateOutreach,
+  type ContactEmail, type ContactResult, type Draft, type EmailStatus, type FoundContact, type LinkedInLink, type QueuedContact, type SearchInput,
 } from "@/api/contacts"
 
 const fieldCls = "h-8 w-full rounded-lg border border-border bg-white/[0.02] px-2.5 text-xs text-text-primary outline-none placeholder:text-text-faint focus:border-accent/60"
@@ -79,7 +80,9 @@ function DraftPanel({ contactId, onClose }: { contactId: number; onClose: () => 
   const [body, setBody] = useState("")
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(true)
-  const [sent, setSent] = useState(false)
+  const [sent, setSent] = useState<string | null>(null)
+  const [sending, setSending] = useState(false)
+  const qc = useQueryClient()
   const started = useRef(false)
 
   useEffect(() => {
@@ -108,10 +111,23 @@ function DraftPanel({ contactId, onClose }: { contactId: number; onClose: () => 
       setError(apiError(e, "Couldn't save the draft."))
     }
   }
+  const send = async () => {
+    setSending(true)
+    setError(null)
+    try {
+      const r = await sendOutreach(draft.outreach_id, { subject, body })
+      setSent(`Sent to ${r.to} with ${r.attached}`)
+      qc.invalidateQueries({ queryKey: ["today"] })
+    } catch (e) {
+      setError(apiError(e, "Couldn't tell whether it was sent. Look in Gmail's Sent folder before trying again."))
+    } finally {
+      setSending(false)
+    }
+  }
   const markSent = async () => {
     try {
       await updateOutreach(draft.outreach_id, { state: "sent" })
-      setSent(true)
+      setSent("Marked as sent")
     } catch (e) {
       setError(apiError(e, "Couldn't update the draft."))
     }
@@ -138,17 +154,48 @@ function DraftPanel({ contactId, onClose }: { contactId: number; onClose: () => 
           className="w-full rounded-lg border border-border bg-white/[0.02] px-2.5 py-2 text-xs leading-relaxed text-text-primary outline-none focus:border-accent/60" />
         <p className={`mt-1 text-[11px] ${words > 150 ? "text-amber" : "text-text-faint"}`}>{words} words{words > 150 ? " · keep it under 150" : ""}</p>
       </div>
-      <p className="text-[11px] text-text-muted">{draft.reminder} Gmail opens with everything filled in; you press send.</p>
-      {error && <p className="text-[11px] text-coral">{error}</p>}
-      <div className="flex flex-wrap gap-2">
-        <Button size="sm" className="gap-1.5" onClick={openGmail}><ExternalLink className="h-3.5 w-3.5" /> Open in Gmail</Button>
-        {sent ? (
-          <span className="flex items-center gap-1 text-xs text-green"><CheckCircle2 className="h-3.5 w-3.5" /> Marked as sent</span>
-        ) : (
-          <Button size="sm" variant="secondary" className="gap-1.5" onClick={markSent}><Send className="h-3.5 w-3.5" /> I sent it</Button>
-        )}
-        <Button size="sm" variant="ghost" onClick={onClose}>Close</Button>
-      </div>
+      {!sent && (
+        <p className="text-[11px] text-text-muted">
+          {draft.send_block
+            ? <>{draft.send_block} {draft.send_block.includes("Settings") && <Link to="/settings" className="text-accent hover:underline">Open Settings</Link>}</>
+            : "Goes from your Gmail with your resume attached. Nothing is sent until you press Send."}
+        </p>
+      )}
+      {error && <p role="alert" className="text-[11px] text-coral">{error}</p>}
+      {sent ? (
+        <p role="status" className="flex items-center gap-1 text-xs text-green"><CheckCircle2 className="h-3.5 w-3.5" aria-hidden /> {sent}</p>
+      ) : (
+        <div className="flex flex-wrap gap-2">
+          {!draft.send_block && (
+            <Button size="sm" className="gap-1.5" loading={sending} disabled={!subject.trim() || !body.trim()} onClick={send}><Send className="h-3.5 w-3.5" /> Send</Button>
+          )}
+          <Button size="sm" variant={draft.send_block ? "primary" : "secondary"} className="gap-1.5" disabled={sending} onClick={openGmail}><ExternalLink className="h-3.5 w-3.5" /> Open in Gmail</Button>
+          {draft.send_block && <Button size="sm" variant="secondary" onClick={markSent}>I sent it</Button>}
+          <Button size="sm" variant="ghost" disabled={sending} onClick={onClose}>Close</Button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** Opens the profile (or a search for the name) and copies a note to paste. The person connects themselves. */
+function LinkedInRow({ link, name }: { link: LinkedInLink; name: string }) {
+  const [copied, setCopied] = useState(false)
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(link.note)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2500)
+    } catch { /* clipboard blocked: the note is in the tooltip */ }
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
+      <a href={link.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-accent hover:underline">
+        {link.is_profile ? "LinkedIn profile" : `Find ${name.split(" ")[0]} on LinkedIn`} <ExternalLink className="h-3 w-3" aria-hidden />
+      </a>
+      <button type="button" onClick={copy} title={link.note} className="inline-flex items-center gap-1 text-text-secondary hover:text-text-primary">
+        <Copy className="h-3 w-3" aria-hidden /> <span role="status">{copied ? "Copied" : "Copy connection note"}</span>
+      </button>
     </div>
   )
 }
@@ -198,6 +245,7 @@ function ContactBlock({ c, primary }: { c: FoundContact; primary?: boolean }) {
       {c.email ? <EmailRow email={c.email} /> : c.email_note && (
         <p className="rounded-lg border border-border bg-white/[0.02] px-3 py-2 text-[11px] text-text-muted">{c.email_note}</p>
       )}
+      {c.linkedin && <LinkedInRow link={c.linkedin} name={c.name} />}
       {reported && <p className="text-[11px] text-text-muted">{reported}</p>}
       {drafting && c.id ? <DraftPanel contactId={c.id} onClose={() => setDrafting(false)} /> : (
         <div className="flex flex-wrap gap-2">
@@ -237,6 +285,18 @@ function ResultView({ r }: { r: ContactResult }) {
           <summary className="cursor-pointer text-[11px] font-medium text-text-secondary">Other likely contacts ({r.alternates.length})</summary>
           <div className="mt-2 space-y-2">{r.alternates.map((c) => <ContactBlock key={c.id ?? c.name} c={c} />)}</div>
         </details>
+      )}
+      {!!r.linkedin_people?.length && (
+        <div className="space-y-2.5 rounded-lg border border-border p-3">
+          <p className="text-[11px] font-medium text-text-secondary">On LinkedIn, from a web search</p>
+          {r.linkedin_people.map((p) => (
+            <div key={p.url} className="space-y-1">
+              <p className="text-xs text-text-primary">{p.name} <span className="text-text-muted">{p.headline}</span></p>
+              <LinkedInRow link={{ url: p.url, is_profile: true, note: p.note }} name={p.name} />
+            </div>
+          ))}
+          <p className="text-[11px] text-text-faint">Check they still work there before you connect.</p>
+        </div>
       )}
       <p className="flex items-start gap-1.5 text-[11px] text-text-faint">
         <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden />
@@ -367,5 +427,43 @@ export function ContactFinderPanel() {
         </div>
       )}
     </div>
+  )
+}
+
+/** Saved jobs whose hiring contact a run has already found (Contacts page). */
+export function ContactQueue() {
+  const { data } = useQuery({ queryKey: ["contactQueue"], queryFn: fetchContactQueue })
+  if (!data) return null
+  return (
+    <section aria-label="Ready to contact" className="space-y-3">
+      <div>
+        <h2 className="text-base font-semibold tracking-tight text-text-primary">Ready to contact</h2>
+        <p className="text-xs text-text-muted">
+          {data.length ? "The hiring contact for your best jobs. You choose who to write to." : "After each run, the hiring contacts for your best jobs appear here."}
+        </p>
+      </div>
+      {data.map((q, i) => <QueueRow key={q.id} q={q} open={i === 0} />)}
+    </section>
+  )
+}
+
+function QueueRow({ q, open }: { q: QueuedContact; open: boolean }) {
+  const r = q.result
+  if (!r) return null
+  const who = r.contact?.name ?? (r.fallback?.inbox ? "Hiring inbox" : `${r.linkedin_people?.length ?? 0} on LinkedIn`)
+  return (
+    <details open={open} className="rounded-xl border border-border bg-bg-secondary">
+      <summary className="flex cursor-pointer flex-wrap items-center justify-between gap-2 px-5 py-3.5">
+        <span className="min-w-0">
+          <span className="block truncate text-sm font-medium text-text-primary">{q.saved_job.title}</span>
+          <span className="block truncate text-xs text-text-muted">{q.saved_job.company} · {who}</span>
+        </span>
+        {q.saved_job.fit_score != null && <Badge variant={q.saved_job.fit_score >= 80 ? "green" : "blue"}>Fit {q.saved_job.fit_score}</Badge>}
+      </summary>
+      <div className="space-y-4 border-t border-border px-5 py-4">
+        <Link to={`/jobs/${q.saved_job.id}`} className="text-xs text-accent hover:underline">See the job</Link>
+        <ResultView r={r} />
+      </div>
+    </details>
   )
 }

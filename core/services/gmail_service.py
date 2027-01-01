@@ -14,7 +14,9 @@ Token refresh happens automatically on send if the token is expired. Tokens
 are stored per user in `users.encrypted_gmail_token` (Fernet-encrypted,
 same scheme as the BYOK LLM key — see auth_service.encrypt_api_key), never on
 disk and never exposed in logs/API. The OAuth *client* config
-(GMAIL_CREDENTIALS_PATH) is shared app registration, not a secret per user.
+(the GMAIL_CREDENTIALS_PATH file, else the GOOGLE_CLIENT_ID and
+GOOGLE_CLIENT_SECRET that sign-in uses) is shared app registration, not a
+secret per user.
 """
 
 import base64
@@ -74,7 +76,16 @@ class GmailService:
 
     @property
     def has_credentials_file(self) -> bool:
-        return os.path.exists(self.credentials_path)
+        from core.services.auth_service import google_configured
+        return os.path.exists(self.credentials_path) or google_configured()
+
+    def _flow(self, redirect_uri: str):
+        from google_auth_oauthlib.flow import Flow
+        opts = dict(scopes=SCOPES, redirect_uri=redirect_uri, pkce="S256", autogenerate_code_verifier=False)
+        if os.path.exists(self.credentials_path):
+            return Flow.from_client_secrets_file(self.credentials_path, **opts)
+        from core.services.auth_service import _client_config
+        return Flow.from_client_config(_client_config(), **opts)
 
     # ------------------------------------------------------------------ #
     # DB-backed per-user token storage (encrypted)
@@ -225,14 +236,7 @@ class GmailService:
     def get_auth_url(self, redirect_uri: str, user_id: Optional[int] = None) -> Tuple[Optional[str], Optional[str]]:
         """Generate Google OAuth URL with explicit PKCE. Returns (url, error)."""
         try:
-            from google_auth_oauthlib.flow import Flow
-            flow = Flow.from_client_secrets_file(
-                self.credentials_path,
-                scopes=SCOPES,
-                redirect_uri=redirect_uri,
-                pkce="S256",
-                autogenerate_code_verifier=False,
-            )
+            flow = self._flow(redirect_uri)
             auth_url, state = flow.authorization_url(
                 access_type="offline",
                 include_granted_scopes="true",
@@ -263,15 +267,7 @@ class GmailService:
 
             code_verifier, user_id, _ = session_entry
 
-            from google_auth_oauthlib.flow import Flow
-            flow = Flow.from_client_secrets_file(
-                self.credentials_path,
-                scopes=SCOPES,
-                redirect_uri=redirect_uri,
-                pkce="S256",
-                autogenerate_code_verifier=False,
-            )
-
+            flow = self._flow(redirect_uri)
             flow.oauth2session._code_verifier = code_verifier
             flow.fetch_token(code=code)
 
@@ -286,6 +282,14 @@ class GmailService:
                     account = payload.get("email", "Unknown")
                 except Exception:
                     pass
+
+            if account == "Unknown":  # Google names the account only when sign-in was part of the grant
+                try:
+                    import googleapiclient.discovery
+                    gmail = googleapiclient.discovery.build("gmail", "v1", credentials=creds)
+                    account = gmail.users().getProfile(userId="me").execute().get("emailAddress") or account
+                except Exception as e:  # the person unticked header access
+                    logger.info("[gmail] account address not available: %s", type(e).__name__)
 
             self._persist_token(user_id, creds, account_email=account)
 
@@ -369,8 +373,12 @@ class GmailService:
         body: str,
         attachments: Optional[list] = None,
         from_email: Optional[str] = None,
+        files: Optional[list] = None,
     ) -> dict:
-        """Send email via this user's Gmail connection. Returns result dict."""
+        """Send email via this user's Gmail connection. Returns result dict; "unsure" is
+        True when the connection dropped and the email may have gone out anyway.
+
+        attachments are paths on disk, files are (name, bytes)."""
         try:
             service = self._ensure_service(user_id)
             if not service:
@@ -395,6 +403,13 @@ class GmailService:
                     )
                     message.attach(part)
 
+            for name, data in files or []:
+                part = MIMEBase("application", "octet-stream")
+                part.set_payload(data)
+                encoders.encode_base64(part)
+                part.add_header("Content-Disposition", "attachment", filename=name)
+                message.attach(part)
+
             raw = base64.urlsafe_b64encode(message.as_bytes()).decode()
             result = service.users().messages().send(userId="me", body={"raw": raw}).execute()
 
@@ -403,7 +418,7 @@ class GmailService:
             return {"success": True, "message_id": msg_id, "to": to}
         except Exception as e:
             logger.error("[gmail] Send failed for user_id=%s: %s", user_id, e)
-            return {"success": False, "error": str(e)}
+            return {"success": False, "error": str(e), "unsure": isinstance(e, (TimeoutError, ConnectionError))}
 
     def list_headers(self, user_id: Optional[int], label: str, since, limit: int = 400) -> list:
         """Headers (no bodies) of messages with this label, newest first, back to `since`.

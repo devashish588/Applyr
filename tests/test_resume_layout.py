@@ -86,3 +86,21 @@ def test_dates_and_skill_matching():
     assert L.find_dates("Intern   Sept 2021 to Current")["end_date"] == "Present"
     assert L.find_dates("2019 - 2023")["start_iso"] == "2019"
     assert L.techs_in("Built RAG with Go and React", ["R", "Go", "React"]) == ["Go", "React"]
+
+
+def _projects(*lines):
+    from core.services import resume_layout as rl
+    text = "\n".join(["Priya Sharma", "priya@example.com", "PROJECTS", *lines, "SKILLS", "Python, React, " + "Docker, " * 12 + "Git"])
+    return rl.LayoutResumeParser().parse_rows(rl.rows_from_text(text))["projects"]
+
+
+def test_plain_project_names_between_bullets_start_a_new_project():
+    got = _projects("DocSearch", "• Built a search engine using Python and ChromaDB", "TaskBoard", "• Built a task app with React")
+    assert [(p["name"], p["bullets"]) for p in got] == [
+        ("DocSearch", ["Built a search engine using Python and ChromaDB"]), ("TaskBoard", ["Built a task app with React"])]
+
+
+def test_the_wrapped_end_of_a_bullet_stays_with_it():
+    long = "• Built a document search engine with hybrid retrieval and reranking that is deployed on AWS using Docker and"
+    got = _projects("DocSearch", long, "Kubernetes in production", "• Added evaluation")
+    assert len(got) == 1 and got[0]["bullets"][0].endswith("Docker and Kubernetes in production")

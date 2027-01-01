@@ -162,7 +162,7 @@ def test_unsupported_claims_are_caught():
 
 def test_template_and_gmail_link():
     subject, body = drafts.template(FACTS, "Priya Nair", "ML Engineer", "Acme")
-    assert body.startswith("Hi Priya,") and "Python, PyTorch" in body and len(body.split()) < 150
+    assert body.startswith("Hello Priya,\n\nI'm Dev B. I'm applying for the ML Engineer role at Acme.") and "Applyr" in body and len(body.split()) < 150
     url = drafts.gmail_compose_url("priya@acme.ai", subject, body)
     assert url.startswith("https://mail.google.com/mail/?view=cm") and "to=priya%40acme.ai" in url
 

@@ -1571,8 +1571,12 @@ def api_master_resume_file(resume_id: int):
                 return jsonify({"error": "Resume not found"}), 404
         except Exception:
             return jsonify({"error": "Resume not found"}), 404
-        if not cand.exists() or not cand.is_file():
-            return jsonify({"error": "Resume not found"}), 404
+        if not cand.is_file():
+            data = get_master_resume_service().file_of(rec)  # the disk was wiped; the database has it
+            if data is None:
+                return jsonify({"error": "Resume not found"}), 404
+            return Response(data, mimetype=rec.get("mime_type") or "application/octet-stream",
+                            headers={"Content-Disposition": "inline", "X-Content-Type-Options": "nosniff"})
         return send_from_directory(str(cand.parent), cand.name, as_attachment=False)
     except Exception as e:
         logger.error("[app] Master resume file failed: %s", type(e).__name__)
@@ -4169,7 +4173,7 @@ def api_gmail_auth_url():
     if not gmail.has_credentials_file:
         return jsonify({
             "success": False,
-            "error": "Gmail credentials not found. Set GMAIL_CREDENTIALS_PATH.",
+            "error": "Gmail isn't set up on this server. Its owner needs to add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET.",
         }), 400
 
     redirect_uri = public_base_url() + "/api/gmail/callback"

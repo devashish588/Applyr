@@ -17,7 +17,8 @@ NOT_COMPANY = (
     "linkedin.com", "indeed.com", "naukri.com", "glassdoor.com", "wellfound.com", "angel.co", "ycombinator.com",
     "workatastartup.com", "builtin.com", "remoteok.com", "weworkremotely.com", "github.com", "githubusercontent.com",
     "google.com", "goo.gl", "bit.ly", "youtube.com", "twitter.com", "x.com", "facebook.com", "instagram.com",
-    "medium.com", "notion.site", "notion.so", "typeform.com", "forms.gle", "fresherflow.in", "simplify.jobs",
+    "medium.com", "notion.site", "notion.so", "typeform.com", "forms.gle", "fresherflow.in", "hirastra.com", "simplify.jobs",
+    "ripplehire.com", "turbohire.co", "zohorecruit.in", "kula.ai", "peoplestrong.com", "oraclecloud.com", "successfactors.com",
     "breezy.hr", "recruitee.com", "bamboohr.com", "jobvite.com", "icims.com", "taleo.net", "zohorecruit.com",
     "keka.com", "darwinbox.in", "freshteam.com", "teamtailor.com", "personio.de", "rippling.com", "gem.com",
 )

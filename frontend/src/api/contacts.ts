@@ -28,6 +28,27 @@ export interface FoundContact {
   email: ContactEmail | null
   /** Why no address is shown, when there isn't one. */
   email_note?: string
+  linkedin?: LinkedInLink
+}
+
+export interface LinkedInLink {
+  url: string
+  /** False when url is a LinkedIn search for the name, not a profile. */
+  is_profile: boolean
+  /** A connection note to paste, within LinkedIn's length limit. */
+  note: string
+}
+
+/** Someone a web search places at the company; not checked against its website. */
+export interface LinkedInPerson {
+  name: string
+  headline: string
+  url: string
+  note: string
+}
+
+export interface QueuedContact extends ContactSearch {
+  saved_job: { id: number; title: string; company: string; url: string; fit_score: number | null }
 }
 
 export interface ContactResult {
@@ -40,6 +61,7 @@ export interface ContactResult {
   pages_read: string[]
   fallback: { inbox: (ContactEmail & { contact_id?: number }) | null; careers_url: string | null } | null
   notes: string[]
+  linkedin_people?: LinkedInPerson[]
 }
 
 export interface ContactSearch {
@@ -71,6 +93,8 @@ export interface Draft {
   kind: "first" | "follow_up"
   gmail_url: string
   reminder: string
+  /** Why Applyr can't send it itself; null when it can. */
+  send_block: string | null
 }
 
 export async function startContactSearch(input: SearchInput): Promise<{ id: string }> {
@@ -90,6 +114,16 @@ export async function latestContactSearch(jobId: number): Promise<ContactSearch 
 
 export async function createDraft(contactId: number): Promise<Draft> {
   const { data } = await client.post(`/api/contacts/${contactId}/draft`, {}, { timeout: 60000 })
+  return data
+}
+
+export async function fetchContactQueue(): Promise<QueuedContact[]> {
+  const { data } = await client.get("/api/contact-queue")
+  return data.searches || []
+}
+
+export async function sendOutreach(id: number, mail: { subject: string; body: string }): Promise<{ to: string; attached: string }> {
+  const { data } = await client.post(`/api/outreach/${id}/send`, mail, { timeout: 90000 })
   return data
 }
 

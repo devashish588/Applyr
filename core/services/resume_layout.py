@@ -293,6 +293,8 @@ class LayoutResumeParser:
         for r in rows:
             sizes[r.size] += len(r.text)
         self.body = sizes.most_common(1)[0][0]
+        self.right = max((r.x1 for r in rows), default=0.0)
+        self.longest = max((len(r.text) for r in rows), default=0)
 
         # sections
         blocks: Dict[str, List[Row]] = {"header": []}
@@ -462,14 +464,27 @@ class LayoutResumeParser:
         d = find_dates(r.text)
         return bool(d and len(r.segments) > 1 and len(r.text) < 140)
 
+    def _is_plain_title(self, r: Row, prev: Optional[Row], nxt: Optional[Row], head: Row) -> bool:
+        """An undecorated title between two bullets ("TaskBoard"), not the wrapped end of the
+        bullet above: its first word would have fitted on that line."""
+        if not (prev is not None and prev.is_bullet and nxt is not None and nxt.is_bullet and not r.is_bullet):
+            return False
+        if r.x0 > head.x0 + 2 or head.bold != r.bold or len(r.text) > 80 or not r.text[:1].isupper() \
+                or r.text.rstrip().endswith(".") or re.search(r"(,|\b(and|or|with|using|for|of|in|to|the|a))$", prev.text.strip()):
+            return False
+        word = len(r.text.split()[0]) + 1
+        if prev.x1 == r.x1:  # no real positions (Word and text files): go by length
+            return len(prev.text) + word <= self.longest
+        return prev.x1 + word * (r.x1 - r.x0) / max(len(r.text), 1) <= self.right
+
     def _entries(self, rows: List[Row]) -> List[Dict[str, Any]]:
         entries: List[Dict[str, Any]] = []
         cur: Optional[Dict[str, Any]] = None
         prev: Optional[Row] = None
-        for r in rows:
-            if r.used:
-                continue
-            head_like = self._is_entry_head(r, prev)
+        rows = [r for r in rows if not r.used]
+        for i, r in enumerate(rows):
+            head_like = self._is_entry_head(r, prev) or (cur is not None and self._is_plain_title(
+                r, prev, rows[i + 1] if i + 1 < len(rows) else None, cur["head_row"]))
             # an indented line under a bullet continues that bullet, even when bold
             if head_like and cur is not None and cur["bullets"] and prev is not None and prev is not cur["head_row"] \
                     and r.x0 > cur["head_row"].x0 + 6 and not find_dates(r.text):
