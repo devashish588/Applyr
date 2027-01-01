@@ -84,7 +84,7 @@ export function AskAboutJob({ jobId }: { jobId: number }) {
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           placeholder="Ask anything about this role…"
-          className="h-10 flex-1 rounded-lg border border-border bg-white/[0.02] px-3 text-[13px] text-text-primary outline-none placeholder:text-text-faint focus:border-accent/60"
+          className="h-10 min-w-0 flex-1 rounded-lg border border-border bg-white/[0.02] px-3 text-[13px] text-text-primary outline-none placeholder:text-text-faint focus:border-accent/60"
         />
         <button type="submit" disabled={!draft.trim() || ask.isPending}
           className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-accent/90 px-3.5 text-[13px] font-medium text-white transition hover:bg-accent disabled:opacity-50">

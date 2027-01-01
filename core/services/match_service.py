@@ -185,7 +185,7 @@ class MatchService:
         explanation = (
             f"Candidate {'matches' if final_score_int >= 50 else 'falls short of'} "
             f"job requirements with a {final_score_int}% match. "
-            f"{len(skill_match.matched)} of {len(skills or [])} required skills matched. "
+            + (f"{len(skill_match.matched)} of {len(skills)} required skills matched. " if skills else "The post doesn't list its skills. ") +
             f"Recommendation: {recommendation}."
         )
         supporting = self._build_supporting_sentences(
@@ -296,8 +296,10 @@ class MatchService:
 
         if not required_skills:
             component.score = 60
-            component.details = ["No specific skills required listed"]
-            component.matched = candidate_skills[:5]
+            component.details = ["The post doesn't list its skills"]
+            # Only what the post itself names: a guess here would be shown as a match.
+            from core.services.today_service import skills_in_text
+            component.matched = skills_in_text(candidate_skills, jd_text or "")[:5]
             component.weighted_score = component.score * component.weight
             return component
 

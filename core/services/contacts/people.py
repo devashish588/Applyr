@@ -139,7 +139,8 @@ def _llm_people(text: str, url: str, company: str) -> list[dict]:
         f"List people who work at {company or 'this company'} and are named on the page with a job title.\n"
         "Return only JSON: {\"people\": [{\"name\": \"Full Name\", \"role\": \"exact title\", "
         "\"quote\": \"a short exact phrase from the page that contains the name\", \"email\": \"address shown "
-        "next to them or empty\"}]}. Use only what the page says. No guesses. At most 15 people.\n"
+        "next to them or empty\"}]}. Leave out customers or clients quoted on the page, investors, advisers and "
+        "board or committee members: only people who work there. Use only what the page says. No guesses. At most 15 people.\n"
         f"<page url=\"{url}\">\n{text[:12000]}\n</page>"
     )
     try:
@@ -153,7 +154,7 @@ def _llm_people(text: str, url: str, company: str) -> list[dict]:
         return []
 
 
-_ROLE_LINE = re.compile(r"(?i)\b(founder|co-founder|ceo|cto|coo|cfo|chief|head|director|vp|vice president|manager|lead|"
+_ROLE_LINE = re.compile(r"(?i)\b(founder|co-founder|ceo|cto|coo|cfo|cbo|cmo|cpo|cro|chro|ciso|chairman|chairperson|chief|head|director|vp|vice president|manager|lead|"
                         r"engineer|recruit\w*|talent|people|partner|principal|president|scientist|architect)\b")
 _NAME_LINE = re.compile(r"^(?:[A-Z][a-z'’.-]+)(?:\s+[A-Z][a-z'’.-]+){1,3}$")
 
@@ -165,7 +166,8 @@ engineering events explore federal financial find for get global government heal
 insights investors join leadership learn life management meet mission more needs news our overview partners people
 platform positions press pricing privacy product products professional programs read resources roles sales security
 services solutions started studies support talent team technology terms the to us values view what who why work
-world your""".split())
+world your firm agency trading quant bank logistics retail client clients testimonial testimonials fund ventures
+capital partner university institute college school hospital inc ltd limited pvt llp llc corp""".split())
 
 
 def _looks_like_name(line: str) -> bool:
@@ -174,9 +176,30 @@ def _looks_like_name(line: str) -> bool:
             and not any(w.lower().strip(".") in _NOT_NAME for w in words) and not _ROLE_LINE.search(line))
 
 
+_LABEL = re.compile(r"^[A-Z][\w ]{2,20}:\s")  # "Specialties: CEO & Founder", from website templates
+_ADVISER = re.compile(r"(?i)\b(advis[eo]rs?|advisory|investors?|committee|board member|ex[- ]officio|mentor|patron|brand ambassador)\b")
+_JOB_AT = re.compile(r"(?i)^(?:co-?founder|founder|ceo|cto|coo|cfo|cmo|president|owner|chairman|director|managing director|head|vp|manager)"
+                     r"(?:\s*(?:&|and|/)\s*(?:co-?founder|founder|ceo|cto|coo|cfo|md|owner|president))*\s*(?:,|@|\bat\b|\bof\b|[-–—|])\s*(.+)$")
+_AREA = re.compile(r"(?i)\b(engineering|technology|tech|product|data|ai|ml|research|operations|people|hr|human|talent|finance|sales|marketing|growth|"
+                   r"design|strategy|business|delivery|india|global|asia|apac|ceo|cto|coo|cfo|founder|co-?founder|chief|director|president|partner|"
+                   r"software|science|innovation|platform|customer|development|recruit\w*|acquisition|programs?|projects?|solutions|services)\b")
+
+
+def works_elsewhere(role: str, company: str) -> bool:
+    """A customer quoted on the site ("CEO, Techify"), an adviser or an investor: not someone who hires here."""
+    if _ADVISER.search(role or "") or _LABEL.match(role or ""):
+        return True
+    m = _JOB_AT.match((role or "").strip())
+    if not m or not company:
+        return False
+    from core.services.contacts.job_reader import _name_tokens
+    place = m.group(1).lower()
+    return not _AREA.search(place) and not any(t in re.sub(r"[^a-z0-9]", "", place) for t in _name_tokens(company))
+
+
 def _looks_like_title(line: str) -> bool:
     words = line.split()
-    return 1 <= len(words) <= 7 and len(line) <= 70 and bool(_ROLE_LINE.search(line)) and not _NAME_LINE.match(line) \
+    return 1 <= len(words) <= 7 and len(line) <= 70 and bool(_ROLE_LINE.search(line)) and not _looks_like_name(line) \
         and not re.match(r"(?i)^(align|build|join|meet|learn|explore|find|get|read|view|apply|discover|see|our|we)\b", line)
 
 
@@ -184,12 +207,13 @@ def heuristic_people(text: str, url: str, company: str = "") -> list[dict]:
     """Without AI: a short line that looks like a name, next to a line that looks like a job title."""
     lines = [l.strip(" -–—|•·,") for l in (text or "").splitlines()]
     lines = [l for l in lines if l]
-    out = []
+    out, used = [], set()  # a title belongs to one person: the next one down must not borrow it
     for i, line in enumerate(lines):
         if not _looks_like_name(line):
             continue
         for j in (i + 1, i - 1):
-            if 0 <= j < len(lines) and _looks_like_title(lines[j]):
+            if 0 <= j < len(lines) and j not in used and _looks_like_title(lines[j]):
+                used.add(j)
                 out.append({"name": line, "role": lines[j], "quote": line, "email": ""})
                 break
     return out[:25]
@@ -206,6 +230,8 @@ def people_on_page(text: str, url: str, company: str, *, llm: Callable = _llm_pe
         role = re.sub(r"\s+", " ", str(p.get("role") or "")).strip()[:120]
         if not patterns.split_name(name) or _norm(name) not in page:
             continue  # not on the page: the AI made it up
+        if works_elsewhere(role, company) or any(w.strip(".").lower() in _NOT_NAME for w in name.split()):
+            continue
         if quote and _norm(quote) not in page:
             quote = name
         if role and _norm(role) not in page:

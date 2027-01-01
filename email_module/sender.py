@@ -64,16 +64,17 @@ class EmailSender:
         }
 
     # ── Sending ───────────────────────────────────────────────────────────────
-    def send(self, to: str, subject: str, body: str, attachments: list[str] | None = None, user_id=None) -> bool:
+    def send(self, to: str, subject: str, body: str, attachments: list[str] | None = None, user_id=None,
+             files: list[tuple[str, bytes]] | None = None) -> bool:
         if not to:
             logger.error("[email] No recipient address — cannot send")
             return False
 
         if self.resend_configured:
-            return self._send_resend(to, subject, body, attachments or [])
+            return self._send_resend(to, subject, body, attachments or [], files or [])
         if self.gmail_ready(user_id):
             from core.services.gmail_service import get_gmail_service
-            result = get_gmail_service().send_email(user_id, to, subject, body, attachments or [])
+            result = get_gmail_service().send_email(user_id, to, subject, body, attachments or [], files=files or [])
             return bool(result.get("success"))
 
         status = self.provider_status(user_id)
@@ -84,7 +85,7 @@ class EmailSender:
         )
         return False
 
-    def _send_resend(self, to: str, subject: str, body: str, attachments: list[str]) -> bool:
+    def _send_resend(self, to: str, subject: str, body: str, attachments: list[str], files=()) -> bool:
         try:
             import resend
             resend.api_key = self.resend_key
@@ -96,9 +97,9 @@ class EmailSender:
                 "text": body,
             }
 
-            if attachments:
+            if attachments or files:
                 from resend import Attachment
-                atts = []
+                atts = [Attachment(filename=name, content=base64.b64encode(data).decode()) for name, data in files]
                 for path in attachments:
                     if os.path.exists(path):
                         with open(path, "rb") as f:

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { Target, Check, AlertTriangle } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { LoadError } from "@/components/ui/load-error"
 import { cn } from "@/lib/utils"
 import { useProfile } from "@/hooks/use-settings"
 import { updateProfile } from "@/api/settings"
@@ -16,7 +17,7 @@ const fieldCls = "h-8 w-full rounded-lg border border-border bg-white/[0.02] px-
 
 export function JobPreferencesCard() {
   const qc = useQueryClient()
-  const { data: profile } = useProfile()
+  const { data: profile, isError, refetch } = useProfile()
   const [city, setCity] = useState("")
   const [roles, setRoles] = useState("")
   const [locations, setLocations] = useState("")
@@ -56,6 +57,14 @@ export function JobPreferencesCard() {
       qc.invalidateQueries({ queryKey: ["profile"] })
     },
   })
+
+  if (!profile) {
+    return (
+      <div className="rounded-xl border border-border bg-bg-secondary p-5">
+        {isError ? <LoadError what="your job preferences" onRetry={() => refetch()} /> : <p role="status" className="text-[13px] text-text-secondary">Loading your job preferences…</p>}
+      </div>
+    )
+  }
 
   return (
     <form

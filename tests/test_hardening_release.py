@@ -137,9 +137,8 @@ class TestNavigation:
 
     def test_command_palette_studio_correct(self):
         content = Path("frontend/src/components/layout/command-palette.tsx").read_text(encoding="utf-8", errors="ignore")
-        assert 'label: "Application Studio"' in content
-        assert 'path: "/studio/1"' in content
-        assert 'go("/studio/1")' in content
+        assert "/studio/1" not in content  # it opened whichever job happened to be number 1
+        assert "Find jobs: ${words}" in content
 
 # ── STUDIO ──
 
@@ -153,8 +152,8 @@ class TestStudio:
 
     def test_regenerate_disabled_while_loading(self):
         content = Path("frontend/src/pages/studio.tsx").read_text(encoding="utf-8", errors="ignore")
-        assert 'disabled={loading || isCreating}' in content
-        assert 'disabled={!approvals.resume || isCreating}' in content
+        assert 'disabled={creating}' in content
+        assert 'disabled={asking || !message.trim()}' in content
 
     def test_no_subprocess_import(self):
         content = Path("core/services/resume_parser_service.py").read_text(encoding="utf-8", errors="ignore")

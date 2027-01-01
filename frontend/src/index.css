@@ -23,9 +23,9 @@
 
   /* ── Text: precise hierarchy ── */
   --color-text-primary: #EDEEF0;
-  --color-text-secondary: #8B919A;
-  --color-text-muted: #5C6370;
-  --color-text-faint: #3D4450;
+  --color-text-secondary: #A6ACB6;
+  --color-text-muted: #8F96A1;
+  --color-text-faint: #7E8692; /* 4.9:1 on the background: the faintest text that can still be read */
 
   /* ── Accent: blueprint brand #5B8CFF ── */
   --color-accent: #5B8CFF;

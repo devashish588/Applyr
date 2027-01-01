@@ -418,8 +418,9 @@ class SchedulerService:
             from pipeline.orchestrator import Orchestrator
 
             from core.services.run_claim import beating
+            from core.services.run_progress import save_event
             with _run_owner(), beating(run_id):
-                results = Orchestrator().run_full_pipeline(triggered_by="scheduler")
+                results = Orchestrator(run_id=run_id, event_callback=save_event).run_full_pipeline(triggered_by="scheduler")
 
             items_found = results.get("jobs_found", 0)
             items_filtered = results.get("jobs_filtered", 0)
@@ -644,8 +645,9 @@ class SchedulerService:
             from pipeline.orchestrator import Orchestrator
 
             from core.services.run_claim import beating
+            from core.services.run_progress import save_event
             with _run_owner(), beating(run_id):
-                results = Orchestrator().run_full_pipeline(triggered_by=triggered_by)
+                results = Orchestrator(run_id=run_id, event_callback=save_event).run_full_pipeline(triggered_by=triggered_by)
 
             items_found = results.get("jobs_found", 0)
             items_filtered = results.get("jobs_filtered", 0)

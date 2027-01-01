@@ -6,11 +6,13 @@ import { Button } from "@/components/ui/button"
 import { useEmailDrafts, useSendEmails, useSendTestEmail } from "@/hooks/use-emails"
 import { useEmailStatus } from "@/hooks/use-dashboard"
 import { cn, errorReason, sanitizeCompany, scoreColor } from "@/lib/utils"
+import { Link } from "react-router-dom"
+import { LoadError } from "@/components/ui/load-error"
 import type { EmailDraft } from "@/types/api"
 
 export default function InboxPage({ embedded = false }: { embedded?: boolean }) {
-  const { data: drafts, isLoading } = useEmailDrafts()
-  const { data: emailStatus } = useEmailStatus()
+  const { data: drafts, isLoading, isError, refetch } = useEmailDrafts()
+  const { data: emailStatus, isLoading: statusLoading, isError: statusFailed } = useEmailStatus()
   const sendMutation = useSendEmails()
   const testMutation = useSendTestEmail()
   const [approved, setApproved] = useState<Set<number>>(new Set())
@@ -37,31 +39,31 @@ export default function InboxPage({ embedded = false }: { embedded?: boolean }) 
   return (
     <>
       {!embedded && <Topbar parent={{ to: "/opportunities", label: "Applications" }} title="Drafts and replies" icon={<Mail className="h-4 w-4 text-text-muted" />} />}
-      <div className="flex-1 overflow-y-auto p-6 max-w-6xl mx-auto space-y-6">
+      <div className="w-full min-w-0 flex-1 overflow-y-auto p-4 sm:p-6 max-w-6xl mx-auto space-y-6">
         <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }}>
 
           {/* Header */}
           <div className="mb-6 flex items-center justify-between">
             <div>
-              <h2 className="text-base font-semibold text-text-primary tracking-tight">Outreach Inbox & Draft Review</h2>
-              <p className="text-xs text-text-muted">Review, approve and send your messages to recruiters</p>
+              <h2 className="text-base font-semibold text-text-primary tracking-tight">Drafts</h2>
+              <p className="text-xs text-text-muted">Read each one before it goes. Your resume is attached when you send.</p>
             </div>
           </div>
 
           {/* Status Cards */}
           <div className="mb-6 grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="rounded-xl border border-border bg-bg-secondary p-4">
-              <div className="text-[11px] font-medium text-text-muted">Active Email Provider</div>
+              <div className="text-[11px] font-medium text-text-muted">Sends with</div>
               <div className="mt-1 text-xs font-semibold text-text-primary">{emailStatus?.provider || "—"}</div>
             </div>
             <div className="rounded-xl border border-border bg-bg-secondary p-4">
-              <div className="text-[11px] font-medium text-text-muted">Sender Address</div>
+              <div className="text-[11px] font-medium text-text-muted">Sends from</div>
               <div className="mt-1 truncate text-xs font-semibold text-text-primary">{emailStatus?.from_email || "—"}</div>
             </div>
             <div className="rounded-xl border border-border bg-bg-secondary p-4">
-              <div className="text-[11px] font-medium text-text-muted">Connection Status</div>
+              <div className="text-[11px] font-medium text-text-muted">Connection</div>
               <div className={cn("mt-1 text-xs font-semibold", emailStatus?.configured ? "text-emerald-400" : "text-amber")}>
-                {emailStatus?.configured ? "Connected & Ready" : "Not configured"}
+                {emailStatus?.configured ? "Connected" : statusLoading ? "Checking…" : statusFailed ? "Couldn't check" : "Not connected"}
               </div>
             </div>
           </div>
@@ -70,7 +72,7 @@ export default function InboxPage({ embedded = false }: { embedded?: boolean }) 
           <div className="rounded-xl border border-border bg-bg-secondary p-5 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="text-[11px] font-medium uppercase tracking-wider text-text-muted flex items-center gap-2">
-                <Inbox className="h-3.5 w-3.5 text-accent" /> Review & Send Drafts ({drafts?.length || 0})
+                <Inbox className="h-3.5 w-3.5 text-accent" /> Drafts to check and send{drafts ? ` (${drafts.length})` : ""}
               </div>
               <div className="flex items-center gap-3">
                 <span className="text-xs text-text-muted">{approved.size} selected</span>
@@ -80,7 +82,7 @@ export default function InboxPage({ embedded = false }: { embedded?: boolean }) 
                   size="sm"
                   className="h-8 text-xs gap-1.5"
                 >
-                  <Send className="h-3.5 w-3.5" /> Send Approved ({approved.size})
+                  <Send className="h-3.5 w-3.5" /> Send selected ({approved.size})
                 </Button>
               </div>
             </div>
@@ -97,9 +99,11 @@ export default function InboxPage({ embedded = false }: { embedded?: boolean }) 
 
             {isLoading ? (
               <div className="space-y-3">{[1, 2, 3].map((i) => <div key={i} className="h-16 animate-pulse rounded-lg bg-white/[0.02]" />)}</div>
+            ) : isError && !drafts ? (
+              <LoadError what="your drafts" onRetry={() => refetch()} />
             ) : !drafts || drafts.length === 0 ? (
               <div className="py-12 text-center text-xs text-text-faint border border-dashed border-border/60 rounded-lg">
-                No email drafts queued for review. Run the pipeline to discover roles with HR contacts.
+                No drafts yet. After a discovery run, emails for your best jobs appear here.
               </div>
             ) : (
               <div className="space-y-2">
@@ -122,14 +126,14 @@ export default function InboxPage({ embedded = false }: { embedded?: boolean }) 
 
           {/* Test Email Section */}
           <div className="mt-6 rounded-xl border border-border bg-bg-secondary p-5 space-y-3">
-            <div className="text-[11px] font-medium uppercase tracking-wider text-text-muted">Send Manual Test Email</div>
+            <div className="text-[11px] font-medium uppercase tracking-wider text-text-muted">Send yourself a test email</div>
             <div className="flex gap-2">
               <input
                 type="email"
                 value={testTo}
                 onChange={(e) => setTestTo(e.target.value)}
                 placeholder="recipient@example.com"
-                className="h-9 flex-1 rounded-lg border border-border bg-white/[0.02] px-3 text-xs text-text-primary outline-none transition focus:border-accent/60 placeholder:text-text-faint"
+                aria-label="Your email address" className="h-9 min-w-0 flex-1 rounded-lg border border-border bg-white/[0.02] px-3 text-xs text-text-primary outline-none transition focus:border-accent/60 placeholder:text-text-faint"
               />
               <Button
                 onClick={() => testMutation.mutate(testTo || undefined)}
@@ -169,23 +173,26 @@ function DraftCard({ draft, index, isApproved, isExpanded, onToggleApproval, onT
         <input
           type="checkbox"
           checked={isApproved}
+          disabled={!draft.hr_email}
+          aria-label={`Select the email to ${sanitizeCompany(draft.company)}`}
           onChange={onToggleApproval}
           className="rounded border-border bg-bg-secondary text-accent focus:ring-accent/20 h-4 w-4 shrink-0 cursor-pointer"
         />
 
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-x-2">
             <span className="font-semibold text-text-primary">{sanitizeCompany(draft.company)}</span>
             <span className="text-text-muted">— {draft.title || "Role"}</span>
           </div>
           <div className="text-text-secondary truncate mt-0.5">{draft.email_subject || "No subject"}</div>
+          {!draft.hr_email && <Link to={`/jobs/${draft.id}`} className="mt-0.5 inline-block text-amber hover:underline">No address yet: find a contact first</Link>}
         </div>
 
         {draft.fit_score != null && (
           <span className={cn("font-mono text-[11px] font-semibold shrink-0", scoreColor(draft.fit_score))}>{draft.fit_score}%</span>
         )}
 
-        <button onClick={onToggleExpand} className="rounded p-1 text-text-muted hover:text-text-primary transition">
+        <button onClick={onToggleExpand} aria-expanded={isExpanded} aria-label={`${isExpanded ? "Close" : "Read"} the email to ${sanitizeCompany(draft.company)}`} className="rounded p-1 text-text-muted hover:text-text-primary transition">
           {isExpanded ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
         </button>
       </div>

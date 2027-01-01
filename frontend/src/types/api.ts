@@ -228,6 +228,8 @@ export interface PipelineConfig {
 }
 
 export interface PipelineEvent {
+  /** Its place in the saved log; steps made up on this device have none. */
+  id?: number
   step: string
   msg: string
   pct: number

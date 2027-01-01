@@ -15,6 +15,8 @@ from typing import Any, Dict, List, Optional
 import psycopg2
 from psycopg2.extras import RealDictCursor
 
+from core.services import application_writer, my_jobs
+
 
 def _now():
     return datetime.now(timezone.utc).isoformat()
@@ -77,7 +79,7 @@ class StudioService:
         conn = _safe_conn()
         try:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                cur.execute("SELECT * FROM jobs WHERE id=%s", (job_id,))
+                cur.execute(f"SELECT * FROM {my_jobs.source(uid=user_id)} WHERE id=%s", (job_id,))
                 job = cur.fetchone()
                 if job:
                     job = dict(job)
@@ -248,6 +250,7 @@ class StudioService:
 
         # 6. Resume source — via isolated DB
         resume_source_text = ""
+        resume_parsed: Dict[str, Any] = {}
         resume_source_status = "NOT_FOUND"
         resume_source_path = None
         try:
@@ -277,7 +280,8 @@ class StudioService:
                     except:
                         parsed = {}
                 # Build simple text
-                resume_source_text = json.dumps(parsed) if parsed else str(rd.get("skills_json") or "")
+                resume_parsed = parsed
+                resume_source_text = application_writer.resume_text(parsed) if parsed else str(rd.get("skills_json") or "")
                 # Also try to read master resume file if exists
                 for cand_path in [os.getenv("MASTER_RESUME_PDF",""), "resume/master_resume.pdf", "resume/master_resume.docx"]:
                     if user_id is None and cand_path and os.path.exists(cand_path):
@@ -300,50 +304,24 @@ class StudioService:
         # 7. Tailoring proposal (deterministic, no hallucination) — named proposal, not final resume
         tailored_text = ""
         tailored_status = "NOT_GENERATED"
-        diff = None
+        made_by, suggestions, diff = None, [], None
         unsupported_claims_detected: List[str] = []
         try:
             if resume_source_status == "READY" and resume_source_text:
-                # For each gap that is SUPPORTED_BUT_UNDER_REPRESENTED, suggest emphasizing
-                supported_gaps = [g for g in skill_gaps if g["gap_type"]=="SUPPORTED_BUT_UNDER_REPRESENTED"]
-                # Build tailored proposal: source + suggestions comment, not full rewrite
+                made_by = application_writer.PLAIN
                 tailored_text = resume_source_text
-                if supported_gaps:
-                    suggestions = "\n".join([f"- Emphasize {g['skill']} (supported, currently under-represented for this role)" for g in supported_gaps[:5]])
-                    tailored_text = resume_source_text + "\n\n<!-- Tailoring Proposal for Job {} at {} -->\n".format(job.get("title",""), job.get("company","")) + suggestions
-                    tailored_status = "READY"
-                else:
-                    # No supported gaps, keep source
-                    tailored_text = resume_source_text + "\n\n<!-- No supported gaps to emphasize; resume already aligned where evidence exists -->"
-                    tailored_status = "READY"
-                # Production LLM path (if not in test, try LLM and then validate) — with 15s timeout to avoid 30s frontend timeout
-                if not os.getenv("PYTEST_CURRENT_TEST"):
-                    try:
-                        from agents.doc_writer_agent import DocWriterAgent
-                        import concurrent.futures
-                        agent = DocWriterAgent()
-                        # LLM tailoring attempt with timeout
-                        llm_text = None
-                        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-                            future = executor.submit(agent.generate_tailored_resume, job.get("jd_text","") or "", {"personal": {}, "skills": {}}, master_resume_path="")
-                            try:
-                                llm_text = future.result(timeout=15)
-                            except concurrent.futures.TimeoutError:
-                                warnings.append("LLM tailoring timed out after 15s — using deterministic proposal")
-                                llm_text = None
-                        if llm_text and llm_text.strip():
-                            unsupported = [g["skill"] for g in skill_gaps if g["gap_type"]=="UNSUPPORTED"]
-                            flagged = self._detect_unsupported_claims(llm_text, unsupported, resume_source_text)
-                            if flagged:
-                                unsupported_claims_detected = flagged
-                                tailored_status = "REQUIRES_REVIEW"
-                                warnings.append(f"unsupported_claims_detected: {flagged} — LLM output flagged, using deterministic proposal")
-                                # Keep deterministic proposal, not LLM output, to avoid hallucination
-                            else:
-                                tailored_text = llm_text
-                                tailored_status = "READY"
-                    except Exception as e:
-                        warnings.append(f"LLM tailoring fallback: {e}")
+                if resume_parsed:
+                    job_text, where = job.get("jd_text") or "", (job.get("title") or "", job.get("company") or "")
+                    if os.getenv("PYTEST_CURRENT_TEST"):
+                        asked = application_writer.skills_in_text(application_writer._facts(resume_parsed)["skills"], f"{where[0]} {job_text}")
+                        tailored_text = application_writer.resume_text(resume_parsed, asked)
+                    else:
+                        tailored_text, made_by = application_writer.resume(resume_parsed, *where, job_text)
+                if made_by == application_writer.REJECTED:
+                    warnings.append("The AI's resume added something yours doesn't say, so your own is shown, with the skills in order for this job.")
+                # Skills the person has and the job wants, but the resume barely shows.
+                suggestions = [g["skill"] for g in skill_gaps if g["gap_type"] == "SUPPORTED_BUT_UNDER_REPRESENTED"][:5]
+                tailored_status = "READY"
                 unsupported = [g["skill"] for g in skill_gaps if g["gap_type"]=="UNSUPPORTED"]
                 flagged_det = self._detect_unsupported_claims(tailored_text, unsupported, resume_source_text)
                 if flagged_det:
@@ -415,37 +393,17 @@ class StudioService:
         cover_status = "NOT_AVAILABLE"
         cover_text = None
         try:
-            # Use doc_writer only if job and profile available, but don't fail studio if LLM missing
-            from db.db_client import get_db as _gdb
             from core.services import profile_store
-            profile = profile_store.load(user_id)
-            # Generate cover via doc_writer if we have name — in test mode use deterministic fallback to avoid LLM hang
+            profile = profile_store.load(user_id) or {}
             if job.get("company") and job.get("title"):
+                who = resume_parsed or {"name": (profile.get("personal") or {}).get("name", "")}
+                what = (who, job["title"], job["company"], job.get("jd_text") or "")
                 if os.getenv("PYTEST_CURRENT_TEST"):
-                    name = profile.get("personal",{}).get("name","Candidate")
-                    cover_text = f"Dear Hiring Manager at {job.get('company')},\n\nI am excited to apply for {job.get('title')}... Sincerely, {name}"
-                    cover_status = "READY"
+                    cover_text, letter_by = application_writer.plain_letter(*what), application_writer.MADE_BY_AI
                 else:
-                    try:
-                        from agents.doc_writer_agent import DocWriterAgent
-                        agent = DocWriterAgent()
-                        # Use generate_cover_letter but catch LLM failures
-                        jd = job.get("jd_text","")[:1000]
-                        cover_path = agent.generate_cover_letter({"title": job.get("title"), "company": job.get("company"), "jd_text": jd}, profile)
-                        if cover_path and os.path.exists(cover_path):
-                            cover_text = open(cover_path, encoding="utf-8").read()[:3000]
-                            cover_status = "READY"
-                        else:
-                            # Fallback deterministic cover
-                            name = profile.get("personal",{}).get("name","Candidate")
-                            cover_text = f"Dear Hiring Manager at {job.get('company')},\n\nI am excited to apply for {job.get('title')}... Sincerely, {name}"
-                            cover_status = "READY"
-                    except Exception as e:
-                        # deterministic fallback
-                        name = profile.get("personal",{}).get("name","Candidate")
-                        cover_text = f"Dear Hiring Manager at {job.get('company')},\n\nI am excited to apply for {job.get('title')}... Sincerely, {name}"
-                        cover_status = "READY"
-                        warnings.append(f"cover generation fallback: {e}")
+                    cover_text, letter_by = application_writer.letter(*what)
+                # A plain letter is a start to edit, not one that is ready to send.
+                cover_status = "READY" if letter_by == application_writer.MADE_BY_AI else "DRAFT"
             else:
                 cover_status = "NOT_AVAILABLE"
         except Exception as e:
@@ -512,11 +470,11 @@ class StudioService:
             "job_quality": job_quality,
             "skill_gaps": skill_gaps,
             "resume_source": {"status": resume_source_status, "detail": f"path {resume_source_path}" if resume_source_path else None, "preview": resume_source_text[:1000] if resume_source_text else None},
-            "tailoring_proposal": {"status": tailored_status, "preview": tailored_text[:2000] if tailored_text else None, "unsupported_claims_detected": unsupported_claims_detected},
-            "tailored_resume": {"status": tailored_status, "preview": tailored_text[:2000] if tailored_text else None, "unsupported_claims_detected": unsupported_claims_detected},  # alias for backward compat
+            "tailoring_proposal": {"status": tailored_status, "preview": tailored_text[:12000] if tailored_text else None, "made_by": made_by, "suggestions": suggestions, "unsupported_claims_detected": unsupported_claims_detected},
+            "tailored_resume": {"status": tailored_status, "preview": tailored_text[:12000] if tailored_text else None, "made_by": made_by, "suggestions": suggestions, "unsupported_claims_detected": unsupported_claims_detected},  # alias for backward compat
             "resume_diff": diff,
             "ats": {"status": ats_status, "details": ats_details},
-            "cover_letter": {"status": cover_status, "text": cover_text[:2000] if cover_text else None},
+            "cover_letter": {"status": cover_status, "text": cover_text[:6000] if cover_text else None},
             "recruiter": {"status": recruiter_status, "details": recruiter_details},
             "outreach_preview": {"status": outreach_status, "text": outreach_text[:1500] if outreach_text else None},
             "autofill": {"status": autofill_status, "detail": "Human approval required; no auto-submit"},
@@ -573,6 +531,7 @@ class StudioService:
                         ),
                     )
                     sid = cur.fetchone()[0]
+                    self._save_context(cur, sid, ctx)
             except Exception as e:
                 # Fallback when resume_id column missing (pre-011 DB): legacy insert without provenance
                 if "resume_id" in str(e).lower() or "column" in str(e).lower():
@@ -605,6 +564,36 @@ class StudioService:
         finally:
             conn.close()
 
+    @staticmethod
+    def _save_context(cur, run_id: int, ctx: Dict[str, Any]) -> None:
+        """Keep the whole result, so the next visit shows it instead of building it again."""
+        cur.execute("SAVEPOINT whole")
+        try:
+            cur.execute("UPDATE studio_runs SET context_json = %s WHERE id = %s", (json.dumps(ctx, default=str), run_id))
+        except psycopg2.Error:  # before migration 037
+            cur.execute("ROLLBACK TO SAVEPOINT whole")
+
+    def latest(self, job_id: int, user_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
+        """The newest saved result with the newest cover letter in it, or None when there is none to show."""
+        conn = _safe_conn()
+        try:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                mine = "FROM studio_runs WHERE job_id=%s AND user_id IS NOT DISTINCT FROM %s"
+                cur.execute(f"SELECT id, context_json {mine} AND context_json IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1", (job_id, user_id))
+                built = cur.fetchone()
+                cur.execute(f"SELECT id, status, cover_letter_text {mine} ORDER BY created_at DESC, id DESC LIMIT 1", (job_id, user_id))
+                newest = cur.fetchone()
+        except psycopg2.errors.UndefinedColumn:
+            return None
+        finally:
+            conn.close()
+        if not built:
+            return None
+        ctx = {**built["context_json"], "studio_run_id": newest["id"]}
+        if newest["id"] != built["id"] and newest["cover_letter_text"]:  # changed in the chat, or an older one restored
+            ctx["cover_letter"] = {"status": "REQUIRES_REVIEW" if newest["status"] == "PARTIAL" else "READY", "text": newest["cover_letter_text"]}
+        return ctx
+
     # ── Chat-based cover-letter refinement ──────────────────────────────
 
     def _resume_text_for_user(self, user_id: Optional[int] = None) -> str:
@@ -614,7 +603,7 @@ class StudioService:
             if active:
                 parsed = active.get("parsed_json") or {}
                 if parsed:
-                    return json.dumps(parsed)[:3000]
+                    return application_writer.resume_text(json.loads(parsed) if isinstance(parsed, str) else parsed)[:6000]
         except Exception:
             pass
         return ""

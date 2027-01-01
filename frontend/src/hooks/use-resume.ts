@@ -49,11 +49,7 @@ export function useUploadResume() {
   return useMutation({
     mutationFn: uploadResume,
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["resumeStatus"] })
-      queryClient.invalidateQueries({ queryKey: ["parsedResume"] })
-      queryClient.invalidateQueries({ queryKey: ["resumeSkills"] })
-      queryClient.invalidateQueries({ queryKey: ["resumeRoles"] })
-      queryClient.invalidateQueries({ queryKey: ["analytics"] })
+      for (const k of [...RESUME_QUERY_KEYS, "master-resume", "onboarding", "jobs", "today"]) queryClient.invalidateQueries({ queryKey: [k] })
     },
   })
 }

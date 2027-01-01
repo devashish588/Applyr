@@ -98,7 +98,7 @@ export default function ApplicationDetailPage() {
       <Topbar title="Application Detail" icon={<Briefcase className="h-4 w-4 text-text-muted" />} />
       <div className="p-12 max-w-md mx-auto text-center space-y-3">
         <p className="text-sm text-text-primary">Application record not found.</p>
-        <Button size="sm" variant="outline" onClick={() => navigate(-1)}>Back to Opportunities</Button>
+        <Button size="sm" variant="outline" onClick={() => navigate("/opportunities")}>Back to applications</Button>
       </div>
     </>
   )
@@ -109,17 +109,17 @@ export default function ApplicationDetailPage() {
   return (
     <>
       <Topbar title="Application Detail" icon={<Briefcase className="h-4 w-4 text-text-muted" />} />
-      <div className="flex-1 overflow-y-auto p-6 max-w-5xl mx-auto space-y-6">
+      <div className="w-full min-w-0 flex-1 overflow-y-auto p-4 sm:p-6 max-w-5xl mx-auto space-y-6">
 
         {/* Back Navigation & Main Header Card */}
         <div className="space-y-4">
           <Button
             variant="ghost"
             size="sm"
-            onClick={() => navigate(-1)}
+            onClick={() => navigate("/opportunities")}
             className="text-text-muted hover:text-text-primary px-0 hover:bg-transparent -ml-1 text-xs"
           >
-            <ArrowLeft className="h-3.5 w-3.5 mr-1.5" /> Back to pipeline
+            <ArrowLeft className="h-3.5 w-3.5 mr-1.5" /> Back to applications
           </Button>
 
           <Card className="rounded-xl border-border bg-bg-secondary p-5 space-y-4">
@@ -203,14 +203,16 @@ export default function ApplicationDetailPage() {
 
                 <div className="pt-4 border-t border-border/50 flex flex-wrap gap-2">
                   <Button variant="outline" size="sm" disabled={isMutating} onClick={() => updateState.mutate({ appId: app.id, state: "SCREENING" })} className="h-8 text-xs">
-                    Move to SCREENING
+                    Move to screening
                   </Button>
                   <Button variant="outline" size="sm" disabled={isMutating} onClick={() => updateState.mutate({ appId: app.id, state: "INTERVIEW" })} className="h-8 text-xs">
-                    Move to INTERVIEW
+                    Move to interview
                   </Button>
-                  <Button size="sm" disabled={isMutating} onClick={() => apply.mutate(app.id)} className="h-8 text-xs">
-                    Mark as APPLIED
-                  </Button>
+                  {["DISCOVERED", "PREPARING", "READY_TO_APPLY"].includes(app.current_state) && (
+                    <Button size="sm" disabled={isMutating} onClick={() => apply.mutate(app.id)} className="h-8 text-xs">
+                      Mark as applied
+                    </Button>
+                  )}
                 </div>
               </div>
             )}

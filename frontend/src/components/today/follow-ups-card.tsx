@@ -37,10 +37,10 @@ export function FollowUpsCard() {
   const empty = data && !data.replies.length && !data.follow_ups_due.length && !data.not_sent.length
 
   return (
-    <section className="mb-6" aria-labelledby="followups-title">
+    <section id="replies" className="mb-6 scroll-mt-4" aria-labelledby="followups-title">
       <div className="mb-2 flex items-end justify-between gap-3">
         <div>
-          <h2 id="followups-title" className="text-[11px] font-medium uppercase tracking-wider text-text-faint">
+          <h2 id="followups-title" className="text-[15px] font-medium tracking-tight text-text-primary">
             Follow-ups and replies
           </h2>
           {data?.can_read_replies && (

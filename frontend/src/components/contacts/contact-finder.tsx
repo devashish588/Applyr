@@ -267,7 +267,7 @@ export function ResultView({ r }: { r: ContactResult }) {
   return (
     <div className="space-y-4">
       {r.contact ? <ContactBlock c={r.contact} primary /> : (
-        <p className="text-xs text-text-secondary">No one named on the job post or {r.domain || "the company's site"} clearly hires for this role.</p>
+        <p className="text-xs text-text-secondary">{!r.domain ? "Applyr couldn't work out this company's website, so it found nobody yet." : !r.pages_read?.length ? `Applyr couldn't open ${r.domain}, so it found nobody yet. Try again later.` : <>No one named on the job post or {r.domain || "the company's site"} clearly hires for this role.</>}</p>
       )}
       {r.fallback && (inbox || r.fallback.careers_url) && (
         <div className="space-y-2 rounded-lg border border-border bg-white/[0.02] p-3">

@@ -279,6 +279,9 @@ def test_scheduled_run_acts_as_the_owner(world, monkeypatch):
     seen = []
 
     class FakeRun:
+        def __init__(self, **_kwargs):
+            pass
+
         def run_full_pipeline(self, triggered_by):
             seen.append(ai_keys.current_user())
             return {}
@@ -321,7 +324,12 @@ def _send(client, items):
     with patch("email_module.sender.EmailSender") as S:
         S.return_value.configured = True
         S.return_value.send.return_value = True
-        return client.post("/api/emails/send", json={"items": items}).get_json(), S.return_value.send
+        monkey = patch("core.services.master_resume_service.MasterResumeService.active_file", return_value=("resume.pdf", b"%PDF-1"))
+        monkey.start()
+        try:
+            return client.post("/api/emails/send", json={"items": items}).get_json(), S.return_value.send
+        finally:
+            monkey.stop()
 
 
 def test_another_accounts_draft_cannot_be_sent(world, as_user):
@@ -335,6 +343,7 @@ def test_sending_marks_the_draft_sent_for_its_owner_only(world, as_user):
     world.draft(world.bob, email_body="Bob body")
     out, send = _send(as_user(world.alice), [{"id": world.job}])
     assert out["sent"] == 1 and send.call_args.kwargs["body"] == "Alice private body"
+    assert send.call_args.kwargs["files"] == [("resume.pdf", b"%PDF-1")]  # the text says a resume is attached
     assert as_user(world.alice).get("/api/emails").get_json()["emails"] == []
     assert [e["email_body"] for e in as_user(world.bob).get("/api/emails").get_json()["emails"]] == ["Bob body"]
     assert as_user(world.alice).get(f"/api/jobs/{world.job}").get_json()["job"]["status"] == "sent"
@@ -352,7 +361,11 @@ def test_a_run_saves_its_draft_for_whoever_started_it(world):
         assert [d["email_body"] for d in world.db.get_unsent_emails()] == ["Drafted for Alice"]
     shared = world.sql("SELECT fit_score, status, email_subject, email_body, tailored_resume_path, cover_letter_path "
                        "FROM jobs WHERE id=%s", (world.job,), fetch=True)[0]
-    assert shared == (81, "found", None, None, None, None)
+    assert shared == (None, "found", None, None, None, None)  # the score is Alice's too
+    with ai_keys.acting_as(world.alice):
+        assert world.db.get_job_by_id(world.job)["fit_score"] == 81
+    with ai_keys.acting_as(world.bob):
+        assert world.db.get_job_by_id(world.job)["fit_score"] is None
 
 
 def test_each_accounts_documents_are_written_to_its_own_folder(world):

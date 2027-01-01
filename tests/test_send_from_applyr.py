@@ -143,7 +143,10 @@ def world(monkeypatch, tmp_path):
     def job(company, score=80, **extra):
         cols = {"title": "AI Engineer", "company": f"{company}{tag}", "url": f"https://x.example/{uuid.uuid4().hex}", "source": "test",
                 "status": "found", "scraped_at": "2026-12-30T00:00:00", "real_score": 90, "fit_flags": "[]", "fit_score": score, **extra}
-        return sql(f"INSERT INTO jobs ({', '.join(cols)}) VALUES ({', '.join(['%s'] * len(cols))}) RETURNING id", tuple(cols.values()), True)[0][0]
+        own = {k: cols.pop(k) for k in ("fit_flags", "fit_score")}
+        jid = sql(f"INSERT INTO jobs ({', '.join(cols)}) VALUES ({', '.join(['%s'] * len(cols))}) RETURNING id", tuple(cols.values()), True)[0][0]
+        sql("INSERT INTO user_jobs (user_id, job_id, fit_flags, fit_score) VALUES (%s,%s,%s,%s)", (me, jid, own["fit_flags"], own["fit_score"]))
+        return jid
 
     def outreach(uid, status="published", job_id=None):
         addr = f"asha{uuid.uuid4().hex[:6]}@acme.test"
@@ -205,15 +208,15 @@ def test_a_refused_email_can_be_tried_again_but_an_unsure_one_cannot(world):
 def test_an_uploaded_resume_survives_the_disk_being_wiped(world, tmp_path):
     import io
     from unittest.mock import patch
-    parsed = SimpleNamespace(model_dump=lambda: {"name": "P", "skills": ["Python"]})
+    parsed = SimpleNamespace(model_dump=lambda: {"name": "P", "email": "p@x.test", "skills": ["Python"]})
     with patch("agents.resume_parser_agent.ResumeParserAgent") as agent:
         agent.return_value.parse_file.return_value = parsed
-        rid = world.act(world.me).post("/api/resume", data={"file": (io.BytesIO(b"my resume"), "me.txt")}).get_json()["resume"]["id"]
+        rid = world.act(world.me).post("/api/resume", data={"file": (io.BytesIO(b"Me Test\nme@example.com\nSkills: Python"), "me.txt")}).get_json()["resume"]["id"]
     for f in tmp_path.iterdir():
         f.unlink()
     from core.services.master_resume_service import get_master_resume_service
-    assert get_master_resume_service().active_file(world.me) == ("me.txt", b"my resume")
-    assert world.act(world.me).get(f"/api/resume/file/{rid}").data == b"my resume"
+    assert get_master_resume_service().active_file(world.me) == ("me.txt", b"Me Test\nme@example.com\nSkills: Python")
+    assert world.act(world.me).get(f"/api/resume/file/{rid}").data == b"Me Test\nme@example.com\nSkills: Python"
     assert world.act(world.other).get(f"/api/resume/file/{rid}").status_code == 404
 
 

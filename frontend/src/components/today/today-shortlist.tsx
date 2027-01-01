@@ -8,11 +8,14 @@ import { useHideJob } from "@/hooks/use-jobs"
 import { cn, sanitizeCompany } from "@/lib/utils"
 import type { TodayItem } from "@/api/today"
 
+const FIRST = 5
+
 /** Today's shortlist (PRD R9): ranked real, open jobs that fit, each with plain reasons. */
 export function TodayShortlist() {
   const { data, isLoading, error } = useToday()
   const refresh = useRefreshToday()
   const [refreshing, setRefreshing] = useState(false)
+  const [all, setAll] = useState(false)
   const navigate = useNavigate()
 
   const onRefresh = async () => {
@@ -24,11 +27,11 @@ export function TodayShortlist() {
     <section className="mb-6" aria-labelledby="today-shortlist-title">
       <div className="mb-2 flex items-end justify-between gap-3">
         <div>
-          <h2 id="today-shortlist-title" className="text-[11px] font-medium uppercase tracking-wider text-text-faint">
-            Today&apos;s shortlist
+          <h2 id="today-shortlist-title" className="text-[15px] font-medium tracking-tight text-text-primary">
+            Your best jobs today
           </h2>
           {data && (
-            <p className="mt-0.5 text-[12px] text-text-muted">
+            <p className="mt-0.5 text-[12px] text-text-secondary">
               {data.shortlist.length} of {data.eligible} real, open jobs that fit you
               {data.new_today > 0 && <> · {data.new_today} found in the last day and a half</>}
             </p>
@@ -55,27 +58,34 @@ export function TodayShortlist() {
       {isLoading ? (
         <div className="space-y-2" aria-busy="true">
           {[0, 1, 2].map((i) => <div key={i} className="h-[104px] animate-pulse rounded-xl border border-border bg-surface" />)}
-          <p className="text-[12px] text-text-faint">Ranking your jobs — the first load of the day takes about 10 seconds.</p>
+          <p className="text-[12px] text-text-secondary">Ranking your jobs — the first load of the day takes about 10 seconds.</p>
         </div>
       ) : error ? (
         <div className="rounded-xl border border-red/20 bg-red/[0.04] p-4 text-[13px] text-text-secondary">
-          Could not load today&apos;s shortlist. Check that the backend is running, then press Re-rank.
+          Couldn&apos;t load your best jobs. Press Re-rank to try again.
         </div>
       ) : !data || data.shortlist.length === 0 ? (
         <div className="rounded-xl border border-border bg-surface p-5 text-center">
           <p className="text-[13px] text-text-secondary">No real, open jobs that fit you yet.</p>
-          <p className="mt-1 text-[12px] text-text-faint">
+          <p className="mt-1 text-[12px] text-text-secondary">
             Run discovery, or set your target roles and locations in Settings so the fit check knows what you want.
           </p>
         </div>
       ) : (
+        <>
         <ol className="space-y-2">
           {/* "New" only means something when some jobs are not new */}
-          {data.shortlist.map((item, i) => (
+          {data.shortlist.slice(0, all ? undefined : FIRST).map((item, i) => (
             <ShortlistRow key={item.job.id} item={item} rank={i + 1}
               showNew={item.is_new && data.shortlist.some((x) => !x.is_new)} />
           ))}
         </ol>
+        {!all && data.shortlist.length > FIRST && (
+          <button type="button" onClick={() => setAll(true)} className="mt-2 w-full rounded-lg border border-border py-2 text-[12px] font-medium text-text-secondary transition hover:border-border-hover hover:text-text-primary">
+            Show {data.shortlist.length - FIRST} more
+          </button>
+        )}
+        </>
       )}
     </section>
   )

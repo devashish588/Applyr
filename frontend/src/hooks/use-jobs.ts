@@ -51,6 +51,7 @@ export function useHideJob() {
   return useMutation({
     mutationFn: ({ jobId, hide }: { jobId: number; hide: boolean }) =>
       hide ? hideJob(jobId) : unhideJob(jobId),
+    meta: { failed: "change that job" },
     onSuccess: (_data, vars) => {
       queryClient.invalidateQueries({ queryKey: ["jobs"] })
       queryClient.invalidateQueries({ queryKey: ["jobs-prioritized"] })

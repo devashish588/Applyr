@@ -20,6 +20,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
+from core.services import my_jobs
 from core.models.opportunity_intelligence import (
     OpportunityDeterminationStatus,
     OpportunityEvidence,
@@ -111,7 +112,7 @@ def _fetch_job_record(job_id: int) -> Optional[Dict[str, Any]]:
         conn = psycopg2.connect(url)
         try:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                cur.execute("SELECT * FROM jobs WHERE id=%s", (job_id,))
+                cur.execute(f"SELECT * FROM {my_jobs.source()} WHERE id=%s", (job_id,))
                 row = cur.fetchone()
                 return dict(row) if row else None
         finally:

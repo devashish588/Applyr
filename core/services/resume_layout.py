@@ -179,12 +179,31 @@ def rows_from_text(text: str) -> List[Row]:
     rows = []
     for i, line in enumerate(l for l in text.splitlines() if l.strip()):
         line = line.strip()
-        upper = line.isupper() and len(line) < 40
+        # Plain text has no bold: a line that is only a section's name is its heading.
+        upper = (line.isupper() and len(line) < 40) or (section_of(line) is not None and len(line.split()) <= 3)
         rows.append(Row(line, 0, 500, i * 12.0, 0, 12.0 if upper else 10.0, upper, False, [(0.0, line)]))
     return rows
 
 
 # ── helpers ───────────────────────────────────────────────────────────────────
+_INLINE_SKILLS = re.compile(r"^\W*((?:technical |key |core )?skills)\s*[:–—-]\s*(\S.*)$", re.I)
+
+
+def _split_inline_skills(rows: List[Row]) -> List[Row]:
+    """"Skills: Python, SQL" on one line is a heading and its content, when no heading of its own exists."""
+    if any(section_of(r.text) == "skills" for r in rows):
+        return rows
+    out: List[Row] = []
+    for r in rows:
+        m = _INLINE_SKILLS.match(r.text.strip())
+        if m:
+            for part, bold in ((m.group(1), True), (m.group(2), False)):
+                out.append(Row(part, r.x0, r.x1, r.y, r.page, r.size, bold, False, [(r.x0, part)]))
+        else:
+            out.append(r)
+    return out
+
+
 def section_of(text: str) -> Optional[str]:
     t = text.strip().rstrip(":").strip()
     if ":" in t or "," in t:          # "Languages: Python, SQL" is content, not a heading
@@ -286,6 +305,7 @@ def _http(u: str) -> str:
 # ── the parser ────────────────────────────────────────────────────────────────
 class LayoutResumeParser:
     def parse_rows(self, rows: List[Row], pages: int = 1) -> Dict[str, Any]:
+        rows = _split_inline_skills(rows)
         rows = [r for r in rows if r.text.strip() and not re.fullmatch(r"-*\s*page \d+.*|\d+\s*/\s*\d+", r.text.strip(), re.I)]
         if not rows:
             return {}

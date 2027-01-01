@@ -75,7 +75,7 @@ def test_no_client_best_threshold():
 # 3/11. copy does not claim global best matches; library wording present
 def test_copy_is_library_truthful():
     assert "Best matches based on your profile" not in DISCOVER
-    assert "Browse jobs discovered for your profile" in DISCOVER
+    assert "Open jobs that match your roles, level and places" in DISCOVER
     for banned in ["top matches", "highest fit", "globally ranked"]:
         assert banned.lower() not in DISCOVER.lower()
 

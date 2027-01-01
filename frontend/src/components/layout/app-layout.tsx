@@ -2,7 +2,10 @@ import { useEffect } from "react"
 import { Outlet, useLocation } from "react-router-dom"
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion"
 import { AppSidebar } from "./app-sidebar"
+import { RunBanner } from "./run-banner"
 import { StatusBar } from "./status-bar"
+import { Toast } from "./toast"
+import { useRunWatcher } from "@/hooks/use-run-watcher"
 import { CommandPalette } from "./command-palette"
 import { useLayoutStore } from "@/store/layout-store"
 import { cn } from "@/lib/utils"
@@ -18,6 +21,7 @@ export function AppLayout() {
   const setSidebar = useLayoutStore((s) => s.setSidebar)
   const location = useLocation()
   const reduceMotion = useReducedMotion()
+  useRunWatcher()
 
   useEffect(() => {
     const check = () => {
@@ -37,6 +41,7 @@ export function AppLayout() {
           collapsed ? "ml-[52px]" : "ml-[220px]"
         )}
       >
+        <RunBanner />
         <div className="flex min-h-0 flex-1 flex-col">
           <AnimatePresence mode="wait" initial={false}>
             <motion.div
@@ -54,6 +59,7 @@ export function AppLayout() {
         <StatusBar />
       </main>
       <CommandPalette />
+      <Toast />
     </div>
   )
 }

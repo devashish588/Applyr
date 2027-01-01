@@ -16,8 +16,8 @@ import { cn } from "@/lib/utils"
 export default function InterviewPage({ embedded = false }: { embedded?: boolean }) {
   const [searchParams] = useSearchParams()
   const appId = searchParams.get("appId")
-  const [jobTitle, setJobTitle] = useState("Software Engineer")
-  const [company, setCompany] = useState("Acme Corp")
+  const [jobTitle, setJobTitle] = useState("")
+  const [company, setCompany] = useState("")
   const [jdText, setJdText] = useState("")
   const [loadingPrep, setLoadingPrep] = useState(false)
   const [prepKit, setPrepKit] = useState<InterviewPrepKit | null>(null)
@@ -93,7 +93,7 @@ export default function InterviewPage({ embedded = false }: { embedded?: boolean
   return (
     <>
       {!embedded && <Topbar parent={{ to: "/opportunities", label: "Applications" }} title="Interview prep" icon={<GraduationCap className="h-4 w-4 text-text-muted" />} />}
-      <div className="flex-1 overflow-y-auto p-6 max-w-6xl mx-auto space-y-6">
+      <div className="w-full min-w-0 flex-1 overflow-y-auto p-4 sm:p-6 max-w-6xl mx-auto space-y-6">
 
         {appId && (
           <div className="rounded-xl border border-accent/30 bg-accent/[0.03] p-4 text-xs flex items-center justify-between">

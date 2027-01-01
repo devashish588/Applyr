@@ -46,7 +46,9 @@ from core.services.match_service import MatchService, get_match_service
 from core.models import Profile, Resume, SeniorityLevel, MatchAnalysis
 from core.services.gmail_service import GmailService, get_gmail_service
 from core.services import auth_service
+from core.services import my_jobs
 from core.services import profile_store
+from core.services.master_resume_service import why_refused
 from core.services.application_service import NotFoundError
 from core.services.found_on import add_found_on, describe
 from core.ai import keys as ai_keys
@@ -447,10 +449,10 @@ def _resume_version_of(rec):
 
 
 def _can_save_matches() -> bool:
-    """Match results are saved on the shared job row, so only when one person uses it.
-    With several accounts each one's are worked out when needed."""
+    """Each account's match results are saved apart. Before migration 037 they went on the shared
+    job row, so only when one person uses it."""
     uid = ai_keys.current_user()
-    return uid is None or ai_keys.single_user_id() == uid
+    return uid is None or my_jobs.acting() is not None or ai_keys.single_user_id() == uid
 
 
 def _baseline_is_fresh(baseline, resume_version) -> bool:
@@ -670,7 +672,7 @@ _DONE_STATUSES = ("completed", "completed_empty", "completed_with_fallback",
                   "succeeded", "success", "partial")
 
 
-def _final_event_from_run_log(run: dict, last_terminal: dict | None) -> dict | None:
+def _final_event_from_run_log(run: dict, last_terminal: dict | None = None) -> dict | None:
     """The closing SSE event for a saved run, built from its run_log row.
 
     Returns None while the row still says running (no outcome to show yet).
@@ -692,7 +694,10 @@ def _final_event_from_run_log(run: dict, last_terminal: dict | None) -> dict | N
         for key in ("jobs_found", "jobs_filtered", "jobs_applied"):
             if results.get(key) is None and run.get(key) is not None:
                 results[key] = run.get(key)
-        msg = "Pipeline complete!" if low == "completed" else f"Pipeline complete ({low.replace('_', ' ')})"
+        from core.services.run_progress import finish_text
+        msg = finish_text(results, status)
+        if low == "partial" and run.get("error_summary"):
+            msg += f" ({str(run['error_summary'])[:200]})"
         return {**base, "step": "done", "msg": msg, "results": results}
     if low == "blocked":
         reason = ""
@@ -915,8 +920,7 @@ def _execute_pipeline_run(run_id: str, q: queue.Queue, job_text: str = None, job
         logger.warning(f"[app] Pipeline BLOCKED: {orch.resume_block_reason}")
         return True  # <-- STOP. Do not run pipeline.
 
-    _emit_event(run_id, "init", "Initializing pipeline...", 5, "orchestrator")
-    _emit_event(run_id, "discover", "Searching for jobs...", 10, "web_research")
+    _emit_event(run_id, "init", "Getting your resume and job preferences", 2, "orchestrator")
 
     t0 = time.time()
     results = orch.run_full_pipeline(
@@ -925,23 +929,6 @@ def _execute_pipeline_run(run_id: str, q: queue.Queue, job_text: str = None, job
         job_file=job_file,
     )
     total_ms = int((time.time() - t0) * 1000)
-
-    _emit_event(run_id, "discover_done",
-               f"Found {results.get('jobs_found', 0)} jobs",
-               30, "web_research", "done",
-               count=results.get("jobs_found", 0))
-    _emit_event(run_id, "parse_done",
-               f"Filtered to {results.get('jobs_filtered', 0)} new jobs",
-               50, "resume_parser", "done")
-    _emit_event(run_id, "score_done",
-               f"Scored and ranked jobs",
-               60, "fit_scorer", "done")
-    _emit_event(run_id, "tailor_done",
-               f"Tailored {results.get('jobs_applied', 0)} applications",
-               75, "job_application", "done")
-    _emit_event(run_id, "email_done",
-               f"Prepared {results.get('jobs_applied', 0)} draft(s)",
-               90, "email_drafting", "done")
 
     get_db().update_run_log(
         run_id,
@@ -955,7 +942,8 @@ def _execute_pipeline_run(run_id: str, q: queue.Queue, job_text: str = None, job
     )
     orch.save_run_summary()
 
-    _emit_event(run_id, "done", "Pipeline complete!", 100,
+    from core.services.run_progress import finish_text
+    _emit_event(run_id, "done", finish_text(results, results.get("status") or ""), 100,
                "orchestrator", "done", duration_ms=total_ms,
                results=results)
     return True
@@ -1173,7 +1161,7 @@ def api_upload_resume():
             result["inferred_roles"] = _inferred_roles()
             result["health"] = {"resume_parsed": True}
     else:
-        result["parse_error"] = "Resume parsing failed. Previous active resume remains active."
+        result["error"] = result["parse_error"] = why_refused(rec)
         result["inferred_roles"] = _inferred_roles()
         result["health"] = {"resume_parsed": False}
         return jsonify(result), 400
@@ -1478,7 +1466,7 @@ def api_master_resume_upload():
         except Exception:
             pass
         return jsonify({"success": True, "resume": _sanitize_resume_response(rec), "status": rec.get("status")})
-    return jsonify({"success": False, "resume": _sanitize_resume_response(rec), "error": "Resume parsing failed. Previous active resume remains active."}), 400
+    return jsonify({"success": False, "resume": _sanitize_resume_response(rec), "error": why_refused(rec)}), 400
 
 
 @app.route("/api/resume/replace", methods=["POST"])
@@ -1617,7 +1605,8 @@ def api_profile_update():
         return jsonify({"error": "Your preferences could not be saved: the server's database needs an update."}), 503
     _TODAY_CACHE.pop(user_id, None)  # rank again with the new preferences
     from core.services.fit_rules import clear_context
-    clear_context()  # and check jobs against them from the next run on
+    clear_context()
+    my_jobs.check()  # and check the saved jobs against them
 
     return jsonify({"success": True, "profile": profile})
 
@@ -1672,8 +1661,7 @@ def _claim_run(run_id: str, triggered_by: str):
         active = run_claim.active_run()
         if active:
             text = f"Discovery is already running: {active['text']}. You can start another when it finishes."
-            # Only a run started in the app has a live log to open.
-            if not active["scheduled"] and _may_read_run(active["run_id"]):
+            if _may_read_run(active["run_id"]):
                 open_id = active["run_id"]
     except Exception as e:
         logger.warning("[app] Could not read the active run: %s", type(e).__name__)
@@ -1757,6 +1745,22 @@ def api_paste_post():
     except Exception as e:
         logger.error("Paste post failed: %s", e, exc_info=True)
         return jsonify({"success": False, "error": "Could not read the post."}), 500
+
+
+@app.route("/api/pipeline/progress")
+@limiter.exempt  # every open tab asks every few seconds while a run works
+def api_pipeline_progress():
+    """The run in progress (or ?run_id=) with its steps after ?after=, wherever the run is working."""
+    from core.services import run_progress
+    after = request.args.get("after", 0, type=int)
+    try:
+        out = run_progress.snapshot(request.args.get("run_id"), after, _may_read_run, _final_event_from_run_log)
+    except Exception as e:
+        logger.error("[app] Could not read run progress: %s", type(e).__name__)
+        return jsonify({"error": "Could not read the run's progress"}), 503
+    if out["final"]:
+        _TODAY_CACHE.pop(auth_service.current_user_id(), None)  # new jobs: rank again on the next look
+    return jsonify(out)
 
 
 @app.route("/api/pipeline/logs/<run_id>")
@@ -2300,7 +2304,7 @@ def api_jobs():
                     total_library = cur.fetchone()[0] or len(jobs)
                     _trust = get_db().trust_where(False)
                     if _trust:  # jobs kept out by the real-job check, for the "Show hidden jobs" switch
-                        cur.execute(f"SELECT COUNT(*) FROM jobs WHERE is_duplicate_of IS NULL AND hidden_at IS NULL AND NOT ({_trust})")
+                        cur.execute(f"SELECT COUNT(*) FROM {my_jobs.source()} WHERE is_duplicate_of IS NULL AND hidden_at IS NULL AND NOT ({_trust})")
                         trust_hidden = cur.fetchone()[0] or 0
             finally:
                 get_db()._put_conn(conn2)
@@ -2901,8 +2905,33 @@ def api_followups_sync():
         return jsonify({"success": False, "error": "Could not check Gmail. Reconnect Gmail in Settings and try again."}), 502
 
 
-_TODAY_CACHE: dict = {}  # {user_id: (time, ranked jobs)}
+@app.route("/api/coming-up")
+def api_coming_up():
+    """Booked interviews and walk-ins still ahead, for the For you page."""
+    try:
+        from core.services.coming_up import upcoming
+        return jsonify(upcoming(auth_service.current_user_id()))
+    except Exception as e:
+        logger.error("Coming up failed: %s", type(e).__name__)
+        return jsonify({"error": "Could not load your interviews and walk-ins"}), 500
+
+
+_TODAY_CACHE: dict = {}  # {user_id: (time, ranked jobs, runs finished by then)}
 _TODAY_TTL = 600
+
+
+def _runs_finished() -> int | None:
+    """Changes when a run ends, wherever it worked: a list ranked before it is out of date."""
+    try:
+        conn = get_db()._read_conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT COUNT(*) FROM run_log WHERE LOWER(status) <> 'running'")
+                return cur.fetchone()[0]
+        finally:
+            get_db()._put_conn(conn)
+    except Exception:
+        return None
 
 
 @app.route("/api/today")
@@ -2919,8 +2948,9 @@ def api_today():
         refresh = request.args.get("refresh") == "1"
         user_id = auth_service.current_user_id()
         cached = _TODAY_CACHE.get(user_id)
-        if refresh or not cached or time.time() - cached[0] > _TODAY_TTL:
-            _TODAY_CACHE[user_id] = cached = (time.time(), _ranked_feed()[0])
+        runs = _runs_finished()
+        if refresh or not cached or time.time() - cached[0] > _TODAY_TTL or cached[2] != runs:
+            _TODAY_CACHE[user_id] = cached = (time.time(), _ranked_feed()[0], runs)
         ranked = cached[1]
         resume_skills = None
         try:
@@ -2947,7 +2977,7 @@ def api_today():
                 try:
                     conn.autocommit = True  # one read: no BEGIN/ROLLBACK round trips
                     with conn.cursor() as cur:
-                        cur.execute("SELECT id FROM jobs WHERE id = ANY(%s) AND (hidden_at IS NOT NULL OR closed_at IS NOT NULL)", (ids,))
+                        cur.execute(f"SELECT id FROM {my_jobs.source()} WHERE id = ANY(%s) AND (hidden_at IS NOT NULL OR closed_at IS NOT NULL)", (ids,))
                         applied |= {r[0] for r in cur.fetchall()}
                 finally:
                     get_db()._put_conn(conn)
@@ -3247,21 +3277,11 @@ def api_application_studio(job_id):
     if request.method == "GET":
         # Return latest studio run for this job if exists
         try:
-            from core.services.studio_service import _safe_conn
-            conn = _safe_conn()
-            try:
-                with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                    cur.execute(
-                        "SELECT * FROM studio_runs WHERE job_id=%s AND user_id IS NOT DISTINCT FROM %s "
-                        "ORDER BY created_at DESC LIMIT 1",
-                        (job_id, auth_service.current_user_id()),
-                    )
-                    row = cur.fetchone()
-                    if row:
-                        return jsonify({"success": True, "studio": dict(row)})
-                    return jsonify({"success": False, "error": "No studio run found"}), 404
-            finally:
-                conn.close()
+            from core.services.studio_service import get_studio_service
+            ctx = get_studio_service().latest(job_id, user_id=auth_service.current_user_id())
+            if ctx is None:
+                return jsonify({"success": False, "error": "No studio run found"}), 404
+            return jsonify({"success": True, "studio": ctx})
         except Exception as e:
             logger.error("Studio GET failed: %s", e, exc_info=True)
             return jsonify({"error": "Internal server error"}), 500
@@ -3569,8 +3589,18 @@ def api_emails_send():
             continue
         attachments = [p for p in (job.get("tailored_resume_path"), job.get("cover_letter_path"))
                        if p and os.path.exists(p)]
+        # The text says a resume is attached, so one always is: the tailored file, else the person's own.
+        resume = None
+        if job.get("tailored_resume_path") not in attachments:
+            from core.services.master_resume_service import get_master_resume_service
+            resume = get_master_resume_service().active_file(user_id)
+            if not resume:
+                failed.append({"id": jid, "company": _sanitize_company(job.get("company")),
+                               "reason": "Your resume file is missing. Add it again on the Resume page."})
+                continue
         try:
-            ok = sender.send(to=recipient, subject=subject, body=body, attachments=attachments, user_id=user_id)
+            ok = sender.send(to=recipient, subject=subject, body=body, attachments=attachments, user_id=user_id,
+                             **({"files": [resume]} if resume else {}))
         except Exception as e:
             ok = False
             logger.error(f"[app] send failed for job {jid}: {e}")
@@ -3656,7 +3686,8 @@ def api_analytics():
                     pass
                 cur.execute("SELECT count(*) FROM jobs")
                 total = cur.fetchone()[0] or 0
-            cur.execute("SELECT count(*) FROM jobs WHERE COALESCE(fit_score, 0) >= 70")
+            cur.execute(f"SELECT count(*) FROM {my_jobs.source()} WHERE fit_score >= 70 AND is_duplicate_of IS NULL AND closed_at IS NULL "
+                        "AND hidden_at IS NULL AND (fit_flags IS NULL OR fit_flags = '[]')")
             strong_matches = cur.fetchone()[0] or 0
             # Phase 26: Ready to Send is existing application backlog, not jobs table draft
             try:
@@ -3673,7 +3704,7 @@ def api_analytics():
             emails_sent = db.sent_count(conn=conn)
             cur.execute("SELECT count(*) FROM recruiters")
             recruiters_found = cur.fetchone()[0] or 0
-            cur.execute("SELECT COALESCE(AVG(COALESCE(fit_score, 0)), 0) FROM jobs")
+            cur.execute(f"SELECT COALESCE(AVG(fit_score), 0) FROM {my_jobs.source()}")
             avg = float(cur.fetchone()[0] or 0)
 
         # Everything about applications comes from this account's own history.

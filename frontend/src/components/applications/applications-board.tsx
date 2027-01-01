@@ -3,6 +3,7 @@ import { Link } from "react-router-dom"
 import { Briefcase, ExternalLink, GraduationCap, Wand2 } from "lucide-react"
 import { useBoard, useMoveApplication } from "@/hooks/use-applications"
 import { Button, EmptyState, Modal } from "@/components/ui"
+import { LoadError } from "@/components/ui/load-error"
 import { cn, sanitizeCompany } from "@/lib/utils"
 import type { BoardCard, BoardColumn } from "@/api/applications"
 
@@ -48,7 +49,7 @@ function ago(iso?: string | null) {
 
 /** The Applications board (PRD phase 3): Saved, Applied, Interview, Offer, Closed. */
 export function ApplicationsBoard() {
-  const { data, isLoading, error } = useBoard()
+  const { data, isLoading, error, refetch } = useBoard()
   const move = useMoveApplication()
   const [dragging, setDragging] = useState<BoardCard | null>(null)
   const [over, setOver] = useState<BoardColumn | null>(null)
@@ -76,14 +77,14 @@ export function ApplicationsBoard() {
     )
   }
   if (error || !data) {
-    return <EmptyState icon={Briefcase} title="Couldn't load your applications" description="Check that the backend is running, then reload." />
+    return <LoadError what="your applications" onRetry={() => refetch()} />
   }
   if (data.total === 0) {
     return (
       <EmptyState
         icon={Briefcase}
         title="No applications yet"
-        description="Save a job from Today or Jobs, or open one in Prepare, and it appears here under Saved."
+        description="Save a job from For you or Jobs, or open one in Prepare, and it appears here under Saved."
       />
     )
   }

@@ -5,6 +5,7 @@ Historical applications retain their own tailored artifacts and snapshots.
 No runtime DDL: tables come from db/migrations/011_master_resume.sql.
 """
 from __future__ import annotations
+import functools
 import os
 import uuid
 import json
@@ -21,6 +22,13 @@ logger = logging.getLogger(__name__)
 
 ALLOWED_EXTS = {"pdf", "docx", "doc", "txt"}
 MAX_SIZE = 10 * 1024 * 1024  # 10MB
+NOT_A_RESUME = "That doesn't look like a resume: it has no contact details, education, work or projects."
+UNREADABLE = ("Couldn't read any text in that file. If it is a scan or a photo, use the original PDF or Word file.")
+
+
+def why_refused(rec: dict) -> str:
+    """What to tell the person about a file that was not taken."""
+    return NOT_A_RESUME if rec.get("parse_error") == NOT_A_RESUME else UNREADABLE
 ROOT = Path(__file__).parent.parent.parent
 RESUME_DIR = ROOT / "resume"
 
@@ -98,6 +106,18 @@ def _parse_json_field(v):
         return json.loads(v)
     except Exception:
         return v
+
+
+def _changes_what_fits(method):
+    """Jobs are checked against the resume: forget the one they were last checked against."""
+    @functools.wraps(method)
+    def run(*args, **kwargs):
+        try:
+            return method(*args, **kwargs)
+        finally:
+            from core.services.fit_rules import clear_context
+            clear_context()
+    return run
 
 
 class MasterResumeService:
@@ -259,6 +279,7 @@ class MasterResumeService:
             except Exception:
                 pass
 
+    @_changes_what_fits
     def upload(self, file_storage, user_id: Optional[int] = None) -> Dict[str, Any]:
         if not file_storage or not getattr(file_storage, "filename", None):
             raise ValueError("No file provided")
@@ -279,7 +300,7 @@ class MasterResumeService:
         if not data:
             raise ValueError("Empty file")
         if len(data) > MAX_SIZE:
-            raise ValueError(f"File too large ({len(data)} bytes). Max {MAX_SIZE}")
+            raise ValueError(f"That file is {len(data) / 1048576:.0f} MB. Use one of up to {MAX_SIZE // 1048576} MB.")
         mime, _ = mimetypes.guess_type(safe)
         rdir = _resume_dir()
         rdir.mkdir(parents=True, exist_ok=True)
@@ -323,7 +344,9 @@ class MasterResumeService:
                 if parsed_obj:
                     parsed = parsed_obj.model_dump() if hasattr(parsed_obj, "model_dump") else dict(parsed_obj.__dict__)
                     # Minimal validation: must have some content
-                    if parsed and (parsed.get("skills") or parsed.get("name") or parsed.get("experience")):
+                    if parsed and not any(parsed.get(k) for k in ("email", "phone", "experience", "education", "projects")):
+                        parse_error = NOT_A_RESUME
+                    elif parsed and (parsed.get("skills") or parsed.get("name") or parsed.get("experience")):
                         parse_ok = True
                         parsed_json = parsed
                         skills_json = parsed.get("skills") or []
@@ -448,6 +471,7 @@ class MasterResumeService:
         data = self.file_of(rec)
         return (rec["filename"], data) if data else None
 
+    @_changes_what_fits
     def reparse_active(self, user_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
         """Parse the active resume's stored file again with the current parser."""
         rec = self.get_active(user_id)
@@ -514,6 +538,7 @@ class MasterResumeService:
                 cleaned[key] = items
         return True, "", cleaned
 
+    @_changes_what_fits
     def update_structured(self, parsed: Dict[str, Any], version: int, user_id: Optional[int] = None) -> Dict[str, Any]:
         """Apply a manual structured edit to the ACTIVE resume (Phase 41).
 
@@ -596,6 +621,7 @@ class MasterResumeService:
             except Exception:
                 pass
 
+    @_changes_what_fits
     def remove_active(self, user_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
         conn = _conn()
         try:

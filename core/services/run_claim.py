@@ -33,7 +33,7 @@ _CLAIM_LOCK_KEY = 44
 HEARTBEAT = "heartbeat"  # the step of the row a live run refreshes; never shown in its log
 BEAT_SECONDS = 30
 # Long enough for a slow database or a busy server to miss several beats.
-BEAT_STALE_MINUTES = 4
+BEAT_STALE_MINUTES = 2
 
 # For runs without a beat. Runs from the web app save progress events, so silence means the process died.
 QUIET_MINUTES = int(os.getenv("SCHEDULER_STUCK_TIMEOUT_MINUTES", "30"))
@@ -74,7 +74,7 @@ def expire_dead_runs(cur) -> int:
     dead = [row[0] for row in cur.fetchall() if _is_dead(*row[1:])]
     if dead:
         cur.execute("""UPDATE run_log SET status = 'TIMED_OUT', finished_at = %s,
-                              error_summary = 'Interrupted: the run stopped reporting progress'
+                              error_summary = 'Discovery stopped because the server restarted. The jobs it had saved are kept; you can run it again.'
                        WHERE run_id = ANY(%s) AND LOWER(status) = 'running'""",
                     (datetime.now(timezone.utc).isoformat(), dead))
         logger.warning("Closed %d interrupted discovery run(s): %s", len(dead), ", ".join(dead))

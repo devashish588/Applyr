@@ -18,7 +18,8 @@ import re
 from core.services.relevance import experience_level
 from core.services.role_match import RoleMatcher
 
-SENIOR = re.compile(r"(?i)\b(senior|sr\.?|staff|principal|lead|manager|director|head of|vp|vice president|architect|chief|distinguished)\b")
+SENIOR = re.compile(r"(?i)\b(senior|sr\.?|staff|principal|lead|manager|director|head of|vp|vice president|architect|chief|distinguished|"
+                    r"c[etofpi]o)\b")
 LEVEL_UP = re.compile(r"(?i)\b(sde|swe|engineer|developer|scientist|analyst|programmer)[\s-]*(2|3|4)\b|\b(ii|iii|iv)\b|\blevel[\s-]*(2|3)\b|"
                       r"\b(l[2-7]|e[4-7]|ic[3-6])\b|\bmid[\s-]*(level|senior)\b")
 ENTRY_OK = re.compile(r"(?i)\b(intern|internship|new grad|graduate|entry[- ]level|junior|jr\.?|fresher|trainee|apprentice|campus)\b")
@@ -26,7 +27,10 @@ YEARS = re.compile(r"(?i)\b(\d{1,2})\s*(?:\+|plus)?\s*(?:-|to|–)?\s*(\d{1,2})?
 
 INDIA = re.compile(r"(?i)\b(india|bharat|bengaluru|bangalore|pune|hyderabad|secunderabad|mumbai|navi mumbai|thane|delhi|new delhi|ncr|gurugram|gurgaon|noida|"
                    r"chennai|kolkata|ahmedabad|jaipur|indore|bhopal|jabalpur|kochi|cochin|trivandrum|thiruvananthapuram|chandigarh|mohali|"
-                   r"coimbatore|mysuru|mysore|nagpur|lucknow|vadodara|surat|visakhapatnam|bhubaneswar|goa)\b|,\s*IN\b")
+                   r"coimbatore|mysuru|mysore|nagpur|lucknow|vadodara|surat|visakhapatnam|bhubaneswar|goa|"
+                   r"andhra pradesh|arunachal pradesh|assam|bihar|chhattisgarh|gujarat|haryana|himachal pradesh|jharkhand|karnataka|"
+                   r"kerala|madhya pradesh|maharashtra|manipur|meghalaya|mizoram|nagaland|odisha|punjab|rajasthan|sikkim|"
+                   r"tamil ?nadu|telangana|tripura|uttar pradesh|uttarakhand|west bengal|jammu|puducherry)\b|,\s*IN\b")
 WORLDWIDE = re.compile(r"(?i)\b(anywhere|worldwide|global|globally|international|any location|work from anywhere|apac|asia)\b")
 ABROAD = re.compile(
     r"(?i)\b(united states|usa|u\.s\.a?\.?|america|canada|united kingdom|uk|england|london|ireland|germany|berlin|munich|france|paris|"
@@ -34,6 +38,21 @@ ABROAD = re.compile(
     r"belgium|czech|romania|ukraine|europe|emea|eu|latam|brazil|mexico|argentina|colombia|chile|australia|sydney|melbourne|"
     r"new zealand|singapore|japan|tokyo|china|hong kong|korea|israel|uae|dubai|saudi|qatar|egypt|nigeria|kenya|south africa|"
     r"philippines|vietnam|indonesia|malaysia|thailand|pakistan|bangladesh|sri lanka|north macedonia|serbia|turkey|"
+    r"afghanistan|albania|algeria|andorra|angola|armenia|azerbaijan|bahrain|barbados|belarus|bhutan|bolivia|bosnia|"
+    r"botswana|brunei|bulgaria|burkina faso|cambodia|cameroon|costa rica|croatia|cuba|cyprus|dominican republic|ecuador|"
+    r"el salvador|ethiopia|fiji|ghana|greece|guatemala|guyana|haiti|honduras|hungary|iceland|iran|iraq|ivory coast|"
+    r"jamaica|jordan|kazakhstan|kosovo|kuwait|kyrgyzstan|laos|lebanon|libya|liechtenstein|luxembourg|macau|madagascar|"
+    r"malawi|maldives|malta|mauritius|moldova|monaco|mongolia|montenegro|morocco|mozambique|myanmar|namibia|nepal|"
+    r"nicaragua|oman|palestine|panama|paraguay|peru|puerto rico|russia|rwanda|scotland|senegal|sierra leone|slovakia|"
+    r"slovenia|somalia|sudan|suriname|syria|taiwan|tanzania|trinidad|tunisia|türkiye|turkmenistan|uganda|uruguay|"
+    r"uzbekistan|venezuela|wales|yemen|zambia|zimbabwe|"
+    r"taipei|athens|casablanca|tangier|rabat|cairo|lagos|nairobi|madrid|barcelona|valencia|lisbon|porto|milan|rome|zurich|"
+    r"geneva|vienna|brussels|prague|warsaw|krakow|budapest|bucharest|sofia|belgrade|copenhagen|stockholm|oslo|helsinki|"
+    r"dublin|manchester|edinburgh|hamburg|frankfurt|lyon|istanbul|ankara|tel aviv|riyadh|abu dhabi|doha|karachi|lahore|"
+    r"islamabad|dhaka|colombo|kathmandu|bangkok|hanoi|ho chi minh|jakarta|kuala lumpur|manila|cebu|seoul|osaka|beijing|"
+    r"shanghai|shenzhen|brisbane|perth|auckland|montreal|ottawa|calgary|s[aã]o paulo|buenos aires|c[oó]rdoba|bogot[aá]|"
+    r"medell[ií]n|santiago|lima|mexico city|guadalajara|monterrey|san jose|palo alto|mountain view|san diego|dallas|"
+    r"houston|philadelphia|phoenix|miami|"
     r"new york|nyc|san francisco|sf|bay area|silicon valley|seattle|austin|boston|chicago|los angeles|denver|atlanta|toronto|vancouver)\b"
     r"|,\s*(AL|AK|AZ|AR|CA|CO|CT|DE|FL|GA|HI|ID|IL|IN(?=\s*$)|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|DC|US)\b")
 US_ONLY = re.compile(

@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 from flask import Blueprint, jsonify, request
 from psycopg2.extras import Json, RealDictCursor
 
-from core.services import auth_service, funding_news
+from core.services import auth_service, funding_news, my_jobs
 from core.services.auth_service import db_conn
 
 logger = logging.getLogger(__name__)
@@ -124,7 +124,7 @@ def recent(user_id, hours: int) -> dict:
         rows = [dict(r) for r in cur.fetchall()]
         roles: dict[str, list] = {}
         if rows:
-            cur.execute("""SELECT id, title, location, fit_flags, regexp_replace(LOWER(company), '[^a-z0-9]', '', 'g') AS key FROM jobs
+            cur.execute("""SELECT id, title, location, fit_flags, regexp_replace(LOWER(company), '[^a-z0-9]', '', 'g') AS key FROM """ + my_jobs.source() + """
                            WHERE closed_at IS NULL AND hidden_at IS NULL AND is_duplicate_of IS NULL
                              AND regexp_replace(LOWER(company), '[^a-z0-9]', '', 'g') = ANY(%s) ORDER BY id DESC""",
                         ([r["company_key"] for r in rows],))

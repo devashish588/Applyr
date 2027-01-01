@@ -5,6 +5,7 @@ import { ErrorBoundary } from "@/components/error-boundary"
 import { AuthGate } from "@/components/auth-gate"
 import { AppLayout } from "@/components/layout/app-layout"
 import DashboardPage from "@/pages/dashboard"
+import ForYouPage from "@/pages/for-you"
 import WelcomePage, { welcomeSkipped } from "@/pages/welcome"
 import { fetchOnboarding } from "@/api/onboarding"
 import JobsPage from "@/pages/jobs"
@@ -19,15 +20,27 @@ import StudioPage from "@/pages/studio"
 import JobDetailPage from "@/pages/job-detail"
 import ApplicationDetailPage from "@/pages/application-detail"
 import NotFoundPage from "@/pages/not-found"
+import { errorReason } from "@/lib/utils"
+import { showError } from "@/store/toast-store"
 
 /** A 401 can mean the session ended: ask again who is signed in, and AuthGate shows the sign-in page. */
 function checkSession(err: unknown) {
-  if ((err as AxiosError)?.response?.status === 401) queryClient.invalidateQueries({ queryKey: ["auth", "me"] })
+  if ((err as AxiosError)?.response?.status !== 401) return
+  const me = queryClient.getQueryData<{ authenticated?: boolean }>(["auth", "me"])
+  try { if (me?.authenticated) sessionStorage.setItem("applyr.ended", "1") } catch { /* only a hint is lost */ }
+  queryClient.invalidateQueries({ queryKey: ["auth", "me"] })
 }
 
 const queryClient: QueryClient = new QueryClient({
   queryCache: new QueryCache({ onError: checkSession }),
-  mutationCache: new MutationCache({ onError: checkSession }),
+  mutationCache: new MutationCache({
+    onError: (err, _vars, _ctx, mutation) => {
+      checkSession(err)
+      // A button that shows nothing itself names what failed: meta: { failed: "hide that job" }
+      const failed = mutation.meta?.failed
+      if (typeof failed === "string") showError(`Couldn't ${failed}. ${errorReason(err)}`)
+    },
+  }),
   defaultOptions: {
     queries: {
       // Asking again right away can't fix "sign in first" or "too many requests".
@@ -46,12 +59,12 @@ function MovedTo({ path, tab }: { path: string; tab: string }) {
   return <Navigate to={`${path}?${params.toString()}`} replace />
 }
 
-/** A new account sets itself up first; everyone else gets Today. */
+/** A new account sets itself up first; everyone else gets For you. */
 function Home() {
   const skipped = welcomeSkipped()
   const { data } = useQuery({ queryKey: ["onboarding"], queryFn: fetchOnboarding, enabled: !skipped })
   if (!skipped && data && data.step !== "done") return <Navigate to="/welcome" replace />
-  return <DashboardPage />
+  return <ForYouPage />
 }
 
 export default function App() {
@@ -64,6 +77,7 @@ export default function App() {
           <Route path="/welcome" element={<WelcomePage />} />
           <Route element={<AppLayout />}>
             <Route path="/" element={<Home />} />
+            <Route path="/progress" element={<DashboardPage />} />
             <Route path="/discover" element={<JobsPage />} />
             <Route path="/opportunities" element={<ApplicationsPage />} />
             <Route path="/pipeline" element={<MovedTo path="/discover" tab="sources" />} />

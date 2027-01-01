@@ -29,14 +29,14 @@ export function StatusBar() {
         )}
         {isRunning && (
           <>
-            <span className="h-[3px] w-24 shrink-0 overflow-hidden rounded-full bg-white/[0.04]">
+            <span className="hidden h-[3px] w-24 sm:block shrink-0 overflow-hidden rounded-full bg-white/[0.04]">
               <span
                 className="block h-full rounded-full bg-accent/60 transition-[width] duration-300"
                 style={{ width: `${Number.isFinite(Number(currentPct)) ? Number(currentPct) : 0}%` }}
               />
             </span>
-            <span className="shrink-0 font-mono text-[9px] text-text-faint">{Number.isFinite(Number(currentPct)) ? Math.round(Number(currentPct)) : 0}%</span>
-            <span className="min-w-0 truncate text-text-muted">{currentMsg}</span>
+            <span className="hidden shrink-0 font-mono text-[9px] text-text-faint sm:inline">{Number.isFinite(Number(currentPct)) ? Math.round(Number(currentPct)) : 0}%</span>
+            <span className="hidden min-w-0 truncate text-text-muted sm:inline">{currentMsg}</span>
           </>
         )}
       </div>

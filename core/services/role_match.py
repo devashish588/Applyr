@@ -79,9 +79,18 @@ def role_names(profile: dict | None, resume_data: dict | None = None) -> list[st
     return out
 
 
+# Another profession that happens to name the field: "Enterprise Sales Specialist, Document AI" is a sales job.
+_OTHER_WORK = re.compile(
+    r"(?i)\b(sales|account (?:executive|director|manager)|business development|marketing|gtm|recruit(?:er|ing|ment)|talent acquisition|"
+    r"human resources|hr|legal|counsel|paralegal|customer success|product (?:manage\w+|owner)|program manage\w+|"
+    r"(?:video|content|copy) ?(?:editor|writer|creator)|copywriter|teacher|tutor|nurse)\b")
+_BUILDS = re.compile(r"(?i)\b(engineer\w*|developer|development|programmer|scientist|software|sde|swe)\b")
+
+
 class RoleMatcher:
     def __init__(self, phrases: Iterable[frozenset[str]]):
         self.phrases = [p for p in dict.fromkeys(phrases) if p]
+        self._words = frozenset().union(*self.phrases) if self.phrases else frozenset()
 
     @classmethod
     def for_user(cls, profile: dict | None, resume_data: dict | None = None) -> "RoleMatcher":
@@ -99,6 +108,9 @@ class RoleMatcher:
         if not self.phrases:
             return True  # no roles known: don't filter
         words = tokens(title)
+        other = _OTHER_WORK.search(title or "")
+        if other and not _BUILDS.search(title) and not tokens(other.group(0)) & self._words:
+            return False
         return any(p <= words for p in self.phrases)
 
 

@@ -10,6 +10,7 @@ export function AuthGate() {
   const { data: auth, fetchStatus } = useAuth()
   if (!auth) return <WaitingForServer offline={fetchStatus === "paused"} />
   if (!auth.authenticated && auth.login_required) return <SignInPage />
+  try { sessionStorage.removeItem("applyr.ended") } catch { /* storage blocked */ }
   return <Outlet />
 }
 
