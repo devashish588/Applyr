@@ -42,14 +42,44 @@ from email_module.email_templates import build_cold_email
 # embeds DATABASE_URL (password included) — redact before logging or storing.
 from core.services.scheduler_service import _sanitize_error
 
-BOARD_WORKERS = 8
+# Reading company boards takes the most memory: a big one is many MB of text, several at a time.
+# All of them need about 700 MB, which a 512 MB server does not have: it was killed a third of
+# the way through. So the web server (Dockerfile.backend) reads fewer at once, and only the most
+# useful ones; the scheduled runs, on GitHub's machines, read every one.
+BOARD_WORKERS = int(os.getenv("DISCOVERY_BOARD_WORKERS", "8"))
+BOARDS_PER_RUN = int(os.getenv("DISCOVERY_BOARDS_PER_RUN", "0"))  # 0 = all
+
+
+def _is_board(src) -> bool:
+    return (getattr(src, "source_type", "") or "") == "ats"
+
+
+def _choose_boards(sources, limit: int) -> list:
+    """`sources` with at most `limit` company boards: those with jobs that fit last time, then the longest unread."""
+    boards = [s for s in sources if _is_board(s)]
+    if limit <= 0 or len(boards) <= limit:
+        return list(sources)
+    best = sorted(boards, key=lambda s: (-(getattr(s, "last_job_count", 0) or 0), getattr(s, "last_run_at", None) or ""))
+    keep = {s.id for s in best[:limit]}
+    return [s for s in sources if not _is_board(s) or s.id in keep]
+
+
+def _give_memory_back() -> None:
+    """Python and Linux keep freed memory for later; a small server needs it now."""
+    import gc
+    gc.collect()
+    try:
+        import ctypes
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except (OSError, AttributeError):
+        pass  # not Linux with glibc
 
 
 def _prefetch_boards(sources, profile, resume_data, on_read=None) -> dict:
     """Fetch every company-board (ats) source in parallel: {source id: (result, ms, error)}."""
     from concurrent.futures import ThreadPoolExecutor
     from core.services.job_source_adapters import dispatch_with_policy
-    boards = [s for s in sources if (getattr(s, "source_type", "") or "") == "ats"]
+    boards = [s for s in sources if _is_board(s)]
     if len(boards) < 2:
         return {}
 
@@ -64,6 +94,8 @@ def _prefetch_boards(sources, profile, resume_data, on_read=None) -> dict:
         out = {}
         for n, (src_id, result) in enumerate(ex.map(one, boards), 1):
             out[src_id] = result
+            if n % 25 == 0 or n == len(boards):
+                _give_memory_back()
             if on_read and (n % 50 == 0 or n == len(boards)):
                 on_read(n, len(boards))
         return out
@@ -621,6 +653,11 @@ class Orchestrator:
             run_id = self.run_id
             # PRD phase 4: company job boards (500+) are plain API reads, so they are
             # fetched side by side first; the loop below then logs and saves each one.
+            every_board = sum(map(_is_board, sources))
+            sources = _choose_boards(sources, BOARDS_PER_RUN)
+            if (reading := sum(map(_is_board, sources))) < every_board:
+                self._emit("source_start", f"Reading the {reading} most useful of {every_board} company job boards; scheduled runs read them all",
+                           agent="web_research", pct=4)
             prefetched = _prefetch_boards(
                 sources, self.profile, resume_data,
                 lambda n, total: self._emit("source_start", f"Read {n} of {total} company job boards",
@@ -927,6 +964,7 @@ class Orchestrator:
                 self._emit("source_start", f"Reading {src.name or src.host} ({n + 1} of {len(others)})",
                            agent="web_research", pct=20 + 30 * n // len(others))
                 _safe_one(src)
+                _give_memory_back()
             # Each board's log is a few database round trips; 700+ boards one by one took over an
             # hour (and in parallel the round trips only got slower), so board logs are queued and
             # written together, and the per-board progress lines become one summary line.
