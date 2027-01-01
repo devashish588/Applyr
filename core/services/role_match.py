@@ -56,6 +56,12 @@ def tokens(text: str) -> set[str]:
     return out
 
 
+def role_title(name: str) -> str:
+    """"ai engineer" -> "AI Engineer". Names someone already capitalised stay as they are."""
+    name = name.strip()
+    return re.sub(r"\b(Ai|Ml|Nlp|Llm|Qa|Ui|Ux|Sde|Bi|It)\b", lambda m: m.group(1).upper(), name.title()) if name.islower() else name
+
+
 def role_names(profile: dict | None, resume_data: dict | None = None) -> list[str]:
     """Roles set in preferences, then the resume's roles, de-duplicated.
 

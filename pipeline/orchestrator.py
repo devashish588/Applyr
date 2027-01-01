@@ -540,7 +540,9 @@ class Orchestrator:
             except Exception as e:
                 logger.warning(f"[orchestrator] batch extra attribution failed: {_sanitize_error(str(e))}")
             if not (job_text or job_file):
+                from core.services import funded_startups
                 from core.services.contacts import auto
+                self.results["startups_funded"] = funded_startups.after_run()
                 self.results["contacts_found"] = auto.after_run(
                     self.user_id, lambda text: self._emit("contacts", text, agent="outreach"))
             # Determine final status with fallback distinction

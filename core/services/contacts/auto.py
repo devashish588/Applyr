@@ -25,9 +25,12 @@ WORKERS = 3
 SKIP_COMPANY_DAYS = 30
 
 
-def search(sid: str, user_id, info: job_reader.JobInfo, sender: str, progress: Callable[[str], None]) -> dict:
-    """One whole search, saved under sid."""
-    result = finder.run(info, progress=progress, suppressed=store.suppressed_checker())
+def search(sid: str, user_id, info: job_reader.JobInfo, sender: str, progress: Callable[[str], None],
+           extra=(), funding: dict | None = None) -> dict:
+    """One whole search, saved under sid. `funding` marks a search for a startup that just raised money."""
+    result = finder.run(info, progress=progress, suppressed=store.suppressed_checker(), extra=extra)
+    if funding:
+        result["funding"] = funding
     progress("Looking for LinkedIn profiles")
     linkedin.add_to(result, sender)
     return store.finish_search(sid, user_id, result)

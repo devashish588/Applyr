@@ -14,6 +14,8 @@ import re
 from typing import Optional
 from urllib.parse import quote
 
+from core.services.role_match import role_title
+
 logger = logging.getLogger(__name__)
 MAX_WORDS = 150
 
@@ -93,6 +95,25 @@ def template(facts: dict, contact_name: str, title: str, company: str) -> tuple[
     return f"{title} application: {facts['name']}".strip(": ") if facts["name"] else f"Application for {title}", "\n".join(lines).strip()
 
 
+def funding_template(facts: dict, contact_name: str, company: str, funding: dict) -> tuple[str, str]:
+    """To a startup that just raised money: no role is claimed to be open."""
+    first = (contact_name or "").split()[0] if contact_name and "team" not in contact_name.lower() else ""
+    raised = f"raised {funding['amount']}" if funding.get("amount") else "raised a new round"
+    if funding.get("round") and funding.get("amount"):
+        raised += f" in its {funding['round']} round"
+    role = next((r for r in facts.get("roles") or [] if r), "")
+    role = role_title(role)
+    lines = [f"Hello {first}," if first else "Hello,", "",
+             (f"I'm {facts['name']}. " if facts["name"] else "") + f"I read that {company} {raised}. Congratulations.", ""]
+    proof = _proof(facts)
+    if proof:
+        lines += [proof, ""]
+    lines += [f"If you're adding people{f', I would like to be considered for {role} work' if role else ', I would like to be considered'}. "
+              "My resume is attached. If someone else handles hiring, I'd be grateful if you could point me to them.",
+              "", "Thank you,", facts["name"] or ""]
+    return f"Joining {company} after your funding: {facts['name']}".strip(": "), "\n".join(lines).strip()
+
+
 def _proof(facts: dict) -> str:
     """One sentence of evidence: the first project, in the resume's own words, else the skills."""
     p = facts["projects"][0] if facts.get("projects") else None
@@ -107,7 +128,7 @@ def _proof(facts: dict) -> str:
 
 
 def write(facts: dict, *, contact_name: str, contact_role: str, title: str, company: str, job_text: str,
-          follow_up: bool = False) -> dict:
+          follow_up: bool = False, funding: Optional[dict] = None) -> dict:
     """{subject, body, source: ai|template, warnings}"""
     warnings: list[str] = []
     try:
@@ -115,8 +136,9 @@ def write(facts: dict, *, contact_name: str, contact_role: str, title: str, comp
         from core.ai.schemas import AIRequest
         kind = "a polite follow-up to an earlier email that got no reply" if follow_up else "a first cold email"
         prompt = (
-            f"Write {kind} from a job applicant to {contact_name} ({contact_role or 'at the company'}) about the "
-            f"{title} role at {company}.\n"
+            f"Write {kind} from a job applicant to {contact_name} ({contact_role or 'at the company'}) about "
+            + (f"joining {company}, which just raised money ({job_text}) No role is advertised, so don't claim one is.\n" if funding else
+               f"the {title} role at {company}.\n") +
             "Shape: a greeting; who the applicant is and the role; one result or project that fits this job best; that the "
             "resume is attached; and a request to be pointed to the right person if this isn't them.\n"
             "Rules: under 110 words; plain, warm, specific; no mention of AI tools used to write this; no buzzwords, no flattery, no made-up facts. Use ONLY facts from "
@@ -139,7 +161,7 @@ def write(facts: dict, *, contact_name: str, contact_role: str, title: str, comp
     except Exception as e:
         logger.info("[contacts] AI drafting unavailable: %s", type(e).__name__)
         warnings.append("AI drafting is unavailable right now (check your AI keys), so this is a plain draft.")
-    subject, body = template(facts, contact_name, title, company)
+    subject, body = funding_template(facts, contact_name, company, funding) if funding else template(facts, contact_name, title, company)
     return {"subject": subject, "body": body, "source": "template", "warnings": warnings}
 
 

@@ -45,7 +45,6 @@ from db.db_client import get_db
 from core.services.match_service import MatchService, get_match_service
 from core.models import Profile, Resume, SeniorityLevel, MatchAnalysis
 from core.services.gmail_service import GmailService, get_gmail_service
-from core.services.startup_service import StartupDiscoveryService
 from core.services import auth_service
 from core.services import profile_store
 from core.services.application_service import NotFoundError
@@ -397,23 +396,8 @@ def _remember_resume_insights(skills) -> None:
     }}
 
 
-class _LazyStartupService:
-    """Creates StartupDiscoveryService on first use: building it reads the resume
-    from the database, which used to add a round trip to every server start."""
-    _svc = None
-    _lock = threading.Lock()
-
-    def __getattr__(self, name):
-        if _LazyStartupService._svc is None:
-            with _LazyStartupService._lock:
-                if _LazyStartupService._svc is None:
-                    _LazyStartupService._svc = StartupDiscoveryService()
-        return getattr(_LazyStartupService._svc, name)
-
-
-_startup_service = _LazyStartupService()
-# Open the database pool and check the schema while the server starts, as building
-# the startup service used to, so the first request doesn't wait for it.
+# Open the database pool and check the schema while the server starts, so the first
+# request doesn't wait for it.
 get_db()
 
 
@@ -3652,7 +3636,8 @@ def api_analytics():
         conn     = db._conn()
         all_jobs = db.get_all_jobs(limit=100, conn=conn)
         runs     = db.get_recent_run_logs(limit=50, conn=conn, started_by=shown_to)
-        startups = db.get_startup_companies(limit=100, conn=conn)
+        from core.services.funded_startups import count_recent
+        startups_funded = count_recent(conn)
         user_id  = auth_service.current_user_id()
 
         # FIX 1: headline stats come from LIVE COUNT queries against the tables
@@ -3731,7 +3716,7 @@ def api_analytics():
             "avg_score": round(avg, 1),
             "total_runs": len(runs),
             "source_distribution": sources,
-            "startup_matches": len(startups),
+            "startup_matches": startups_funded,
             "referral_opportunities": referral_contacts,
             "official_careers_applications": sum(1 for j in all_jobs if (j.get("source") or "").lower() in ("company_careers", "greenhouse", "lever", "ashby", "workday")),
             "followups_due": len(summarise(load_outreach(user_id))["follow_ups_due"]),
@@ -3865,74 +3850,6 @@ def api_scheduler_trigger():
 
 
 # ── Startup Discovery ────────────────────────────────────────────────────────
-
-@app.route("/api/startups", methods=["GET"])
-def api_startups_list():
-    try:
-        limit = int(request.args.get("limit", 20))
-        startups = get_db().get_startup_companies(limit=limit)
-        return jsonify({"success": True, "startups": startups, "total": len(startups)})
-    except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
-
-
-@app.route("/api/startups/discover", methods=["POST"])
-def api_startups_discover():
-    try:
-        limit = int((request.get_json(silent=True) or {}).get("limit", 20))
-        startups = _startup_service.discover(limit=limit)
-        for startup in startups:
-            get_db().save_pipeline_event(startup.get("discovered_at", datetime.now().isoformat())[:19].replace("T", "-"), {
-                "timestamp": startup.get("discovered_at", datetime.now().isoformat()),
-                "agent": "startup_discovery",
-                "step": "startup_discovered",
-                "status": "done",
-                "message": f"Startup discovered: {startup.get('company')}",
-                "output": startup,
-            })
-        return jsonify({"success": True, "startups": startups, "total": len(startups)})
-    except Exception as e:
-        logger.error("[app] Startup discovery failed: %s", e, exc_info=True)
-        return jsonify({"success": False, "error": str(e)}), 500
-
-
-@app.route("/api/startups/<company>/contacts", methods=["GET"])
-def api_startup_contacts(company: str):
-    try:
-        limit = int(request.args.get("limit", 6))
-        contacts = _startup_service.discover_contacts(company, limit=limit)
-        for contact in contacts:
-            get_db().save_pipeline_event(datetime.now().isoformat(), {
-                "timestamp": datetime.now().isoformat(),
-                "agent": "apollo",
-                "step": "recruiter_found",
-                "status": "done",
-                "message": f"Recruiter found: {contact.get('name')} at {company}",
-                "output": contact,
-            })
-        return jsonify({"success": True, "company": company, "contacts": contacts, "total": len(contacts)})
-    except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
-
-
-@app.route("/api/startups/<company>/message", methods=["POST"])
-def api_startup_message(company: str):
-    try:
-        data = request.get_json(silent=True) or {}
-        contact_name = data.get("contact_name") or company
-        message = _startup_service.generate_linkedin_message(company, contact_name, data.get("project_hint"))
-        get_db().save_pipeline_event(datetime.now().isoformat(), {
-            "timestamp": datetime.now().isoformat(),
-            "agent": "outreach",
-            "step": "linkedin_message_generated",
-            "status": "done",
-            "message": f"LinkedIn message generated for {contact_name} at {company}",
-            "output": {"company": company, "contact_name": contact_name, "message": message},
-        })
-        return jsonify({"success": True, "company": company, "contact_name": contact_name, "message": message})
-    except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
-
 
 @app.route("/api/candidate/intelligence", methods=["GET"])
 def api_candidate_intelligence():
@@ -4323,6 +4240,8 @@ from core.services.contacts.routes import bp as contacts_bp  # noqa: E402
 # Not the search status: the page asks for it every 1.5 seconds while a search runs.
 limiter.limit("120 per hour", exempt_when=lambda: request.endpoint == "contacts.get_search")(contacts_bp)
 app.register_blueprint(contacts_bp)
+from core.services.funded_startups import bp as funded_bp  # noqa: E402
+app.register_blueprint(funded_bp)
 
 
 # ── Run ───────────────────────────────────────────────────────────────────────

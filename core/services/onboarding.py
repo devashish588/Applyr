@@ -10,6 +10,7 @@ from typing import Optional
 
 from core.ai import keys as ai_keys
 from core.services import profile_store
+from core.services.role_match import role_title
 
 # A skill that names a field more exactly than the parser's general roles do.
 _SKILL_ROLES = (
@@ -24,7 +25,7 @@ def suggested_roles(parsed: dict) -> list[str]:
     roles = [role for role, signs in _SKILL_ROLES if skills & signs]
     for r in parsed.get("roles") or []:
         name = str(r.get("role") if isinstance(r, dict) else r or "").strip()
-        name = name.title() if name.islower() else name
+        name = role_title(name)
         if name and name.lower() not in {x.lower() for x in roles}:
             roles.append(name)
     return roles[:MAX_ROLES]

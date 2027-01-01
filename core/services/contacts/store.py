@@ -245,6 +245,7 @@ def get_contact(contact_id: int, user_id: Optional[int]) -> Optional[dict]:
     d = dict(row)
     res = json.loads(d.pop("result_json") or "{}")
     d["job_text"] = ((res.get("job") or {}).get("text") or "")
+    d["funding"] = res.get("funding")
     d["evidence"] = next((e.get("evidence") for e in [res.get("contact") or {}] + (res.get("alternates") or [])
                           if e.get("id") == contact_id), [])
     return d

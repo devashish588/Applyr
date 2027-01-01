@@ -37,7 +37,7 @@ def _uid():
     return auth_service.current_user_id()
 
 
-def _run_search(sid: str, user_id, info: job_reader.JobInfo):
+def _run_search(sid: str, user_id, info: job_reader.JobInfo, **about):
     last = [0.0]
 
     def progress(text: str):
@@ -50,12 +50,23 @@ def _run_search(sid: str, user_id, info: job_reader.JobInfo):
                 pass
 
     try:
-        auto.search(sid, user_id, info, drafts.resume_facts(user_id)["name"], progress)
+        auto.search(sid, user_id, info, drafts.resume_facts(user_id)["name"], progress, **about)
     except Exception as e:
         logger.exception("[contacts] search %s failed", sid)
         store.fail_search(sid, f"The search failed ({type(e).__name__}). Try again.")
     finally:
         _running.pop(sid, None)
+
+
+def use_given_domain(info: job_reader.JobInfo, given) -> bool:
+    """Search the website the person typed, if any. False when it can't be a company's own."""
+    d = re.sub(r"^https?://", "", str(given or "").strip().lower()).split("/")[0].removeprefix("www.")
+    if not d:
+        return True
+    if not re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", d) or not job_reader.is_company_host(d):
+        return False
+    info.domain, info.domain_source = job_reader.registrable(d), "you"
+    return True
 
 
 @bp.route("/api/contact-searches", methods=["POST"])
@@ -91,11 +102,8 @@ def start_search():
     for f in ("title", "company", "location", "team"):
         if str(data.get(f) or "").strip():
             setattr(info, f, str(data[f]).strip()[:200])
-    if str(data.get("domain") or "").strip():
-        d = re.sub(r"^https?://", "", str(data["domain"]).strip().lower()).split("/")[0].removeprefix("www.")
-        if not re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", d) or not job_reader.is_company_host(d):
-            return jsonify({"error": "That doesn't look like the company's own domain."}), 400
-        info.domain, info.domain_source = job_reader.registrable(d), "you"
+    if not use_given_domain(info, data.get("domain")):
+        return jsonify({"error": "That doesn't look like the company's own domain."}), 400
     if not info.company and not info.domain:
         return jsonify({"error": "Add the company name or its website."}), 400
 
@@ -217,7 +225,7 @@ def create_draft(contact_id):
     follow_up = store.previous_outreach(uid, c["email"]) > 0
     facts = drafts.resume_facts(uid)
     d = drafts.write(facts, contact_name=c["name"], contact_role=c.get("role") or "", title=c.get("title") or "the",
-                     company=c.get("company") or "your company", job_text=c.get("job_text") or "", follow_up=follow_up)
+                     company=c.get("company") or "your company", job_text=c.get("job_text") or "", follow_up=follow_up, funding=c.get("funding"))
     oid = store.create_outreach(uid, contact_id, c["email"], d["subject"], d["body"], "follow_up" if follow_up else "first")
     warnings = list(d["warnings"])
     if c["status"] == "unconfirmed":

@@ -262,7 +262,7 @@ function ContactBlock({ c, primary }: { c: FoundContact; primary?: boolean }) {
   )
 }
 
-function ResultView({ r }: { r: ContactResult }) {
+export function ResultView({ r }: { r: ContactResult }) {
   const inbox = r.fallback?.inbox
   return (
     <div className="space-y-4">
