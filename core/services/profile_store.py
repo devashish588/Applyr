@@ -1,7 +1,8 @@
 """Whose profile and job preferences to use.
 
 Each account has its own row in user_profiles (migration 031). Without an
-account (local single-user mode) the profile is the profile.json file, as before.
+account (local single-user mode) the profile is the profile.json file, which is
+personal and never committed; until it exists the profile is empty.
 """
 from __future__ import annotations
 
@@ -52,7 +53,7 @@ def load(user_id: Optional[int] = None) -> Dict[str, Any]:
     """The profile of this account, or of whoever the current work is for."""
     uid = user_id if user_id is not None else ai_keys.current_user()
     if uid is None:
-        return _from_file()
+        return _from_file() or _new_profile(None, None)
     from core.services.auth_service import db_conn
     try:
         with db_conn(autocommit=True) as conn, conn.cursor() as cur:
@@ -94,6 +95,5 @@ def save(user_id: Optional[int], profile: Dict[str, Any]) -> None:
 
 
 def load_for_library() -> Dict[str, Any]:
-    """The profile behind the shared job library's rules: the only account's, else profile.json."""
-    uid = ai_keys.single_user_id()
-    return load(uid) if uid is not None else _from_file()
+    """The profile behind the shared job library's rules: the owner's, else the local one."""
+    return load(ai_keys.owner_user_id())

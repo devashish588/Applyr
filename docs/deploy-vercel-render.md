@@ -87,6 +87,9 @@ Repo → Settings → Secrets and variables → Actions → New repository secre
   value, because keys saved in Settings are encrypted with it.
 - `TAVILY_API_KEY` and any server AI keys, as in the README.
 
+In a fork, also add a repository **variable** (the Variables tab) named
+`SCHEDULED_RUNS` with the value `true`, or the scheduled jobs stay off.
+
 ### 5. Check it
 
 Open the Vercel address, sign in with Google, and load Today. Then run

@@ -203,8 +203,18 @@ def test_studio_uses_only_the_accounts_own_resume(world, legacy_resume):
 
 # ── 1.2 Profile and preferences ───────────────────────────────────────────────
 
-def test_profiles_are_separate_and_never_touch_the_shared_file(world, as_user):
-    before = (ROOT / "profile.json").read_bytes()
+@pytest.fixture
+def old_profile(tmp_path, monkeypatch):
+    """A profile.json saved on this install before accounts existed."""
+    path = tmp_path / "profile.json"
+    path.write_text(json.dumps({"personal": {"name": "Old Owner", "email": "old@example.test", "phone": "5550001"},
+                                "job_preferences": {"target_roles": ["Old Role"]}}), encoding="utf-8")
+    monkeypatch.setenv("PROFILE_PATH", str(path))
+    return path
+
+
+def test_profiles_are_separate_and_never_touch_the_shared_file(world, as_user, old_profile):
+    before = old_profile.read_bytes()
     alice, bob = as_user(world.alice), as_user(world.bob)
     r = alice.put("/api/profile", json={"target_roles": ["Alice Role"], "personal": {"phone": "111", "city": "Pune"}})
     assert r.status_code == 200
@@ -212,19 +222,19 @@ def test_profiles_are_separate_and_never_touch_the_shared_file(world, as_user):
     a, b = alice.get("/api/profile").get_json()["profile"], bob.get("/api/profile").get_json()["profile"]
     assert a["job_preferences"]["target_roles"] == ["Alice Role"] and a["personal"]["phone"] == "111"
     assert b["job_preferences"]["target_roles"] == ["Bob Role"] and "phone" not in b["personal"]
-    assert (ROOT / "profile.json").read_bytes() == before
+    assert old_profile.read_bytes() == before
 
 
-def test_new_account_starts_with_only_its_own_name_and_email(world, as_user):
-    owner = json.loads((ROOT / "profile.json").read_text(encoding="utf-8"))["personal"]
+def test_new_account_starts_with_only_its_own_name_and_email(world, as_user, old_profile):
+    owner = json.loads(old_profile.read_text(encoding="utf-8"))["personal"]
     p = as_user(world.bob).get("/api/profile").get_json()["profile"]
     assert p["personal"] == {"name": "Bob", "email": f"bob-{world.tag}@example.test"}
     assert owner["name"] not in json.dumps(p) and owner["phone"] not in json.dumps(p)
 
 
-def test_only_account_keeps_the_profile_from_before_sign_in(world, monkeypatch):
+def test_only_account_keeps_the_profile_from_before_sign_in(world, monkeypatch, old_profile):
     from core.services import profile_store
-    owner = json.loads((ROOT / "profile.json").read_text(encoding="utf-8"))
+    owner = json.loads(old_profile.read_text(encoding="utf-8"))
     monkeypatch.setattr(ai_keys, "single_user_id", lambda: world.bob)
     assert profile_store.load(world.bob) == owner
     monkeypatch.setattr(ai_keys, "single_user_id", lambda: None)  # a second person joins later
@@ -264,7 +274,7 @@ def test_a_run_uses_the_profile_and_resume_of_whoever_started_it(world, as_user)
     assert _orchestrator(world.bob).resume_blocked is True
 
 
-def test_scheduled_run_acts_as_the_only_account(world, monkeypatch):
+def test_scheduled_run_acts_as_the_owner(world, monkeypatch):
     from core.services import scheduler_service
     seen = []
 
@@ -279,10 +289,11 @@ def test_scheduled_run_acts_as_the_only_account(world, monkeypatch):
         monkeypatch.setattr(ai_keys, "single_user_id", lambda: world.alice)
         svc._execute_manual_run("r1", "cron")
         monkeypatch.setattr(ai_keys, "single_user_id", lambda: None)
+        monkeypatch.setattr(ai_keys, "owner_user_id", lambda: world.alice)  # several accounts: the oldest with a resume
         svc._execute_manual_run("r2", "cron")
         with ai_keys.acting_as(world.bob):
             svc._execute_manual_run("r3", "manual")
-    assert seen == [world.alice, None, world.bob]
+    assert seen == [world.alice, world.alice, world.bob]
 
 
 # ── 1.3 Drafts ────────────────────────────────────────────────────────────────

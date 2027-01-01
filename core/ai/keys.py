@@ -138,6 +138,21 @@ def single_user_id() -> Optional[int]:
     return _single_user_id()
 
 
+def owner_user_id() -> Optional[int]:
+    """Whose install this is: the only account, or with several the oldest one that
+    has a resume. Scheduled runs and the shared library's rules follow this person."""
+    uid = single_user_id()
+    if uid is not None:
+        return uid
+    try:
+        with _db().db_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT MIN(user_id) FROM resumes WHERE active = TRUE AND user_id IS NOT NULL")
+                return cur.fetchone()[0]
+    except Exception:
+        return None
+
+
 # ── resolution ────────────────────────────────────────────────────────────────
 def _env_key(provider: str) -> str:
     env, placeholders = PROVIDERS[provider]

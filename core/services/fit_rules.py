@@ -101,22 +101,30 @@ def check(job: dict, profile: dict | None, resume_data: dict | None = None,
     return reasons
 
 
-_CTX: dict = {"at": 0.0, "value": None}
+_CTX: dict = {}  # user id -> (when, value)
+
+
+def clear_context() -> None:
+    _CTX.clear()
 
 
 def fit_context(max_age: float = 300.0) -> tuple[dict, dict, RoleMatcher]:
-    """(profile, resume record, role matcher) for the shared library, cached for a few minutes.
+    """(profile, resume record, role matcher), cached for a few minutes.
 
-    The job library is shared, so this uses profile_store.load_for_library() and the most recently
-    uploaded active resume; per-user fit belongs with per-user matching."""
+    They belong to whoever the current work is for, so a run checks jobs against the
+    person who started it; work for nobody (the daily check) uses the owner's."""
     import json
     import time
-    if _CTX["value"] is not None and time.time() - _CTX["at"] < max_age:
-        return _CTX["value"]
+    from core.ai import keys as ai_keys
+    uid = ai_keys.current_user()
+    hit = _CTX.get(uid)
+    if hit and time.time() - hit[0] < max_age:
+        return hit[1]
     profile, resume = {}, {}
+    uid_for = uid if uid is not None else ai_keys.owner_user_id()
     try:
         from core.services import profile_store
-        profile = profile_store.load_for_library()
+        profile = profile_store.load(uid_for)
     except Exception:
         pass
     try:
@@ -125,8 +133,11 @@ def fit_context(max_age: float = 300.0) -> tuple[dict, dict, RoleMatcher]:
         conn = db._read_conn()  # one read: no BEGIN/ROLLBACK round trips
         try:
             with conn.cursor() as cur:
+                # A resume from before accounts has no user and is the only account's.
                 cur.execute("SELECT roles_json, parsed_json FROM resumes WHERE active = TRUE "
-                            "ORDER BY uploaded_at DESC LIMIT 1")
+                            "AND (user_id IS NOT DISTINCT FROM %s OR (user_id IS NULL AND %s)) "
+                            "ORDER BY user_id NULLS LAST, uploaded_at DESC LIMIT 1",
+                            (uid_for, uid_for is not None and ai_keys.single_user_id() == uid_for))
                 row = cur.fetchone()
         finally:
             db._put_conn(conn)
@@ -135,5 +146,6 @@ def fit_context(max_age: float = 300.0) -> tuple[dict, dict, RoleMatcher]:
             resume = {"roles_json": load(row[0]) or [], "parsed_json": load(row[1])}
     except Exception:
         pass
-    _CTX.update(at=time.time(), value=(profile, resume, RoleMatcher.for_user(profile, resume)))
-    return _CTX["value"]
+    value = (profile, resume, RoleMatcher.for_user(profile, resume))
+    _CTX[uid] = (time.time(), value)
+    return value

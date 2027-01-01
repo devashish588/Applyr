@@ -1,0 +1,25 @@
+name: Update database
+
+# Runs the database updates this version of Applyr needs (scripts/migrate.py).
+# Never runs by itself: Actions tab -> Update database -> Run workflow, after
+# merging a version that adds a file to db/migrations. Needs the DATABASE_URL secret.
+
+on:
+  workflow_dispatch: {}
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python scripts/migrate.py

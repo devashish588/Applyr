@@ -28,7 +28,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from flask import Flask, Response, jsonify, request, session, redirect, stream_with_context, render_template, send_from_directory
+from flask import Flask, Response, jsonify, make_response, request, session, redirect, stream_with_context, render_template, send_from_directory
 from flask_cors import CORS
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
@@ -216,6 +216,8 @@ def auth_callback():
         flow.oauth2session._code_verifier = session.get("oauth_code_verifier")
         flow.fetch_token(code=code)
         claims = auth_service.verify_id_token(flow.credentials.id_token)
+        if auth_service.has_password_account(claims.get("email", "")):
+            return _sign_in_stopped("password")
         with auth_service.db_conn() as conn:
             user_id = auth_service.upsert_user(
                 conn, google_sub=claims["sub"], email=claims.get("email", ""), name=claims.get("name")
@@ -230,6 +232,44 @@ def auth_callback():
     return redirect(_frontend_url())
 
 
+def _email_limit_key() -> str:
+    """One account's guesses are counted together, wherever they come from."""
+    return "signin:" + str((request.get_json(silent=True) or {}).get("email") or "").strip().lower()[:254]
+
+
+def _too_many_tries(_limit):
+    return make_response(jsonify({"error": "Too many tries. Wait 15 minutes and try again."}), 429)
+
+
+def _email_session(make_user_id):
+    data = request.get_json(silent=True) or {}
+    try:
+        user_id = make_user_id(str(data.get("email") or ""), str(data.get("password") or ""), str(data.get("name") or ""))
+    except auth_service.SignInError as e:
+        return jsonify({"error": str(e)}), 400
+    except auth_service.EmailSignInNotReady:
+        logger.error("[auth] Email sign-in needs db/migrations/033_email_sign_in.sql")
+        return jsonify({"error": "Email sign-in isn't set up on this server yet: its database needs an update."}), 503
+    except Exception:
+        logger.exception("[auth] Email sign-in failed")
+        return jsonify({"error": "Couldn't reach the database. Try again in a minute."}), 503
+    session.clear()
+    session["user_id"] = user_id
+    return jsonify({"authenticated": True})
+
+
+@app.route("/api/auth/email/register", methods=["POST"])
+@limiter.limit("20 per hour", on_breach=_too_many_tries)
+def auth_email_register():
+    return _email_session(auth_service.register)
+
+
+@app.route("/api/auth/email/login", methods=["POST"])
+@limiter.limit("10 per 15 minutes", key_func=_email_limit_key, on_breach=_too_many_tries)
+def auth_email_login():
+    return _email_session(lambda email, password, _name: auth_service.sign_in(email, password))
+
+
 @app.route("/api/auth/logout", methods=["POST"])
 def auth_logout():
     session.clear()
@@ -240,7 +280,8 @@ def auth_logout():
 @limiter.exempt  # every visitor's page asks this first
 def auth_me():
     # login_required tells the page a signed-out visitor from a local install without sign-in.
-    signed_out = {"authenticated": False, "login_required": REQUIRE_AUTH}
+    signed_out = {"authenticated": False, "login_required": REQUIRE_AUTH,
+                  "google": auth_service.google_configured()}
     user_id = auth_service.current_user_id()
     if user_id is None:
         return jsonify(signed_out), 200
@@ -1587,6 +1628,8 @@ def api_profile_update():
         logger.error("[app] Profile not saved: %s", e)
         return jsonify({"error": "Your preferences could not be saved: the server's database needs an update."}), 503
     _TODAY_CACHE.pop(user_id, None)  # rank again with the new preferences
+    from core.services.fit_rules import clear_context
+    clear_context()  # and check jobs against them from the next run on
 
     return jsonify({"success": True, "profile": profile})
 
@@ -4185,6 +4228,17 @@ def api_gmail_disconnect():
     gmail = get_gmail_service()
     gmail.revoke_token(auth_service.current_user_id())
     return jsonify({"success": True, "status": "disconnected"})
+
+
+@app.route("/api/onboarding")
+def api_onboarding():
+    """Where this person is in setting up, and what their resume already answers."""
+    from core.services import onboarding
+    try:
+        return jsonify({"success": True, **onboarding.status(auth_service.current_user_id())})
+    except Exception as e:
+        logger.error("[app] Onboarding status failed: %s", type(e).__name__)
+        return jsonify({"success": False, "error": "Couldn't load your setup."}), 500
 
 
 # ── Setup Wizard Status ──────────────────────────────────────────────────────

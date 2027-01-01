@@ -141,12 +141,11 @@ def _ensure_owner_table(_conn_obj=None):
 
 
 def _run_owner():
-    """Run as whoever started it. A run nobody started (cron) is the only account's,
-    so it uses that person's saved preferences and resume and drafts for them; with
-    several accounts it belongs to nobody and uses profile.json."""
+    """Run as whoever started it. A run nobody started (cron) is the owner's, so it
+    uses that person's saved preferences and resume and drafts for them."""
     from core.ai import keys as ai_keys
     uid = ai_keys.current_user()
-    return ai_keys.acting_as(uid if uid is not None else ai_keys.single_user_id())
+    return ai_keys.acting_as(uid if uid is not None else ai_keys.owner_user_id())
 
 
 class SchedulerService:

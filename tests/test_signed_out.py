@@ -33,7 +33,10 @@ def _visitor(web, state=None):
 @pytest.mark.parametrize("required", [True, False])
 def test_the_page_is_told_whether_sign_in_is_needed(web, monkeypatch, required):
     monkeypatch.setattr(web, "REQUIRE_AUTH", required)
-    assert _visitor(web).get("/api/auth/me").get_json() == {"authenticated": False, "login_required": required}
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "id")
+    monkeypatch.delenv("GOOGLE_CLIENT_SECRET", raising=False)
+    assert _visitor(web).get("/api/auth/me").get_json() == {
+        "authenticated": False, "login_required": required, "google": False}
 
 
 def _reason(resp):
