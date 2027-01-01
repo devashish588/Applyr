@@ -11,7 +11,7 @@ export default function NotFoundPage() {
         <p className="break-words text-[14px] text-text-secondary">There's no page at {pathname}.</p>
       </div>
       <Link to="/" className={buttonVariants({ variant: "secondary", size: "lg", className: "self-start" })}>
-        Go to Today
+        Go to For you
       </Link>
     </PlainPage>
   )

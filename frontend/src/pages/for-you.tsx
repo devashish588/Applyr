@@ -43,6 +43,7 @@ export default function ForYouPage() {
   ]
   const todos = maybe.filter((t): t is Todo => !!t)
   const loading = mail.isLoading || queue.isLoading || ahead.isLoading
+  const unread = [mail.isError && "emails", queue.isError && "contacts", ahead.isError && "dates"].filter(Boolean)
   const newJobs = today.data?.new_today ?? 0
 
   return (
@@ -64,7 +65,7 @@ export default function ForYouPage() {
             </Notice>
           )}
           {setup.data?.step === "done" && !setup.data.ai_ready && (
-            <Notice to="/settings" action="Add a key">Jobs are found but not scored: add an AI key in Settings.</Notice>
+            <Notice to="/settings" action="Add a key">Your jobs have basic scores. Add an AI key for better ones, and for letters written for each job.</Notice>
           )}
 
           <section aria-labelledby="todo-title">
@@ -75,8 +76,10 @@ export default function ForYouPage() {
               </ul>
             ) : (
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface p-4">
-                <p className="text-[13px] text-text-secondary">{loading ? "Checking your emails and dates…" : "Nobody is waiting for you. A good time to look for new jobs."}</p>
-                {!loading && <Button size="sm" onClick={start} disabled={isRunning} className="gap-1.5"><Search className="h-3.5 w-3.5" aria-hidden />{isRunning ? "Searching…" : "Find new jobs"}</Button>}
+                <p className="text-[13px] text-text-secondary">{loading ? "Checking your emails and dates…" : unread.length ? `Couldn't check your ${unread.join(" and ")}.` : "Nobody is waiting for you. A good time to look for new jobs."}</p>
+                {!loading && (unread.length > 0
+                  ? <Button size="sm" variant="secondary" onClick={() => { mail.refetch(); queue.refetch(); ahead.refetch() }}>Try again</Button>
+                  : <Button size="sm" onClick={start} disabled={isRunning} className="gap-1.5"><Search className="h-3.5 w-3.5" aria-hidden />{isRunning ? "Searching…" : "Find new jobs"}</Button>)}
               </div>
             )}
           </section>

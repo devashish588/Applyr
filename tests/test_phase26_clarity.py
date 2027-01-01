@@ -16,7 +16,7 @@ def test_dashboard_labels_unambiguous():
 
 def test_discover_shows_visible_vs_total():
     disc = _read("frontend/src/pages/discover-jobs.tsx")
-    assert "Showing" in disc and "in library" in disc
+    assert "Showing" in disc and "that match your filters" in disc
     assert "application_status" in disc.lower() or "Not Applied" in disc
 
 def test_job_card_shows_application_state():

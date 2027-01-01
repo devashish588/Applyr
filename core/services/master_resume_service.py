@@ -22,6 +22,13 @@ logger = logging.getLogger(__name__)
 
 ALLOWED_EXTS = {"pdf", "docx", "doc", "txt"}
 MAX_SIZE = 10 * 1024 * 1024  # 10MB
+NOT_A_RESUME = "That doesn't look like a resume: it has no contact details, education, work or projects."
+UNREADABLE = ("Couldn't read any text in that file. If it is a scan or a photo, use the original PDF or Word file.")
+
+
+def why_refused(rec: dict) -> str:
+    """What to tell the person about a file that was not taken."""
+    return NOT_A_RESUME if rec.get("parse_error") == NOT_A_RESUME else UNREADABLE
 ROOT = Path(__file__).parent.parent.parent
 RESUME_DIR = ROOT / "resume"
 
@@ -293,7 +300,7 @@ class MasterResumeService:
         if not data:
             raise ValueError("Empty file")
         if len(data) > MAX_SIZE:
-            raise ValueError(f"File too large ({len(data)} bytes). Max {MAX_SIZE}")
+            raise ValueError(f"That file is {len(data) / 1048576:.0f} MB. Use one of up to {MAX_SIZE // 1048576} MB.")
         mime, _ = mimetypes.guess_type(safe)
         rdir = _resume_dir()
         rdir.mkdir(parents=True, exist_ok=True)
@@ -337,7 +344,9 @@ class MasterResumeService:
                 if parsed_obj:
                     parsed = parsed_obj.model_dump() if hasattr(parsed_obj, "model_dump") else dict(parsed_obj.__dict__)
                     # Minimal validation: must have some content
-                    if parsed and (parsed.get("skills") or parsed.get("name") or parsed.get("experience")):
+                    if parsed and not any(parsed.get(k) for k in ("email", "phone", "experience", "education", "projects")):
+                        parse_error = NOT_A_RESUME
+                    elif parsed and (parsed.get("skills") or parsed.get("name") or parsed.get("experience")):
                         parse_ok = True
                         parsed_json = parsed
                         skills_json = parsed.get("skills") or []

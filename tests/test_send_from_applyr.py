@@ -208,15 +208,15 @@ def test_a_refused_email_can_be_tried_again_but_an_unsure_one_cannot(world):
 def test_an_uploaded_resume_survives_the_disk_being_wiped(world, tmp_path):
     import io
     from unittest.mock import patch
-    parsed = SimpleNamespace(model_dump=lambda: {"name": "P", "skills": ["Python"]})
+    parsed = SimpleNamespace(model_dump=lambda: {"name": "P", "email": "p@x.test", "skills": ["Python"]})
     with patch("agents.resume_parser_agent.ResumeParserAgent") as agent:
         agent.return_value.parse_file.return_value = parsed
-        rid = world.act(world.me).post("/api/resume", data={"file": (io.BytesIO(b"my resume"), "me.txt")}).get_json()["resume"]["id"]
+        rid = world.act(world.me).post("/api/resume", data={"file": (io.BytesIO(b"Me Test\nme@example.com\nSkills: Python"), "me.txt")}).get_json()["resume"]["id"]
     for f in tmp_path.iterdir():
         f.unlink()
     from core.services.master_resume_service import get_master_resume_service
-    assert get_master_resume_service().active_file(world.me) == ("me.txt", b"my resume")
-    assert world.act(world.me).get(f"/api/resume/file/{rid}").data == b"my resume"
+    assert get_master_resume_service().active_file(world.me) == ("me.txt", b"Me Test\nme@example.com\nSkills: Python")
+    assert world.act(world.me).get(f"/api/resume/file/{rid}").data == b"Me Test\nme@example.com\nSkills: Python"
     assert world.act(world.other).get(f"/api/resume/file/{rid}").status_code == 404
 
 

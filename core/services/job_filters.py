@@ -96,6 +96,7 @@ BIG_TECH = rf"company ~* '^({_BIG_TECH})\y'"
 # ── Sort ──────────────────────────────────────────────────────────────────────
 def order_by(sort: str | None, date_col: str) -> str:
     return {
+        "best": f"fit_score DESC NULLS LAST, {date_col} DESC NULLS LAST, id DESC",
         "oldest": f"{date_col} ASC NULLS LAST, id ASC",
         "company_az": "lower(company) ASC, id DESC",
         "company_za": "lower(company) DESC, id DESC",

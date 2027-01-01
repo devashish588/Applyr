@@ -9,7 +9,8 @@ import { AskAboutJob } from "@/components/jobs/ask-about-job"
 import { Topbar } from "@/components/layout/topbar"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
+import { Button, buttonVariants } from "@/components/ui/button"
+import { LoadError } from "@/components/ui/load-error"
 import { Skeleton } from "@/components/ui/skeleton"
 import { PriorityBadge } from "@/components/ui/priority-badge"
 import { MatchScore } from "@/components/ui/match-score"
@@ -32,7 +33,7 @@ export default function JobDetailPage() {
   const { jobId } = useParams()
   const navigate = useNavigate()
   const id = jobId ? parseInt(jobId, 10) : null
-  const { data, isLoading, isError } = useJobDetail(id)
+  const { data, isLoading, isError, error, refetch } = useJobDetail(id)
   const job: any = (data as any)?.job || (data as any)
   const hookMatch: any = (data as any)?.match
   const { data: apps } = useApplications()
@@ -56,8 +57,9 @@ export default function JobDetailPage() {
     <>
       <Topbar parent={{ to: "/discover", label: "Jobs" }} title="Job" icon={<Target className="h-4 w-4 text-text-muted" />} />
       <div className="p-12 max-w-md mx-auto text-center space-y-3">
-        <p className="text-sm text-text-primary">Job detail record unavailable.</p>
-        <Button size="sm" variant="outline" onClick={() => navigate(-1)}>Back to Discover</Button>
+        {isError && (error as any)?.response?.status !== 404 ? <LoadError what="this job" onRetry={() => refetch()} />
+          : <p className="text-sm text-text-primary">This job isn't in Applyr any more.</p>}
+        <Link to="/discover" className={buttonVariants({ variant: "outline", size: "sm" })}>Back to jobs</Link>
       </div>
     </>
   )
@@ -75,14 +77,14 @@ export default function JobDetailPage() {
   return (
     <>
       <Topbar parent={{ to: "/discover", label: "Jobs" }} title="Job" icon={<Target className="h-4 w-4 text-text-muted" />} />
-      <div className="flex-1 overflow-y-auto p-6 max-w-4xl mx-auto space-y-6">
+      <div className="w-full min-w-0 flex-1 overflow-y-auto p-4 sm:p-6 max-w-4xl mx-auto space-y-6">
 
         {/* Back Navigation & Main Card */}
         <div className="space-y-4">
           <Button
             variant="ghost"
             size="sm"
-            onClick={() => navigate(-1)}
+            onClick={() => navigate("/discover")}
             className="text-text-muted hover:text-text-primary px-0 hover:bg-transparent -ml-1 text-xs"
           >
             <ArrowLeft className="h-3.5 w-3.5 mr-1.5" /> Back to jobs
@@ -113,7 +115,7 @@ export default function JobDetailPage() {
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <PriorityBadge tier={priority || derivePriority(job.fit_score)} size="md" />
+                <PriorityBadge tier={priority || derivePriority(job.fit_score ?? match?.final_score)} size="md" />
                 {job.freshness_state && <Badge variant="outline">{job.freshness_state}</Badge>}
                 {job.is_duplicate_of && <Badge variant="neutral">Linked Duplicate</Badge>}
               </div>
@@ -123,13 +125,13 @@ export default function JobDetailPage() {
               {job.url && (
                 <a href={job.url} target="_blank" rel="noreferrer">
                   <Button variant="outline" size="sm" className="h-8 text-xs gap-1.5">
-                    <ExternalLink className="h-3.5 w-3.5" /> Posting Link
+                    <ExternalLink className="h-3.5 w-3.5" /> Open the post
                   </Button>
                 </a>
               )}
               <Link to={`/studio/${job.id}`}>
                 <Button size="sm" className="h-8 text-xs gap-1.5">
-                  <Sparkles className="h-3.5 w-3.5" /> Prepare Application in Studio
+                  <Sparkles className="h-3.5 w-3.5" /> Prepare application
                 </Button>
               </Link>
               {isHidden ? (
@@ -162,7 +164,7 @@ export default function JobDetailPage() {
         {next && (
           <div className="rounded-xl border border-accent/30 bg-accent/[0.03] p-4 text-xs flex items-center justify-between">
             <div>
-              <span className="font-semibold text-accent block">Recommended Action: {next.label}</span>
+              <span className="font-semibold text-accent block">Next: {next.label}</span>
               <span className="text-text-muted">{next.description}</span>
             </div>
           </div>
@@ -176,8 +178,8 @@ export default function JobDetailPage() {
             {appStatus?.applied_at && <span className="text-xs text-text-faint">Applied on {new Date(appStatus.applied_at).toLocaleDateString()}</span>}
             {appStatus?.updated_at && appStatus.state!=="APPLIED" && <span className="text-xs text-text-faint">Updated {new Date(appStatus.updated_at).toLocaleDateString()}</span>}
           </div>
-          {!appStatus && <p className="mt-2 text-xs text-text-faint">No application yet — use Studio to prepare.</p>}
-          {appStatus?.state==="APPLIED" && <p className="mt-2 text-xs text-text-muted">You have already applied to this job. Opening the same canonical job again will keep this state.</p>}
+          {!appStatus && <p className="mt-2 text-xs text-text-faint">No application yet. Press Prepare application to start one.</p>}
+          {appStatus?.state==="APPLIED" && <p className="mt-2 text-xs text-text-muted">You have already applied to this job.</p>}
           {appStatus?.state==="READY_TO_APPLY" && <p className="mt-2 text-xs text-text-muted">Ready to send — check Applications for the draft.</p>}
         </div>
 
@@ -190,8 +192,8 @@ export default function JobDetailPage() {
 
           {/* Match Score & Priority Breakdown */}
           <div className="rounded-xl border border-border bg-bg-secondary p-5 space-y-3">
-            <div className="text-[11px] font-medium uppercase tracking-wider text-text-muted">Compatibility Audit</div>
-            <MatchScore score={match?.final_score ?? job.fit_score} label="Overall Fit" showBar={true} size="lg" />
+            <div className="text-[11px] font-medium uppercase tracking-wider text-text-muted">How well it fits</div>
+            <MatchScore score={job.fit_score ?? match?.final_score} label="Fit" showBar={true} size="lg" />
             {match?.explanation && (
               <div className="text-xs text-text-secondary leading-relaxed bg-white/[0.01] p-3 rounded-lg border border-border/40">
                 <FormattedText content={match.explanation} />
@@ -201,7 +203,7 @@ export default function JobDetailPage() {
 
           {/* Recommended Reasons & Gaps */}
           <div className="rounded-xl border border-border bg-bg-secondary p-5 space-y-4">
-            <div className="text-[11px] font-medium uppercase tracking-wider text-text-muted">Skill Alignment & Gaps</div>
+            <div className="text-[11px] font-medium uppercase tracking-wider text-text-muted">Your skills and this job</div>
             <EvidenceList
               items={[
                 ...(match?.matched_skills || match?.skills_to_highlight || []).map((s: string) => ({ label: s, status: "satisfied" as const })),
@@ -209,7 +211,7 @@ export default function JobDetailPage() {
               ]}
             />
             {(!match?.matched_skills?.length && !match?.skills_to_highlight?.length && !match?.missing_skills?.length) && (
-              <p className="text-xs text-text-faint">No detailed skill alignment data available yet.</p>
+              <p className="text-xs text-text-faint">The post doesn't name any skills to compare.</p>
             )}
           </div>
 
@@ -220,18 +222,12 @@ export default function JobDetailPage() {
 
         {/* Job Description Requirements */}
         <div className="rounded-xl border border-border bg-bg-secondary p-5 space-y-3">
-          <div className="text-[11px] font-medium uppercase tracking-wider text-text-muted">Role Description Snippet</div>
+          <div className="text-[11px] font-medium uppercase tracking-wider text-text-muted">From the post</div>
           <p className="text-xs text-text-secondary leading-relaxed whitespace-pre-wrap bg-black/20 p-4 rounded-lg border border-border/60 max-h-60 overflow-auto font-mono">
             {job.jd_text?.slice(0, 800) || "No job description text available."}
           </p>
         </div>
 
-        {application && (
-          <div className="rounded-xl border border-border bg-bg-secondary p-4 text-xs flex justify-between items-center">
-            <span className="text-text-muted">Application Record Status:</span>
-            <span className="font-semibold text-accent">{application.current_state} {application.final_outcome ? `· ${application.final_outcome}` : ""}</span>
-          </div>
-        )}
 
       </div>
     </>
@@ -247,8 +243,8 @@ function OpportunityIntelligenceSection({ jobId }: { jobId: number }) {
   if (isLoading) {
     return (
       <div className="rounded-xl border border-border bg-bg-secondary p-5 space-y-3">
-        <div className="text-[11px] font-medium uppercase tracking-wider text-text-muted">Opportunity Intelligence</div>
-        <p className="text-xs text-text-faint">Loading opportunity context…</p>
+        <div className="text-[11px] font-medium uppercase tracking-wider text-text-muted">Screening</div>
+        <p className="text-xs text-text-faint">Looking at how strict the screening seems…</p>
       </div>
     )
   }
@@ -269,7 +265,7 @@ function OpportunityIntelligenceSection({ jobId }: { jobId: number }) {
   ]
   return (
     <div className="rounded-xl border border-border bg-bg-secondary p-5 space-y-3">
-      <div className="text-[11px] font-medium uppercase tracking-wider text-text-muted">Opportunity Intelligence</div>
+      <div className="text-[11px] font-medium uppercase tracking-wider text-text-muted">Screening</div>
       <p className="text-[11px] text-text-faint">Shortlisting strictness estimates how restrictive the job&apos;s initial screening requirements appear to be.</p>
       {data.competition_intensity?.status === "DETERMINED" && (
         <p className="text-[11px] text-text-faint">Competition intensity is estimated from available job/context signals.</p>
@@ -281,7 +277,7 @@ function OpportunityIntelligenceSection({ jobId }: { jobId: number }) {
         {rows.map((r) => (
           <div key={r.label} className="flex items-center justify-between text-xs">
             <span className="text-text-muted">{r.label}</span>
-            <span className="font-mono text-text-faint">{r.signal.level}</span>
+            <span className="text-text-secondary">{r.signal.level === "UNKNOWN" ? "Can't tell" : r.signal.level.charAt(0) + r.signal.level.slice(1).toLowerCase()}</span>
           </div>
         ))}
       </div>
@@ -296,7 +292,7 @@ function OpportunityIntelligenceSection({ jobId }: { jobId: number }) {
         </div>
       )}
       {allUnknown && (
-        <p className="text-[11px] text-text-faint">Opportunity intelligence is not yet available.</p>
+        <p className="text-[11px] text-text-faint">The post doesn't say enough to tell.</p>
       )}
     </div>
   )

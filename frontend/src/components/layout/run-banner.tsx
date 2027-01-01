@@ -33,7 +33,7 @@ export function RunBanner() {
           <span role="status">{s.scheduled ? "Scheduled discovery" : "Discovery"}: {RUN_STAGES[stage].toLowerCase()}</span>
           <span className="font-mono text-[11px] tabular-nums text-text-secondary">{s.currentPct}% · {clock(elapsed)}</span>
         </p>
-        <p className="truncate text-[12px] text-text-secondary">{s.currentMsg}</p>
+        <p className={`truncate text-[12px] ${s.unreachable ? "text-amber" : "text-text-secondary"}`}>{s.unreachable ? "Can't reach the server just now. Trying again every few seconds." : s.currentMsg}</p>
         <div role="progressbar" aria-label="Discovery progress" aria-valuenow={s.currentPct} aria-valuemin={0} aria-valuemax={100}
           className="mt-1.5 h-1 overflow-hidden rounded-full bg-white/[0.06]">
           <div className="h-full rounded-full bg-accent transition-[width] duration-700" style={{ width: `${Math.max(2, s.currentPct)}%` }} />

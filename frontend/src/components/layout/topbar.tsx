@@ -1,4 +1,4 @@
-import { UserPlus, MailPlus, Search, Loader2, FileText, LogOut } from "lucide-react"
+import { Play, UserPlus, MailPlus, Search, Loader2, FileText, LogOut } from "lucide-react"
 import { Link, useNavigate } from "react-router-dom"
 import { usePipeline } from "@/hooks/use-pipeline"
 import { useLayoutStore } from "@/store/layout-store"
@@ -84,6 +84,7 @@ export function Topbar({ title, icon, parent, links }: TopbarProps) {
           onClick={start}
           disabled={isRunning}
           className="flex items-center gap-1.5 rounded-lg bg-accent/90 px-2.5 py-1.5 text-[12px] font-medium text-white shadow-sm shadow-accent/10 transition-all hover:bg-accent hover:shadow-md hover:shadow-accent/15 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 sm:px-3.5"
+          aria-label={isRunning ? "Searching for jobs" : "Run Discovery"}
           title={isRunning ? "Searching…" : "Run Discovery"}
         >
           {isRunning ? (
@@ -93,8 +94,8 @@ export function Topbar({ title, icon, parent, links }: TopbarProps) {
             </>
           ) : (
             <>
-              <Search className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Run Discovery</span>
+              <Play className="h-3.5 w-3.5" />
+              <span>Run<span className="hidden sm:inline"> Discovery</span></span>
             </>
           )}
         </button>

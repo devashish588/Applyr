@@ -5,6 +5,9 @@ import { useAuth } from "@/hooks/use-auth"
 import { EmailSignIn } from "@/components/email-sign-in"
 import { PlainPage } from "@/components/layout/plain-page"
 
+/** True when this tab was signed in and the session ran out (App.tsx), not when the person signed out. */
+const sessionEnded = () => { try { return sessionStorage.getItem("applyr.ended") === "1" } catch { return false } }
+
 /** Why the server sent someone back here (_sign_in_stopped in ui/app.py). */
 const STOPPED: Record<string, string> = {
   cancelled: "Sign-in was cancelled. You can try again below.",
@@ -23,7 +26,7 @@ const STEPS = [
 export default function SignInPage() {
   const reason = useSearchParams()[0].get("signin")
   const google = useAuth().data?.google ?? true
-  const notice = reason && (STOPPED[reason] ?? STOPPED.failed)
+  const notice = reason ? (STOPPED[reason] ?? STOPPED.failed) : sessionEnded() ? "You were signed out. Sign in again to carry on." : null
 
   return (
     <PlainPage>

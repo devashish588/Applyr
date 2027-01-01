@@ -267,4 +267,4 @@ def test_feed_copy_lock():
     assert "Best matches based on your profile" not in today
     discover = (repo / "frontend" / "src" / "pages" / "discover-jobs.tsx").read_text(encoding="utf-8", errors="ignore")
     assert "Best matches based on your profile" not in discover
-    assert "Browse jobs discovered for your profile" in discover
+    assert "Open jobs that match your roles, level and places" in discover

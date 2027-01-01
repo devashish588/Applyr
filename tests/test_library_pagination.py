@@ -333,7 +333,7 @@ def test_frontend_pagination_contract():
     # 33. no client-side slice truncation of the server page
     assert "slice(0, 30)" not in discover
     # 34. range + filtered-total count text
-    assert "matching filters" in discover or "matching jobs" in discover
+    assert "that match your filters" in discover
     assert "filteredTotal" in discover
     # 35. placeholder matches implemented fields (title/company/jd_text/location;
     # skills surface through jd_text — proven by test_skill_term_in_description_matches)

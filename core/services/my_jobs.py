@@ -32,7 +32,7 @@ _OWN = {
     "status": "COALESCE(u.status, 'found')",
     "hidden_at": "u.hidden_at",
 }
-_columns: list[str] = []   # of jobs; empty until migration 037 has run
+_columns: tuple = ()   # of jobs; empty until migration 037 has run
 _working: dict[int, threading.Thread] = {}
 _lock = threading.Lock()
 
@@ -42,7 +42,8 @@ def _conn():
     return connect()
 
 
-def _cols() -> list[str]:
+def _cols() -> tuple:
+    global _columns
     if not _columns:
         conn = _conn()
         try:
@@ -54,7 +55,8 @@ def _cols() -> list[str]:
         finally:
             conn.close()
         if any(t == "user_jobs" for t, _ in rows):
-            _columns.extend(c for t, c in rows if t == "jobs")
+            # In one step: requests arriving together must not each add to the same list.
+            _columns = tuple(c for t, c in rows if t == "jobs")
     return _columns
 
 

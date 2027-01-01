@@ -44,7 +44,7 @@ function KpiCard({ label, value, sub, icon: Icon, semantic, emptyText }: { label
 }
 
 export default function AnalyticsPage() {
-  const { data: analytics, error, refetch } = useAnalytics()
+  const { data: analytics, error, refetch, isLoading } = useAnalytics()
   const hasAnalytics = !!analytics
 
   const sourceData = analytics?.applications_by_source
@@ -82,6 +82,15 @@ export default function AnalyticsPage() {
     color: "#EDEEF0",
   }
 
+  if (isLoading) {
+    return (
+      <>
+        <Topbar parent={{ to: "/", label: "For you" }} title="Analytics" icon={<BarChart3 className="h-4 w-4" />} />
+        <p role="status" className="p-6 text-[13px] text-text-secondary">Loading your numbers…</p>
+      </>
+    )
+  }
+
   if (error && !analytics) {
     return (
       <>
@@ -94,7 +103,7 @@ export default function AnalyticsPage() {
   return (
     <>
       <Topbar parent={{ to: "/", label: "For you" }} title="Analytics" icon={<BarChart3 className="h-4 w-4" />} />
-      <div className="flex-1 overflow-y-auto p-6">
+      <div className="w-full min-w-0 flex-1 overflow-y-auto p-4 sm:p-6">
         <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.35 }}>
           {/* Header with time range and confidence legend */}
           <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
@@ -138,7 +147,7 @@ export default function AnalyticsPage() {
                         </span>
                       </div>
                       <div className="h-2 overflow-hidden rounded-full bg-white/[0.04]">
-                        <div className="h-full rounded-full transition-all duration-700" style={{ width: `${stage.hasData ? Math.max(pct, 6) : 4}%`, background: stage.hasData ? stage.color : "rgba(255,255,255,0.08)" , opacity: stage.hasData ? 0.9 : 0.4 }} />
+                        <div className="h-full rounded-full transition-all duration-700" style={{ width: `${stage.hasData && stage.value > 0 ? Math.max(pct, 6) : 0}%`, background: stage.hasData ? stage.color : "rgba(255,255,255,0.08)" , opacity: stage.hasData ? 0.9 : 0.4 }} />
                       </div>
                       {i < funnel.length-1 && <div className="flex justify-center py-1"><span className="text-[10px] text-text-faint">↓</span></div>}
                     </div>

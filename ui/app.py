@@ -48,6 +48,7 @@ from core.services.gmail_service import GmailService, get_gmail_service
 from core.services import auth_service
 from core.services import my_jobs
 from core.services import profile_store
+from core.services.master_resume_service import why_refused
 from core.services.application_service import NotFoundError
 from core.services.found_on import add_found_on, describe
 from core.ai import keys as ai_keys
@@ -1160,7 +1161,7 @@ def api_upload_resume():
             result["inferred_roles"] = _inferred_roles()
             result["health"] = {"resume_parsed": True}
     else:
-        result["parse_error"] = "Resume parsing failed. Previous active resume remains active."
+        result["error"] = result["parse_error"] = why_refused(rec)
         result["inferred_roles"] = _inferred_roles()
         result["health"] = {"resume_parsed": False}
         return jsonify(result), 400
@@ -1465,7 +1466,7 @@ def api_master_resume_upload():
         except Exception:
             pass
         return jsonify({"success": True, "resume": _sanitize_resume_response(rec), "status": rec.get("status")})
-    return jsonify({"success": False, "resume": _sanitize_resume_response(rec), "error": "Resume parsing failed. Previous active resume remains active."}), 400
+    return jsonify({"success": False, "resume": _sanitize_resume_response(rec), "error": why_refused(rec)}), 400
 
 
 @app.route("/api/resume/replace", methods=["POST"])
@@ -2915,8 +2916,22 @@ def api_coming_up():
         return jsonify({"error": "Could not load your interviews and walk-ins"}), 500
 
 
-_TODAY_CACHE: dict = {}  # {user_id: (time, ranked jobs)}
+_TODAY_CACHE: dict = {}  # {user_id: (time, ranked jobs, runs finished by then)}
 _TODAY_TTL = 600
+
+
+def _runs_finished() -> int | None:
+    """Changes when a run ends, wherever it worked: a list ranked before it is out of date."""
+    try:
+        conn = get_db()._read_conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT COUNT(*) FROM run_log WHERE LOWER(status) <> 'running'")
+                return cur.fetchone()[0]
+        finally:
+            get_db()._put_conn(conn)
+    except Exception:
+        return None
 
 
 @app.route("/api/today")
@@ -2933,8 +2948,9 @@ def api_today():
         refresh = request.args.get("refresh") == "1"
         user_id = auth_service.current_user_id()
         cached = _TODAY_CACHE.get(user_id)
-        if refresh or not cached or time.time() - cached[0] > _TODAY_TTL:
-            _TODAY_CACHE[user_id] = cached = (time.time(), _ranked_feed()[0])
+        runs = _runs_finished()
+        if refresh or not cached or time.time() - cached[0] > _TODAY_TTL or cached[2] != runs:
+            _TODAY_CACHE[user_id] = cached = (time.time(), _ranked_feed()[0], runs)
         ranked = cached[1]
         resume_skills = None
         try:

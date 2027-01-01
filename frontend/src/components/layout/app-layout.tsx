@@ -4,6 +4,7 @@ import { AnimatePresence, motion, useReducedMotion } from "framer-motion"
 import { AppSidebar } from "./app-sidebar"
 import { RunBanner } from "./run-banner"
 import { StatusBar } from "./status-bar"
+import { Toast } from "./toast"
 import { useRunWatcher } from "@/hooks/use-run-watcher"
 import { CommandPalette } from "./command-palette"
 import { useLayoutStore } from "@/store/layout-store"
@@ -58,6 +59,7 @@ export function AppLayout() {
         <StatusBar />
       </main>
       <CommandPalette />
+      <Toast />
     </div>
   )
 }

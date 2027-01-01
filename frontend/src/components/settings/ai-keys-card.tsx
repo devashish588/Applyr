@@ -59,7 +59,7 @@ export function AIKeysCard() {
           <KeyRound className="h-3.5 w-3.5 text-accent" /> AI provider keys
         </div>
         <p className="mt-1.5 text-[12px] text-text-muted">
-          Applyr needs one key to score and tailor jobs. Keys are checked with the provider, stored encrypted,
+          With one key, AI scores your jobs and writes your letters. Without one you get basic scores and plain letters. Keys are checked with the provider, stored encrypted,
           and used before any key on the server.
         </p>
       </div>

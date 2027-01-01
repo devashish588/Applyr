@@ -40,7 +40,10 @@ export function CommandPalette() {
 
   const commands: Command[] = useMemo(() => {
     const go = (path: string) => () => { setCommandOpen(false); navigate(path) }
+    const words = query.trim()
+    const find = `/discover?q=${encodeURIComponent(words)}`
     return [
+      ...(words ? [{ label: `Find jobs: ${words}`, group: "Navigate", icon: "compass", path: find, action: go(find) }] : []),
       { label: "For you", group: "Navigate", icon: "home", path: "/", action: go("/") },
       { label: "Your progress", group: "Navigate", icon: "analytics", path: "/progress", action: go("/progress") },
       { label: "Jobs", group: "Navigate", icon: "compass", path: "/discover", action: go("/discover") },
@@ -49,13 +52,12 @@ export function CommandPalette() {
       { label: "Resume", group: "Navigate", icon: "wand", path: "/resume", action: go("/resume") },
       { label: "Career Copilot", group: "Navigate", icon: "bot", path: "/copilot", action: go("/copilot") },
       { label: "Interview prep", group: "Navigate", icon: "graduation", path: "/opportunities?tab=interview", action: go("/opportunities?tab=interview") },
-      { label: "Application Studio", group: "Navigate", icon: "wand", path: "/studio/1", action: go("/studio/1") },
       { label: "Contacts", group: "Navigate", icon: "users", path: "/network", action: go("/network") },
       { label: "Drafts and replies", group: "Navigate", icon: "mail", path: "/opportunities?tab=drafts", action: go("/opportunities?tab=drafts") },
       { label: "Analytics", group: "Navigate", icon: "analytics", path: "/analytics", action: go("/analytics") },
       { label: "Settings", group: "Navigate", icon: "settings", path: "/settings", action: go("/settings") },
     ]
-  }, [navigate, setCommandOpen])
+  }, [navigate, setCommandOpen, query])
 
   const icons: Record<string, React.ReactNode> = {
     home: <Home className="h-4 w-4" />, compass: <Compass className="h-4 w-4" />,

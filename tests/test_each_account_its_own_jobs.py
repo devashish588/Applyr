@@ -132,3 +132,11 @@ def test_matches_are_each_persons(two):
     with ai_keys.acting_as(two.b):
         other = two.db.get_job_by_id(job_id)
         assert other["fit_score"] is None and other["match_details_json"] is None
+
+
+def test_requests_arriving_together_read_the_columns_once_each(two, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    monkeypatch.setattr(my_jobs, "_columns", ())
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda _: my_jobs.source(uid=two.a), range(16)))
+    assert len(my_jobs._columns) == len(set(my_jobs._columns)) > 20

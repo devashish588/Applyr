@@ -7,6 +7,7 @@ import { useEmailStatus, useSystemStatus } from "@/hooks/use-dashboard"
 import { useSendTestEmail } from "@/hooks/use-emails"
 import { fetchGmailAuthUrl } from "@/api/settings"
 import { cn, errorReason } from "@/lib/utils"
+import { showError } from "@/store/toast-store"
 import { useState, useRef } from "react"
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query"
 import { fetchJobSources, createJobSource, updateJobSource, deleteJobSource, testJobSource, fetchJobSourcesHealth } from "@/api/job_sources"
@@ -37,20 +38,20 @@ export default function SettingsPage() {
     try {
       const url = await fetchGmailAuthUrl()
       window.open(url, "_blank")
-    } catch {
-      // handle error
+    } catch (e) {
+      showError(`Couldn't open Gmail's sign-in. ${errorReason(e)}`)
     }
   }
 
   return (
     <>
-      <Topbar title="Settings & Integration" icon={<SettingsIcon className="h-4 w-4 text-text-muted" />} />
-      <div className="flex-1 overflow-y-auto p-6 max-w-6xl mx-auto space-y-6">
+      <Topbar title="Settings" icon={<SettingsIcon className="h-4 w-4 text-text-muted" />} />
+      <div className="w-full min-w-0 flex-1 overflow-y-auto p-4 sm:p-6 max-w-6xl mx-auto space-y-6">
         <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }}>
 
           <div className="mb-6">
-            <h2 className="text-base font-semibold text-text-primary tracking-tight">System Settings & Integrations</h2>
-            <p className="text-xs text-text-muted">Manage API credentials, email delivery providers, and application automation parameters</p>
+            <h2 className="text-base font-semibold text-text-primary tracking-tight">Settings</h2>
+            <p className="text-xs text-text-muted">Your resume, what to look for, AI keys and email</p>
           </div>
 
           <MasterResumeCard />
@@ -60,13 +61,15 @@ export default function SettingsPage() {
             <JobPreferencesCard />
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          {canEdit && <details className="rounded-xl border border-border p-4">
+            <summary className="cursor-pointer text-[13px] font-medium text-text-secondary">Server settings, for whoever runs this Applyr</summary>
+          <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-6">
 
             {/* Configuration */}
             <div className="rounded-xl border border-border bg-bg-secondary p-5 space-y-4">
               <div className="text-[11px] font-medium uppercase tracking-wider text-text-muted flex items-center justify-between">
                 <span className="flex items-center gap-2">
-                  <Sliders className="h-3.5 w-3.5 text-accent" /> Engine Configuration
+                  <Sliders className="h-3.5 w-3.5 text-accent" /> Runs and limits
                 </span>
               </div>
               {config ? (
@@ -95,7 +98,7 @@ export default function SettingsPage() {
             {/* API Keys */}
             <div className="rounded-xl border border-border bg-bg-secondary p-5 space-y-4">
               <div className="text-[11px] font-medium uppercase tracking-wider text-text-muted flex items-center gap-2">
-                <ShieldCheck className="h-3.5 w-3.5 text-accent" /> Service API Keys & Secrets
+                <ShieldCheck className="h-3.5 w-3.5 text-accent" /> Keys on the server
               </div>
               {status?.env_keys ? (
                 <div className="space-y-2.5 pt-1">
@@ -120,24 +123,26 @@ export default function SettingsPage() {
 
           </div>
 
+          </details>}
+
           <div className="mt-6 grid grid-cols-1 md:grid-cols-2 gap-6">
 
             {/* Email Integration */}
             <div className="rounded-xl border border-border bg-bg-secondary p-5 space-y-4">
               <div className="text-[11px] font-medium uppercase tracking-wider text-text-muted flex items-center gap-2">
-                <Mail className="h-3.5 w-3.5 text-accent" /> Email Dispatcher Provider
+                <Mail className="h-3.5 w-3.5 text-accent" /> Email
               </div>
               <div className="space-y-3 pt-1 text-xs">
                 <div className="flex items-center justify-between py-1 border-b border-border/40">
-                  <span className="text-text-muted">Active Provider</span>
+                  <span className="text-text-muted">Sends with</span>
                   <span className="font-medium text-text-primary">{email?.provider || "—"}</span>
                 </div>
                 <div className="flex items-center justify-between py-1 border-b border-border/40">
-                  <span className="text-text-muted">Dispatch Address</span>
+                  <span className="text-text-muted">Sends from</span>
                   <span className="truncate font-medium text-text-primary">{email?.from_email || "—"}</span>
                 </div>
                 <div className="flex items-center justify-between py-1 border-b border-border/40">
-                  <span className="text-text-muted">Connection Status</span>
+                  <span className="text-text-muted">Connection</span>
                   <span className={cn("font-medium", email?.configured ? "text-emerald-400" : "text-amber")}>
                     {email?.configured ? "Connected" : "Not configured"}
                   </span>
@@ -145,7 +150,7 @@ export default function SettingsPage() {
                 {email?.gmail && (
                   <>
                     <div className="flex items-center justify-between py-1 border-b border-border/40">
-                      <span className="text-text-muted">Gmail OAuth</span>
+                      <span className="text-text-muted">Gmail</span>
                       <span className={cn("font-medium", email.gmail.configured ? "text-emerald-400" : "text-text-muted")}>
                         {email.gmail.configured ? email.gmail.account || "Connected" : "Not connected"}
                       </span>
@@ -156,7 +161,7 @@ export default function SettingsPage() {
                         size="sm"
                         className="mt-2 w-full text-xs gap-1.5"
                       >
-                        <ExternalLink className="h-3.5 w-3.5" /> Connect Gmail Account
+                        <ExternalLink className="h-3.5 w-3.5" /> Connect Gmail
                       </Button>
                     )}
                   </>
@@ -172,7 +177,7 @@ export default function SettingsPage() {
                     value={testTo}
                     onChange={(e) => setTestTo(e.target.value)}
                     placeholder="test@example.com"
-                    className="h-8 flex-1 rounded-lg border border-border bg-white/[0.02] px-3 text-xs text-text-primary outline-none focus:border-accent/60 placeholder:text-text-faint"
+                    aria-label="Address for a test email" className="h-8 min-w-0 flex-1 rounded-lg border border-border bg-white/[0.02] px-3 text-xs text-text-primary outline-none focus:border-accent/60 placeholder:text-text-faint"
                   />
                   <Button
                     onClick={() => testMutation.mutate(testTo || undefined)}
@@ -191,7 +196,7 @@ export default function SettingsPage() {
             {/* System Setup Status */}
             <div className="rounded-xl border border-border bg-bg-secondary p-5 space-y-4">
               <div className="text-[11px] font-medium uppercase tracking-wider text-text-muted flex items-center justify-between">
-                <span>System Onboarding Checklist</span>
+                <span>Set-up checklist</span>
                 {setup && (
                   <span className="font-mono text-xs font-semibold text-text-primary">{setup.completed}/{setup.total} Complete</span>
                 )}
@@ -219,12 +224,12 @@ export default function SettingsPage() {
           {/* Job Sources (Multi-Source Discovery) */}
           <div className="mt-6 rounded-xl border border-border bg-bg-secondary p-5 space-y-4">
             <div className="text-[11px] font-medium uppercase tracking-wider text-text-muted flex items-center gap-2">
-              <Globe className="h-3.5 w-3.5 text-accent" /> Job Sources — Independent Discovery
+              <Globe className="h-3.5 w-3.5 text-accent" /> Job sources
             </div>
-            <p className="text-[11px] text-text-muted">Configured sources are executed independently per run. Each shows adapter (Search/GenericHTML/RSS/JSON/ATS) and health (SUCCESS/NO_RESULTS/TIMEOUT/HTTP_ERROR/BLOCKED/ROBOTS_DISALLOWED/...). No silent fallback — failures are visible here and on Pipeline Status.</p>
-            {canEdit ? <div className="flex gap-2">
-              <input value={newUrl} onChange={(e) => setNewUrl(e.target.value)} placeholder="https://company.com/careers or https://boards.greenhouse.io/company or https://.../feed.xml" className="h-8 flex-1 rounded-lg border border-border bg-white/[0.02] px-3 text-xs text-text-primary outline-none focus:border-accent/60 placeholder:text-text-faint" />
-              <input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Name (optional)" className="h-8 w-36 rounded-lg border border-border bg-white/[0.02] px-3 text-xs text-text-primary outline-none focus:border-accent/60 placeholder:text-text-faint" />
+            <p className="text-[11px] text-text-muted">Every run reads these sites. Under each one is how its last read went.</p>
+            {canEdit ? <div className="flex flex-wrap gap-2">
+              <input aria-label="Address of the jobs page" value={newUrl} onChange={(e) => setNewUrl(e.target.value)} placeholder="https://company.com/careers" className="h-8 min-w-[200px] flex-1 rounded-lg border border-border bg-white/[0.02] px-3 text-xs text-text-primary outline-none focus:border-accent/60 placeholder:text-text-faint" />
+              <input value={newName} aria-label="Name for it" onChange={(e) => setNewName(e.target.value)} placeholder="Name (optional)" className="h-8 w-36 rounded-lg border border-border bg-white/[0.02] px-3 text-xs text-text-primary outline-none focus:border-accent/60 placeholder:text-text-faint" />
               <Button size="sm" className="h-8 text-xs gap-1.5" disabled={!newUrl.trim() || createMut.isPending} onClick={() => createMut.mutate({ url: newUrl.trim(), name: newName.trim() || undefined })}>
                 <Plus className="h-3.5 w-3.5" /> Add Source
               </Button>
@@ -240,8 +245,8 @@ export default function SettingsPage() {
                 const directLabel = s.direct_fetch_allowed ? "Direct: Allowed" : "Direct: Disabled"
                 const searchLabel = s.search_discovery_allowed ? "Search: Allowed" : "Search: Disabled"
                 return (
-                <div key={s.id} className="flex items-center justify-between rounded-lg px-3 py-2 border border-border/40 bg-white/[0.01] gap-2">
-                  <div className="min-w-0 flex-1">
+                <div key={s.id} className="flex flex-wrap items-center justify-between rounded-lg px-3 py-2 border border-border/40 bg-white/[0.01] gap-2">
+                  <div className="min-w-[220px] flex-1">
                     <div className="truncate text-xs font-medium text-text-primary">{s.name} <span className="text-text-faint font-normal">• {s.host}</span> {isBuilt ? <span className="ml-1 rounded bg-accent/10 px-1 py-0.5 text-[9px] text-accent">BUILT-IN</span> : <span className="ml-1 rounded bg-white/5 px-1 py-0.5 text-[9px] text-text-faint">CUSTOM</span>} <span className="ml-1 rounded bg-white/[0.03] px-1 py-0.5 text-[9px] text-text-faint">{role}</span></div>
                     <div className="truncate text-[11px] text-text-muted font-mono">{s.url}</div>
                     <div className="text-[10px] text-text-faint">{modeLabel} • {role} • {s.enabled ? "✓ Enabled" : "disabled"} • {directLabel} • {searchLabel} {s.failure_category ? `• ${s.failure_category}` : ""} {s.last_job_count ? `• ${s.last_job_count} jobs` : ""} {s.last_error ? `• ${s.last_error.slice(0,60)}` : ""} {perf.attempts ? `• ${perf.attempts} attempts ${perf.success_rate}%` : ""} {perf.avg_duration_ms ? `• ${perf.avg_duration_ms}ms avg` : ""} {s.parser_health ? `• ⚠ ${s.parser_health}` : ""} {s.observed_mode ? `• Observed: ${s.observed_mode}` : ""}</div>
@@ -269,7 +274,7 @@ export default function SettingsPage() {
                 </div>
                 )
               })}
-              {(!jobSourcesData?.sources || jobSourcesData.sources.length===0) && <p className="text-xs text-text-faint">No sources configured — built-ins will be seeded on first pipeline run.</p>}
+              {(!jobSourcesData?.sources || jobSourcesData.sources.length===0) && <p className="text-xs text-text-faint">No sources yet. The usual ones are added on the first run.</p>}
             </div>
           </div>
 
@@ -346,7 +351,7 @@ function MasterResumeCard() {
         </div>
       ) : (
         <div className="space-y-3">
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-0">
               <div className="truncate text-xs font-medium text-text-primary">{resume.filename}</div>
               <div className="text-[11px] text-text-muted">
@@ -379,7 +384,7 @@ function MasterResumeCard() {
             </div>
           </div>
           {uploadError && <p className="text-[11px] text-coral">{uploadError}</p>}
-          {status === "FAILED" && <p className="text-[11px] text-amber">Parsing failed. Previous active resume remains active where applicable.</p>}
+          {status === "FAILED" && <p className="text-[11px] text-amber">Parsing failed. The resume you had before is still used, if there was one.</p>}
         </div>
       )}
     </div>

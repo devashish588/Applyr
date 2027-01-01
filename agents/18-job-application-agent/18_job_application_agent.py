@@ -333,6 +333,8 @@ Description:
             skills.get("frameworks", []) +
             skills.get("tools", [])
         )
+        resume = parsed_resume if isinstance(parsed_resume, dict) else {}
+        all_skills = list(dict.fromkeys(all_skills + [s for s in resume.get("skills") or [] if isinstance(s, str)]))
         jd_text = self._job_text(job_data)
         jd_lower = jd_text.lower()
 
@@ -354,7 +356,9 @@ Description:
         skill_score = min(45, int(45 * len(matched) / skill_denominator))
         location_score = self._score_location(job_data, profile)
         achievement_score = 10 if profile.get("key_achievements") else 5
-        fit_score = max(0, min(100, role_score + skill_score + location_score + achievement_score))
+        fit_score = self._rule_score(job_data, profile, resume)
+        if fit_score is None:
+            fit_score = max(0, min(100, role_score + skill_score + location_score + achievement_score))
 
         fit_label = (
             "Excellent" if fit_score >= 80 else
@@ -368,25 +372,16 @@ Description:
         parsed_highlights = []
         if parsed_resume:
             parsed_highlights = parsed_resume.get("achievements", [])[:3]
-        source_bullets = highlights or parsed_highlights or [
-            profile.get("experience_summary", "Built and shipped production software systems.")
-        ]
+        # Only what the person has written themselves: a made-up line would end up in their application.
+        did = [b for key in ("experience", "projects") for r in resume.get(key) or [] if isinstance(r, dict) for b in r.get("bullets") or []]
+        source_bullets = highlights or parsed_highlights or did[:5] or [x for x in [profile.get("experience_summary")] if x]
 
         title = job_data.get("title") or "this role"
         company = job_data.get("company") or "your company"
-        skill_phrase = ", ".join(matched[:3]) or "strong engineering fundamentals"
-        tailored_bullets = [
-            f"{bullet} Relevant to {title} through {skill_phrase}."
-            for bullet in source_bullets[:5]
-        ]
-
-        cover_letter = self._fallback_cover_letter(
-            name=personal.get("name", ""),
-            company=company,
-            title=title,
-            matched=matched,
-            achievements=source_bullets,
-        )
+        skill_phrase = ", ".join(matched[:3]) or "the work you have done that is closest to it"
+        tailored_bullets = source_bullets[:5]
+        from core.services.application_writer import plain_letter
+        cover_letter = plain_letter({"name": personal.get("name", ""), **{k: v for k, v in resume.items() if v}}, title, company, jd_text)
 
         return {
             "fit_score": fit_score,
@@ -411,6 +406,20 @@ Description:
             "fallback_used": True,
             "fallback_reason": self.llm_error,
         }
+
+    def _rule_score(self, job_data: dict, profile: dict, resume: dict) -> int | None:
+        """The same rule-based score the rest of the app shows, so a job has one score with or without AI."""
+        try:
+            from core.models import Profile, Resume
+            from core.services.match_service import MatchService
+            service = MatchService(profile=Profile(**profile), resume=Resume(**resume) if resume else None)
+            found = service.analyze(job_id=0, job_title=job_data.get("title") or "", job_location=job_data.get("location") or "",
+                                    jd_text=job_data.get("jd_text") or job_data.get("description_snippet") or "",
+                                    required_skills=job_data.get("required_skills") or [])
+            return int(found.final_score)
+        except Exception as e:
+            print(f"[job_agent] rule score unavailable: {type(e).__name__}")
+            return None
 
     def _score_role(self, job_data: dict, profile: dict) -> int:
         target_roles = profile.get("job_preferences", {}).get("target_roles", [])
@@ -438,20 +447,6 @@ Description:
             if target_lower in location or location in target_lower:
                 return 15
         return 5
-
-    def _fallback_cover_letter(self, *, name: str, company: str, title: str,
-                               matched: list[str], achievements: list[str]) -> str:
-        skills_text = ", ".join(matched[:5]) if matched else "the required engineering stack"
-        achievement_text = " ".join(achievements[:2]) if achievements else (
-            "I have built reliable software systems and worked across the delivery lifecycle."
-        )
-        return (
-            f"{company}'s {title} opening stood out because it calls for hands-on impact "
-            f"with {skills_text}.\n\n"
-            f"My background lines up with that need: {achievement_text}\n\n"
-            f"I would welcome the chance to discuss how I can contribute to {company}'s team.\n\n"
-            f"{name}"
-        )
 
     def _job_text(self, job_data: dict) -> str:
         return " ".join([

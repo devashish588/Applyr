@@ -18,10 +18,13 @@ interface PipelineState {
   currentPct: number
   currentMsg: string
   error: string | null
+  /** The server hasn't answered the last few times. */
+  unreachable: boolean
 
   beginStart: () => void
   startRun: (runId: string) => void
   addEvent: (event: PipelineEvent) => void
+  setUnreachable: (on: boolean) => void
   /** Add what the server reported. `askedFor` is the run the question was about: an answer about an older one is dropped. */
   apply: (progress: RunProgress, askedFor: string | null) => void
   reset: () => void
@@ -29,7 +32,7 @@ interface PipelineState {
 
 const idle = {
   isStarting: false, isRunning: false, runId: null, scheduled: false, startedAt: null, lastEventId: 0,
-  events: [], currentStep: "", currentPct: 0, currentMsg: "Getting ready", error: null,
+  events: [], currentStep: "", currentPct: 0, currentMsg: "Getting ready", error: null, unreachable: false,
 }
 const ENDS = ["done", "error", "blocked", "busy", "timeout"]
 
@@ -73,6 +76,8 @@ export const usePipelineStore = create<PipelineState>((set) => ({
         isRunning: run.running,
       }
     }),
+
+  setUnreachable: (on) => set((s) => (s.unreachable === on ? s : { unreachable: on })),
 
   reset: () => set(idle),
 }))

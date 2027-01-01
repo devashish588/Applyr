@@ -24,6 +24,7 @@ export function useRunWatcher() {
     let busy = false
     let again = false
     let stopped = false
+    let missed = 0
 
     const look = async () => {
       clearTimeout(timer)
@@ -36,6 +37,8 @@ export function useRunWatcher() {
         try {
           const progress = await fetchRunProgress(askedFor, askedFor ? before.lastEventId : 0)
           if (stopped) return
+          missed = 0
+          usePipelineStore.getState().setUnreachable(false)
           usePipelineStore.getState().apply(progress, askedFor)
           const now = usePipelineStore.getState()
           const saved = progress.events.some((e) => e.step === "jobs_saved")
@@ -43,6 +46,8 @@ export function useRunWatcher() {
           else if (saved) qc.invalidateQueries({ queryKey: ["jobs"] })
         } catch {
           // Asleep, restarting or offline: the next turn asks again.
+          missed += 1
+          if (missed >= 3) usePipelineStore.getState().setUnreachable(true)
         } finally {
           busy = false
         }

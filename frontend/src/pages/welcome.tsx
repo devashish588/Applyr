@@ -86,7 +86,7 @@ function AddResume({ onDone }: { onDone: () => void }) {
         onChange={(e) => { take(e.target.files?.[0]); e.target.value = "" }} />
       {upload.isError && (
         <p role="alert" className="text-[13px] text-coral">
-          {apiError(upload.error, "Couldn't read that file. Try another one.")} A scanned picture of a resume can't be read; use the original PDF or Word file.
+          {apiError(upload.error, "Couldn't read that file. Try another one.")}
         </p>
       )}
     </div>

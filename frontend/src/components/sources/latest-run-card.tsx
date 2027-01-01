@@ -50,7 +50,7 @@ export function LatestRunCard() {
 
       {run && (n.failed + n.skipped > 0 ? (
         <div className="space-y-2">
-          <h3 className="text-xs font-medium text-text-primary">Not scraped</h3>
+          <h3 className="text-xs font-medium text-text-primary">Not read</h3>
           <ul className="divide-y divide-border/40 text-xs">
             {data.failed.map((s) => (
               <li key={s.id} className="flex flex-col gap-0.5 py-2 sm:flex-row sm:items-baseline sm:gap-4">

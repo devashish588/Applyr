@@ -12,7 +12,7 @@ export default function NetworkingPage() {
   return (
     <>
       <Topbar title="Contacts" icon={<Users className="h-4 w-4 text-text-muted" />} />
-      <div className="flex-1 overflow-y-auto p-6 max-w-6xl mx-auto space-y-6">
+      <div className="w-full min-w-0 flex-1 overflow-y-auto p-4 sm:p-6 max-w-6xl mx-auto space-y-6">
         <ContactQueue />
         <ContactFinderPanel />
 

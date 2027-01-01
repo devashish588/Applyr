@@ -62,7 +62,7 @@ export function TodayShortlist() {
         </div>
       ) : error ? (
         <div className="rounded-xl border border-red/20 bg-red/[0.04] p-4 text-[13px] text-text-secondary">
-          Could not load today&apos;s shortlist. Check that the backend is running, then press Re-rank.
+          Couldn&apos;t load your best jobs. Press Re-rank to try again.
         </div>
       ) : !data || data.shortlist.length === 0 ? (
         <div className="rounded-xl border border-border bg-surface p-5 text-center">

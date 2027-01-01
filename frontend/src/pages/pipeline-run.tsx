@@ -81,6 +81,9 @@ export default function PipelineRunPage() {
                 <p role="status" className="mt-1 text-[13px] text-text-secondary">
                   {end ? end.msg : isRunning ? `Usually 5 to 20 minutes. You can use other pages meanwhile${followed && !store.scheduled ? ", but keep Applyr open in a tab until it finishes" : "; this keeps going even if you close Applyr"}.` : ""}
                 </p>
+                {followed && isRunning && store.unreachable && (
+                  <p role="alert" className="mt-2 text-[13px] text-amber">Can't reach the server just now. Trying again every few seconds.</p>
+                )}
                 <div role="progressbar" aria-label="Discovery progress" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}
                   className="mt-4 h-1.5 overflow-hidden rounded-full bg-white/[0.06]">
                   <div className={cn("h-full rounded-full transition-[width] duration-700", end && end.step !== "done" ? "bg-amber" : end ? "bg-green" : "bg-accent")} style={{ width: `${Math.max(2, pct)}%` }} />

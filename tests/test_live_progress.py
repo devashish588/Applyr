@@ -167,3 +167,15 @@ def test_years_read_as_people_write_them():
     now = datetime.now(timezone.utc)
     assert "Asks for 1+ year" in why_it_fits({"exp_min_years": 1.0}, None, now)
     assert "Asks for 1.5+ years" in why_it_fits({"exp_min_years": 1.5}, None, now)
+
+
+def test_best_jobs_are_ranked_again_after_a_run_ends(db, http, monkeypatch):
+    import ui.app as webapp
+    ranked = []
+    monkeypatch.setattr(webapp, "_ranked_feed", lambda *a, **k: (ranked.append(1) or [], 0))
+    webapp._TODAY_CACHE.clear()
+    http.get("/api/today"), http.get("/api/today")
+    assert len(ranked) == 1
+    db.update_run_log(start(), status="SUCCEEDED", jobs_found=1)
+    http.get("/api/today")
+    assert len(ranked) == 2

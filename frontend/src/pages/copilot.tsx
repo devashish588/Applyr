@@ -97,7 +97,7 @@ export default function CopilotPage() {
   return (
     <>
       <Topbar parent={{ to: "/", label: "For you" }} title="Career Copilot" icon={<Bot className="h-4 w-4 text-text-muted" />} />
-      <div className="flex-1 flex flex-col p-6 max-w-5xl mx-auto w-full h-[calc(100vh-3.5rem)] space-y-4">
+      <div className="min-h-0 min-w-0 flex-1 flex flex-col p-4 sm:p-6 max-w-5xl mx-auto w-full space-y-4">
 
         {/* Main Chat Container */}
         <div className="flex-1 flex flex-col min-h-0 rounded-xl border border-border bg-bg-secondary overflow-hidden shadow-sm">
@@ -175,7 +175,7 @@ export default function CopilotPage() {
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && handleSend()}
               placeholder="Ask Copilot about strategy, cold email wording, negotiation tactics..."
-              className="flex-1 rounded-lg border border-border bg-white/[0.02] px-3.5 py-2 text-xs text-text-primary placeholder:text-text-faint focus:border-accent/60 focus:ring-1 focus:ring-accent/15 outline-none transition"
+              aria-label="Your question" className="min-w-0 flex-1 rounded-lg border border-border bg-white/[0.02] px-3.5 py-2 text-xs text-text-primary placeholder:text-text-faint focus:border-accent/60 focus:ring-1 focus:ring-accent/15 outline-none transition"
             />
             <Button onClick={() => handleSend()} disabled={loading || !input.trim()} size="sm" className="h-9 text-xs gap-1.5">
               <Send className="h-3.5 w-3.5" />

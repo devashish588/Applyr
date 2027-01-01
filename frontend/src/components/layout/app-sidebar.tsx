@@ -15,10 +15,10 @@ import { ApplyrLogo } from "@/components/ui/logo"
  */
 const navItems: { path: string; icon: React.ElementType; label: string; also?: string[] }[] = [
   { path: "/", icon: Home, label: "For you", also: ["/progress"] },
-  { path: "/discover", icon: Compass, label: "Jobs", also: ["/pipeline", "/jobs/"] },
+  { path: "/discover", icon: Compass, label: "Jobs", also: ["/pipeline", "/jobs/", "/studio/"] },
   { path: "/opportunities", icon: Briefcase, label: "Applications", also: ["/applications/", "/inbox", "/interview"] },
   { path: "/network", icon: Users, label: "Contacts" },
-  { path: "/resume", icon: Wand2, label: "Resume", also: ["/studio/"] },
+  { path: "/resume", icon: Wand2, label: "Resume" },
   { path: "/settings", icon: Settings, label: "Settings" },
 ]
 
@@ -46,6 +46,7 @@ export function AppSidebar() {
         to={item.path}
         end={item.path === "/"}
         aria-current={on ? "page" : undefined}
+        aria-label={collapsed ? item.label : undefined}
         className={() =>
           cn(
             "group relative flex items-center rounded-lg text-[13px] font-medium transition-all duration-150",

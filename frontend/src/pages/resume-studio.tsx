@@ -1,20 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { Wand2, Upload, FileText, Shield, Zap, BookOpen, GraduationCap, Code, Sparkles, CheckCircle2 } from "lucide-react"
+import { Wand2, Upload, FileText, BookOpen, GraduationCap, Code, Sparkles } from "lucide-react"
 import { motion } from "framer-motion"
 import { Topbar } from "@/components/layout/topbar"
-import { useResumeStatus, useParsedResume, useResumeSkills, useResumeExperience, useResumeEducation, useResumeHealth, useUploadResume, useSaveResume, useReparseResume } from "@/hooks/use-resume"
+import { useResumeStatus, useParsedResume, useResumeSkills, useResumeExperience, useResumeEducation, useUploadResume, useSaveResume, useReparseResume } from "@/hooks/use-resume"
 import { useJobs } from "@/hooks/use-jobs"
 import { useAnalytics } from "@/hooks/use-dashboard"
 import { Button, Badge, Input } from "@/components/ui"
-import { cn } from "@/lib/utils"
+import { LoadError } from "@/components/ui/load-error"
+import { cn, errorReason } from "@/lib/utils"
 
 export default function ResumeStudioPage() {
-  const { data: status } = useResumeStatus()
-  const { data: parsed } = useParsedResume()
+  const statusQuery = useResumeStatus()
+  const status = statusQuery.data
+  const parsedQuery = useParsedResume()
+  const parsed = parsedQuery.data
   const { data: skills } = useResumeSkills()
   const { data: experience } = useResumeExperience()
   const { data: education } = useResumeEducation()
-  const { data: health } = useResumeHealth()
   const uploadMutation = useUploadResume()
   const reparse = useReparseResume()
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -37,12 +39,6 @@ export default function ResumeStudioPage() {
   const confidence = parsed?.parse_status === "success" ? ((pj?.confidence as number) || 0) : 0
   const qualityScore = (pj?.quality_score as number) || 0
 
-  const healthItems = health ? [
-    { label: "Resume Document Parsed", ok: !!health.resume_parsed, icon: FileText },
-    { label: "Candidate Profile Built", ok: !!health.profile_generated, icon: Shield },
-    { label: "Vector Embedding Created", ok: !!health.embedding_created, icon: Zap },
-    { label: "Match Search Engine Ready", ok: !!health.ready_for_search, icon: Shield },
-  ] : []
 
   const { data: jobs } = useJobs()
   useAnalytics()
@@ -67,27 +63,43 @@ export default function ResumeStudioPage() {
 
   const currentSkills = useMemo(() => new Set((skills as string[]) || []), [skills])
 
+  const notLoaded = !status || !parsed
+  if (notLoaded && (statusQuery.isLoading || parsedQuery.isLoading || statusQuery.isError || parsedQuery.isError)) {
+    const failed = statusQuery.isError || parsedQuery.isError
+    return (
+      <>
+        <Topbar title="Resume" icon={<Wand2 className="h-4 w-4 text-text-muted" />} />
+        {failed ? <LoadError what="your resume" onRetry={() => { statusQuery.refetch(); parsedQuery.refetch() }} />
+          : <p role="status" className="p-6 text-[13px] text-text-secondary">Loading your resume…</p>}
+      </>
+    )
+  }
+
   return (
     <>
       <Topbar title="Resume" icon={<Wand2 className="h-4 w-4 text-text-muted" />} />
-      <div className="flex-1 overflow-y-auto p-6 max-w-6xl mx-auto space-y-6">
+      <div className="w-full min-w-0 flex-1 overflow-y-auto p-4 sm:p-6 max-w-6xl mx-auto space-y-6">
         <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }}>
 
           {/* Header */}
           <div className="mb-6 flex items-center justify-between">
             <div>
-              <h2 className="text-base font-semibold text-text-primary tracking-tight">Base Resume Profile</h2>
-              <p className="text-xs text-text-muted">Master candidate evidence, extracted skills, and vector embeddings</p>
+              <h2 className="text-base font-semibold text-text-primary tracking-tight">Your resume</h2>
+              <p className="text-xs text-text-muted">What Applyr read from it, and uses to match jobs and write letters</p>
             </div>
             <Button
               onClick={() => fileInputRef.current?.click()}
               size="sm"
+              disabled={uploadMutation.isPending}
               className="h-8 text-xs gap-1.5"
             >
-              <Upload className="h-3.5 w-3.5" /> Upload Resume
+              <Upload className="h-3.5 w-3.5" /> {uploadMutation.isPending ? "Reading…" : status?.uploaded ? "Replace resume" : "Upload resume"}
             </Button>
-            <input ref={fileInputRef} type="file" className="hidden" accept=".pdf,.docx,.doc,.txt" onChange={(e) => e.target.files?.[0] && handleFile(e.target.files[0])} />
+            <input ref={fileInputRef} type="file" className="hidden" accept=".pdf,.docx,.doc,.txt" onChange={(e) => { if (e.target.files?.[0]) handleFile(e.target.files[0]); e.target.value = "" }} />
           </div>
+          {uploadMutation.isPending && <p role="status" className="mb-4 text-[13px] text-text-secondary">Reading your resume. This can take up to a minute.</p>}
+          {uploadMutation.isSuccess && <p role="status" className="mb-4 text-[13px] text-green">Your new resume is in use. Jobs are being checked against it.</p>}
+          {uploadMutation.isError && <p role="alert" className="mb-4 text-[13px] text-coral">{errorReason(uploadMutation.error)}{status?.uploaded ? " Your earlier resume is still in use." : ""}</p>}
 
           {/* Upload Zone */}
           {!status?.uploaded && (
@@ -103,11 +115,9 @@ export default function ResumeStudioPage() {
             >
               <Upload className="h-8 w-8 text-text-faint" />
               <div className="space-y-1">
-                <p className="text-sm font-medium text-text-primary">Drag & drop your primary resume here</p>
-                <p className="text-xs text-text-muted">Supports PDF, DOCX, or TXT — maximum 50MB</p>
+                <p className="text-sm font-medium text-text-primary">Drop your resume here</p>
+                <p className="text-xs text-text-muted">Supports PDF, DOCX, or TXT — up to 10 MB</p>
               </div>
-              {uploadMutation.isPending && <p className="text-xs text-accent font-medium">Parsing resume & generating candidate profile…</p>}
-              {uploadMutation.isError && <p className="text-xs text-coral">Upload failed. Please check file format.</p>}
             </div>
           )}
 
@@ -115,7 +125,7 @@ export default function ResumeStudioPage() {
 
             {/* Profile Card */}
             <div className="rounded-xl border border-border bg-bg-secondary p-5 space-y-4">
-              <div className="text-[11px] font-medium uppercase tracking-wider text-text-muted">Candidate Identity & Parsing Quality</div>
+              <div className="text-[11px] font-medium uppercase tracking-wider text-text-muted">Who you are</div>
               {resumeName ? (
                 <div className="space-y-3 pt-1 text-xs">
                   <div>
@@ -124,13 +134,13 @@ export default function ResumeStudioPage() {
                   </div>
                   {resumeEmail && (
                     <div>
-                      <span className="text-[11px] text-text-muted block">Primary Email</span>
+                      <span className="text-[11px] text-text-muted block">Email</span>
                       <div className="text-xs font-mono text-text-secondary mt-0.5">{resumeEmail}</div>
                     </div>
                   )}
                   <div className="flex gap-6 pt-2 border-t border-border/40">
                     <div>
-                      <span className="text-[11px] text-text-muted block">Parsing Confidence</span>
+                      <span className="text-[11px] text-text-muted block">How well it could be read</span>
                       <div className={cn("text-base font-bold font-mono mt-0.5", confidence >= 70 ? "text-emerald-400" : confidence >= 50 ? "text-amber" : "text-coral")}>
                         {confidence}%
                       </div>
@@ -154,29 +164,10 @@ export default function ResumeStudioPage() {
               )}
             </div>
 
-            {/* Health Card */}
-            <div className="rounded-xl border border-border bg-bg-secondary p-5 space-y-4">
-              <div className="text-[11px] font-medium uppercase tracking-wider text-text-muted">Engine Readiness Health</div>
-              {healthItems.length > 0 ? (
-                <div className="space-y-2.5 pt-1">
-                  {healthItems.map((h) => (
-                    <div key={h.label} className="flex items-center gap-3 text-xs">
-                      <div className={cn("grid h-5 w-5 place-items-center rounded-full text-[10px] shrink-0 font-bold", h.ok ? "bg-emerald-500/10 text-emerald-400" : "bg-white/[0.04] text-text-faint")}>
-                        {h.ok ? "✓" : "·"}
-                      </div>
-                      <span className="text-text-secondary">{h.label}</span>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <p className="text-xs text-text-faint">No health telemetry available.</p>
-              )}
-            </div>
-
             {/* Skills Card */}
             <div className="rounded-xl border border-border bg-bg-secondary p-5 space-y-4">
               <div className="text-[11px] font-medium uppercase tracking-wider text-text-muted flex items-center gap-2">
-                <Code className="h-3.5 w-3.5 text-accent" /> Extracted Candidate Skills ({skills?.length || 0})
+                <Code className="h-3.5 w-3.5 text-accent" /> Skills ({skills?.length || 0})
               </div>
               {skills && skills.length > 0 ? (
                 <div className="flex flex-wrap gap-1.5 pt-1">
@@ -187,7 +178,7 @@ export default function ResumeStudioPage() {
                   ))}
                 </div>
               ) : (
-                <p className="text-xs text-text-faint">No skills extracted yet.</p>
+                <p className="text-xs text-text-faint">No skills were found in it. Add a Skills section, or type them below.</p>
               )}
             </div>
 
@@ -195,16 +186,16 @@ export default function ResumeStudioPage() {
             <div className="rounded-xl border border-accent/30 bg-accent/[0.02] p-5 space-y-3">
               <div className="flex items-center justify-between">
                 <div className="text-[11px] font-semibold uppercase tracking-wider text-accent flex items-center gap-2">
-                  <Sparkles className="h-3.5 w-3.5" /> High-Value ATS Keyword Recommendations
+                  <Sparkles className="h-3.5 w-3.5" /> Skills jobs ask for that you don't list
                 </div>
                 {missingSkills.length > 0 && (
-                  <Badge variant="amber">{missingSkills.length} High-Impact</Badge>
+                  <Badge variant="amber">{missingSkills.length}</Badge>
                 )}
               </div>
               {missingSkills.length > 0 ? (
                 <div className="space-y-3 text-xs">
                   <p className="text-text-muted text-[11px] leading-relaxed">
-                    These skills frequently appear in high-match target roles but are missing from your base resume profile:
+                    Your jobs ask for these and your resume doesn't mention them. Add the ones you really have:
                   </p>
                   <div className="flex flex-wrap gap-1.5">
                     {missingSkills.map(({ skill, n }) => (
@@ -219,7 +210,7 @@ export default function ResumeStudioPage() {
                   </div>
                 </div>
               ) : currentSkills.size > 0 ? (
-                <p className="text-xs text-text-muted pt-1">Your base resume currently covers all target role keywords!</p>
+                <p className="text-xs text-text-muted pt-1">{jobs?.length ? "None found in the jobs you have now." : "Run Discovery first: this compares your resume with the jobs it finds."}</p>
               ) : (
                 <p className="text-xs text-text-faint pt-1">Upload a resume and discover jobs to see keyword recommendations.</p>
               )}
@@ -228,7 +219,7 @@ export default function ResumeStudioPage() {
             {/* Experience Card */}
             <div className="rounded-xl border border-border bg-bg-secondary p-5 space-y-4">
               <div className="text-[11px] font-medium uppercase tracking-wider text-text-muted flex items-center gap-2">
-                <BookOpen className="h-3.5 w-3.5 text-accent" /> Work Experience Highlights
+                <BookOpen className="h-3.5 w-3.5 text-accent" /> Work experience
               </div>
               {experience && experience.length > 0 ? (
                 <div className="space-y-3 pt-1">
@@ -240,7 +231,7 @@ export default function ResumeStudioPage() {
                   ))}
                 </div>
               ) : (
-                <p className="text-xs text-text-faint">No work experience parsed.</p>
+                <p className="text-xs text-text-faint">None found. That's fine for a fresher: projects count.</p>
               )}
             </div>
 
@@ -248,7 +239,7 @@ export default function ResumeStudioPage() {
             {education && education.length > 0 && (
               <div className="rounded-xl border border-border bg-bg-secondary p-5 space-y-4">
                 <div className="text-[11px] font-medium uppercase tracking-wider text-text-muted flex items-center gap-2">
-                  <GraduationCap className="h-3.5 w-3.5 text-accent" /> Education & Credentials
+                  <GraduationCap className="h-3.5 w-3.5 text-accent" /> Education
                 </div>
                 <div className="space-y-3 pt-1">
                   {education.map((edu, i) => (
@@ -361,7 +352,7 @@ function ResumeEditor({ parsed, version }: { parsed: Record<string, unknown>; ve
         <div>
           <div className="text-[11px] font-medium uppercase tracking-wider text-text-muted">Edit Resume Content</div>
           <p className="text-[11px] text-text-faint mt-0.5">
-            Structured editing of the live resume{typeof version === "number" ? ` (v${version})` : ""} — changes apply on Save only.
+            Fix anything that was read wrong. Nothing changes until you press Save.
           </p>
         </div>
         <div className="flex items-center gap-2 shrink-0">

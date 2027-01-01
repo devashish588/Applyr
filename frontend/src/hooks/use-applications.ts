@@ -39,6 +39,7 @@ export function useCreateApplication() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (jobId: number) => createApplication(jobId),
+    meta: { failed: "save that job" },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["applications"] })
       qc.invalidateQueries({ queryKey: ["applications-board"] })

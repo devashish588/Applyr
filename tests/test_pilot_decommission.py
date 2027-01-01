@@ -69,9 +69,7 @@ def test_decision_controls_absent():
 def test_pages_intact_after_removal():
     discover = (REPO / "frontend" / "src" / "pages" / "discover-jobs.tsx").read_text(encoding="utf-8", errors="ignore")
     assert "getApplicationBadge" in discover
-    # Phase 47: Discover heading renamed ("Opportunity Feed" -> "Discover Jobs")
-    # so it no longer collides with the Feed page; page intact either way.
-    assert "Discover Jobs" in discover
+    assert "Jobs that fit you" in discover
     assert "Opportunity Feed" not in discover
     assert "JobCard" in discover
     detail = (REPO / "frontend" / "src" / "pages" / "job-detail.tsx").read_text(encoding="utf-8", errors="ignore")

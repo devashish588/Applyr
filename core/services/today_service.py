@@ -88,11 +88,30 @@ def why_it_fits(job: dict, baseline: dict | None, now: datetime, resume_skills=N
     return lines
 
 
+_FRESHNESS = {"HOT": 0, "WARM": 3, "COLD": 10, "REVIEW": 15}  # points an older or unclear posting loses against a fresh one
+FITS = 50
+
+
+def shown_score(job: dict, baseline: dict | None) -> float | None:
+    """The one fit score every page shows: what the run gave the job, else the rule-based one."""
+    score = job.get("fit_score")
+    return score if score is not None else (baseline or {}).get("final_score")
+
+
+def best_first(ranked: list[dict]) -> list[dict]:
+    """The best fits first, newer ones ahead of equals. Jobs scored under 50 are left out while better ones exist."""
+    scored = [(shown_score(i.get("job") or {}, i.get("baseline_analysis")), i) for i in ranked]
+    good = [(s, i) for s, i in scored if s is None or s >= FITS] or scored
+    worth = lambda s, i: (s if s is not None else FITS) - _FRESHNESS.get((i.get("priority") or {}).get("tier"), 0)
+    return [i for _, i in sorted(good, key=lambda x: -worth(*x))]  # a stable sort: the feed's own order breaks ties
+
+
 def build_shortlist(ranked: list[dict], applied_job_ids: set, now: datetime | None = None,
                     size: int = DEFAULT_SIZE, resume_skills=None) -> dict:
     """Pick today's jobs from the ranked feed (items shaped like /api/jobs/prioritized)."""
     now = now or datetime.now(timezone.utc)
     size = max(1, min(int(size or DEFAULT_SIZE), MAX_SIZE))
+    ranked = best_first(ranked)
     picked, new_count = [], 0
     for item in ranked:
         job = item.get("job") or {}
@@ -112,7 +131,7 @@ def build_shortlist(ranked: list[dict], applied_job_ids: set, now: datetime | No
             picked.append({
                 "job": {k: job.get(k) for k in ("id", "title", "company", "location", "url", "posted_at",
                                                 "scraped_at", "real_score", "source")},
-                "fit_score": base.get("final_score"),
+                "fit_score": shown_score(job, base),
                 "real_reasons": reasons or [],
                 "priority": item.get("priority"),
                 "is_new": is_new,

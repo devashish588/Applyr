@@ -62,3 +62,28 @@ def test_a_job_that_lists_no_skills_claims_no_match():
     a = get_match_service().analyze(job_id=1, job_title="AI & Datascience Faculty", job_location="Pune", jd_text="Teach our students.", required_skills=[])
     assert json.loads(get_match_service().to_json(a))["skill_match"]["matched"] == []
     assert "0 required skills" not in a.explanation
+
+
+def test_best_jobs_are_ranked_by_the_score_shown():
+    from core.services.today_service import build_shortlist
+    item = lambda i, fit, base, tier="HOT": {"job": {"id": i, "title": f"J{i}", "fit_score": fit}, "baseline_analysis": {"final_score": base}, "priority": {"tier": tier}}
+    out = build_shortlist([item(1, 20, 90), item(2, None, 55), item(3, 82, 60), item(4, 84, 60, "REVIEW"), item(5, 60, 99)], set())["shortlist"]
+    assert [(x["job"]["id"], x["fit_score"]) for x in out] == [(3, 82), (4, 84), (5, 60), (2, 55)]  # 1 was scored 20 by its run
+    assert len(build_shortlist([item(1, 20, 90)], set())["shortlist"]) == 1  # the best there is, when nothing is better
+
+
+@pytest.mark.parametrize("text, skills", [
+    ("Asha Rao\nasha@example.com\nSkills: Python, SQL, React\nEducation\nB.Tech, COEP 2026\n", ["Python", "SQL", "React"]),
+    ("Asha Rao\nasha@example.com\n\nSKILLS\nLanguages: Python, SQL\nTools: Git\n", ["Python", "SQL", "Git"])])
+def test_skills_on_one_line_are_read(tmp_path, text, skills):
+    from core.services.resume_layout import parse_file
+    f = tmp_path / "cv.txt"
+    f.write_text(text)
+    assert parse_file(str(f))["skills"] == skills
+
+
+def test_a_recipe_is_not_a_resume(world, as_user):  # noqa: F811
+    import io
+    for text, says in (("Banana Bread\n\nMash the bananas. Python-like swirl.\nBake for 50 minutes.", "doesn't look like a resume"),):
+        r = as_user(world.alice).post("/api/upload-resume", data={"file": (io.BytesIO(text.encode()), "cv.txt")}, content_type="multipart/form-data")
+        assert r.status_code == 400 and says in r.get_json()["error"]

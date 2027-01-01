@@ -4,6 +4,7 @@ import { motion } from "framer-motion"
 import { Topbar } from "@/components/layout/topbar"
 import { StatCard } from "@/components/dashboard/stat-card"
 import { useDashboard, useOutcomeOverview, useOutcomeInsights } from "@/hooks/use-dashboard"
+import { useAuth } from "@/hooks/use-auth"
 import { usePipeline } from "@/hooks/use-pipeline"
 import { useApplications } from "@/hooks/use-applications"
 import { useJobs } from "@/hooks/use-jobs"
@@ -26,7 +27,7 @@ export default function DashboardPage() {
 
   const h = new Date().getHours()
   const greet = h < 12 ? "Good Morning" : h < 17 ? "Good Afternoon" : "Good Evening"
-  const name = resume?.uploaded && resume?.parsed ? (resume.parsed as any)?.name?.split(" ")[0] || "there" : "there"
+  const name = useAuth().data?.user?.name?.split(" ")[0] || "there"
 
   const onboarded = resume?.uploaded && resume?.parsed && (totalJobs > 0 || recruiters > 0)
 
@@ -38,7 +39,7 @@ export default function DashboardPage() {
     return (
       <>
         <Topbar parent={{ to: "/", label: "For you" }} title="Your progress" icon={<Home className="h-4 w-4" />} links={[{ to: "/analytics", label: "Analytics" }, { to: "/copilot", label: "Career Copilot" }]} />
-        <div className="flex-1 overflow-y-auto p-6">
+        <div className="w-full min-w-0 flex-1 overflow-y-auto p-4 sm:p-6">
           <div className="space-y-3">
             {[1, 2, 3].map((i) => (
               <div key={i} className="h-20 w-full animate-shimmer rounded-xl" />
@@ -62,7 +63,7 @@ export default function DashboardPage() {
   if (!onboarded) {
     const steps = [
       { key: "resume", label: "Upload your resume", done: !!resume?.uploaded, icon: Upload, desc: "Let us know who you are", action: () => navigate("/resume"), btn: "Upload" },
-      { key: "parse", label: "Parse your resume", done: !!resume?.parsed, icon: Eye, desc: "Extract skills and experience", action: () => navigate("/resume"), btn: "View Resume" },
+      { key: "parse", label: "Check what was read", done: !!resume?.parsed, icon: Eye, desc: "Extract skills and experience", action: () => navigate("/resume"), btn: "View Resume" },
       { key: "discover", label: "Run your first discovery", done: totalJobs > 0, icon: Search, desc: "Find matching opportunities", action: () => start(), btn: "Run Discovery" },
       { key: "review", label: "Review matching jobs", done: totalJobs >= 3, icon: Eye, desc: "Pick the best opportunities", action: () => navigate("/discover"), btn: "Review Jobs" },
       { key: "email", label: "Connect your email", done: !!email?.configured, icon: Mail, desc: "Send applications directly", action: () => navigate("/settings"), btn: "Connect" },
@@ -73,7 +74,7 @@ export default function DashboardPage() {
     return (
       <>
         <Topbar parent={{ to: "/", label: "For you" }} title="Your progress" icon={<Home className="h-4 w-4" />} links={[{ to: "/analytics", label: "Analytics" }, { to: "/copilot", label: "Career Copilot" }]} />
-        <div className="flex-1 overflow-y-auto p-6">
+        <div className="w-full min-w-0 flex-1 overflow-y-auto p-4 sm:p-6">
           <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.35 }}>
             <h1 className="text-[18px] font-semibold tracking-tight">
               {greet}, {name}
@@ -166,7 +167,7 @@ export default function DashboardPage() {
   return (
     <>
       <Topbar parent={{ to: "/", label: "For you" }} title="Your progress" icon={<Home className="h-4 w-4" />} links={[{ to: "/analytics", label: "Analytics" }, { to: "/copilot", label: "Career Copilot" }]} />
-      <div className="flex-1 overflow-y-auto p-6">
+      <div className="w-full min-w-0 flex-1 overflow-y-auto p-4 sm:p-6">
         <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.35 }}>
           {/* Header */}
           <div className="mb-6 flex items-start justify-between">
@@ -175,10 +176,6 @@ export default function DashboardPage() {
               <p className="mt-0.5 text-[13px] text-text-muted">
                 Jobs in Library: {totalJobs} · {drafted} ready to send <span className="text-[11px] text-text-faint">(existing backlog)</span>
               </p>
-            </div>
-            <div className="flex items-center gap-2 text-[11px] text-text-faint">
-              <div className="h-[5px] w-[5px] rounded-full bg-green/60" />
-              Pipeline {status?.resume_parsed ? "Active" : "Needs Setup"}
             </div>
           </div>
 
@@ -398,7 +395,7 @@ function ActiveWorkSection() {
   return (
     <div className="mb-6">
       <div className="mb-3 flex items-center gap-2">
-        <h2 className="text-[11px] font-medium uppercase tracking-wider text-text-faint">Today&apos;s priorities</h2>
+        <h2 className="text-[11px] font-medium uppercase tracking-wider text-text-faint">Worth doing next</h2>
         <span className="h-px flex-1 bg-border" />
       </div>
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
