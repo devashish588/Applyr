@@ -85,10 +85,6 @@ export async function fetchJobMatch(jobId: number): Promise<MatchDetails> {
   return data.match
 }
 
-export async function updateJobCompany(jobId: number, company: string): Promise<void> {
-  await client.post(`/api/jobs/${jobId}/company`, { company })
-}
-
 export async function hideJob(jobId: number): Promise<{ success: boolean; canonical_job_id?: number; affected?: number }> {
   const { data } = await client.post(`/api/jobs/${jobId}/hide`)
   return data

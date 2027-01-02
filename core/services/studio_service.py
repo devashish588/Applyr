@@ -579,7 +579,7 @@ class StudioService:
         try:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
                 mine = "FROM studio_runs WHERE job_id=%s AND user_id IS NOT DISTINCT FROM %s"
-                cur.execute(f"SELECT id, context_json {mine} AND context_json IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1", (job_id, user_id))
+                cur.execute(f"SELECT id, created_at, context_json {mine} AND context_json IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1", (job_id, user_id))
                 built = cur.fetchone()
                 cur.execute(f"SELECT id, status, cover_letter_text {mine} ORDER BY created_at DESC, id DESC LIMIT 1", (job_id, user_id))
                 newest = cur.fetchone()
@@ -592,7 +592,38 @@ class StudioService:
         ctx = {**built["context_json"], "studio_run_id": newest["id"]}
         if newest["id"] != built["id"] and newest["cover_letter_text"]:  # changed in the chat, or an older one restored
             ctx["cover_letter"] = {"status": "REQUIRES_REVIEW" if newest["status"] == "PARTIAL" else "READY", "text": newest["cover_letter_text"]}
+        letter = ctx.get("cover_letter") or {}
+        if letter.get("text") and letter.get("status") in ("READY", "REQUIRES_REVIEW"):  # a plain letter has nothing to doubt
+            ctx["cover_letter"] = {**letter, **self._checked(letter["text"], job_id, user_id)}
+        ctx["resume_changed"] = bool(built["created_at"] and self._resume_changed_at(user_id) > built["created_at"])
         return ctx
+
+    def _checked(self, text: str, job_id: int, user_id: Optional[int], asked: str = "") -> Dict[str, Any]:
+        """{status, doubts} of a letter: what it says that neither the resume nor the person's own requests back."""
+        from core.services.contacts.drafts import unsupported
+        said = [m["content"] for m in self.get_chat_history(job_id, user_id) if m["role"] == "user"] + [asked]
+        conn = _safe_conn()
+        try:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute("SELECT title, company, jd_text FROM jobs WHERE id=%s", (job_id,))
+                job = cur.fetchone() or {}
+        finally:
+            conn.close()
+        found = unsupported(text, {"resume": self._resume_text_for_user(user_id), "all": self._parsed_for_user(user_id), "said": said},
+                            job.get("jd_text") or "", (job.get("title"), job.get("company")))
+        return {"status": "REQUIRES_REVIEW", "doubts": found[:8]} if found else {"status": "READY"}
+
+    @staticmethod
+    def _resume_changed_at(user_id: Optional[int]) -> str:
+        from core.services.master_resume_service import get_master_resume_service
+        active = get_master_resume_service().get_active(user_id=user_id) or {}
+        return str(active.get("updated_at") or active.get("uploaded_at") or "")
+
+    @staticmethod
+    def _parsed_for_user(user_id: Optional[int]) -> dict:
+        from core.services.master_resume_service import get_master_resume_service
+        parsed = (get_master_resume_service().get_active(user_id=user_id) or {}).get("parsed_json") or {}
+        return json.loads(parsed) if isinstance(parsed, str) else parsed
 
     # ── Chat-based cover-letter refinement ──────────────────────────────
 
@@ -717,10 +748,11 @@ class StudioService:
             gw = get_ai_gateway()
             response = gw.generate(AIRequest(task="cover_letter_refine", prompt=prompt, max_tokens=1200))
             new_text = (response.text or "").strip()
-            if not new_text:
-                raise ValueError("The AI provider returned an empty revision — nothing was changed.")
+            from core.services.contacts.fact_check import is_a_letter
+            if not is_a_letter(new_text, least=3):
+                raise ValueError("The AI's answer wasn't a letter, so nothing was changed. Try again.")
 
-            flagged = self._detect_unsupported_claims(new_text, [], resume_text)
+            flagged = self._checked(new_text, job_id, user_id, asked=user_message).get("doubts", [])
             # studio_runs.status is constrained to COMPLETED/PARTIAL/FAILED (the run outcome);
             # REQUIRES_REVIEW/READY is the cover-letter-specific status surfaced to the API/UI.
             run_status = "PARTIAL" if flagged else "COMPLETED"
@@ -734,6 +766,7 @@ class StudioService:
                 "studio_run_id": new_run_id,
                 "cover_letter_text": new_text,
                 "status": cover_status,
+                "doubts": flagged,
                 "unsupported_claims_detected": flagged,
             }
         except Exception:
@@ -771,7 +804,8 @@ class StudioService:
                 studio_run_id=new_run_id,
             )
             conn.commit()
-            return {"studio_run_id": new_run_id, "cover_letter_text": target["cover_letter_text"]}
+            return {"studio_run_id": new_run_id, "cover_letter_text": target["cover_letter_text"],
+                    **self._checked(target["cover_letter_text"], job_id, user_id)}
         except Exception:
             conn.rollback()
             raise

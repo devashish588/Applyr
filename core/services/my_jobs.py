@@ -4,6 +4,7 @@ jobs holds what is true for everyone (title, company, link, when it was seen).
 user_jobs (migration 037) holds what is true for one person: whether it fits and
 why not, its score, the match behind it, and whether they hid it. source() gives
 the SQL to read both as if they were one jobs table, so no query has to remember.
+It also leaves out jobs another account pasted, which are theirs alone.
 
 Whether a job fits depends on the person's preferences and resume. check() works it
 out for jobs that were never checked, or were checked for older ones, so a changed
@@ -79,7 +80,20 @@ def source(alias: str = "jobs", uid: int | None = None) -> str:
     if uid is None:
         return "jobs" if alias == "jobs" else f"jobs {alias}"
     own = ", ".join(f"{_OWN[c]} AS {c}" if c in _OWN else f"s.{c}" for c in _cols())
-    return f"(SELECT {own} FROM jobs s LEFT JOIN user_jobs u ON u.job_id = s.id AND u.user_id = {int(uid)}) AS {alias}"
+    return f"(SELECT {own} FROM jobs s LEFT JOIN user_jobs u ON u.job_id = s.id AND u.user_id = {int(uid)} WHERE TRUE{visible('s', uid)}) AS {alias}"
+
+
+def visible(alias: str, uid: int | None) -> str:
+    """" AND ..." for a query on jobs itself: leaves out jobs another account pasted (migration 039)."""
+    return "" if uid is None or "private_to" not in _cols() else f" AND ({alias}.private_to IS NULL OR {alias}.private_to = {int(uid)})"
+
+
+def can_keep_private() -> bool:
+    """Whether a pasted job can be kept to its owner: migration 039 may have run since this process started."""
+    global _columns
+    if "private_to" not in _cols():
+        _columns = ()
+    return "private_to" in _cols()
 
 
 def save(cur, uid: int, rows: list[dict]) -> None:
@@ -114,7 +128,7 @@ def _check_all(uid: int, profile, resume, matcher, key: str) -> None:
         conn = _conn()
         try:
             with conn.cursor() as cur:
-                cur.execute(f"SELECT j.id, j.title, j.location, j.exp_min_years {_TODO} AND j.id < %s ORDER BY j.id DESC LIMIT %s",
+                cur.execute(f"SELECT j.id, j.title, j.location, j.exp_min_years {_TODO}{visible('j', uid)} AND j.id < %s ORDER BY j.id DESC LIMIT %s",
                             (uid, key, last, CHUNK))
                 jobs = [dict(zip(("id", "title", "location", "exp_min_years"), r)) for r in cur.fetchall()]
                 if not jobs:
@@ -161,7 +175,7 @@ def check(wait: bool = False) -> bool:
         conn = _conn()
         try:
             with conn.cursor() as cur:
-                cur.execute(f"SELECT COUNT(*) FROM (SELECT 1 {_TODO} LIMIT %s) t", (uid, key, INLINE + 1))
+                cur.execute(f"SELECT COUNT(*) FROM (SELECT 1 {_TODO}{visible('j', uid)} LIMIT %s) t", (uid, key, INLINE + 1))
                 todo = cur.fetchone()[0]
             conn.rollback()
         finally:

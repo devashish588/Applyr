@@ -43,7 +43,7 @@ export function PastePostButton() {
                 : <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" aria-hidden />}
               <div>
                 <p className="text-[13px] font-medium">
-                  {result.listed ? "Added to your jobs" : "Not added"}
+                  {result.listed ? "Added to your jobs. Only you can see it." : "Not added"}
                 </p>
                 <ul className="mt-1 space-y-0.5 text-[12px] text-text-muted">
                   {result.reasons.map((r) => <li key={r}>{r}</li>)}

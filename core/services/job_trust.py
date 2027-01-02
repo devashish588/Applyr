@@ -29,6 +29,7 @@ AGGREGATOR_HOSTS = ("indeed.", "linkedin.com", "glassdoor.", "ziprecruiter.", "b
 CHAT_HOSTS = ("t.me", "telegram.", "whatsapp.", "chat.whatsapp")
 TEST_HOSTS = ("example.com", "example.org", "localhost")
 SOCIAL_HOSTS = ("facebook.com", "instagram.com", "twitter.com", "x.com", "reddit.com", "threads.net")
+PASTED = ("walk_in", "hiring_post")
 UNCONFIRMED_HOURS = 24  # PRD gate: a shown job is confirmed open within the last 24 hours
 
 EVERGREEN = re.compile(
@@ -101,6 +102,14 @@ def score(job: dict, repost_count: int = 0, now: datetime | None = None) -> tupl
         pts -= 10
         why.append("Copied by a job board, not the company's own page")
 
+    if (job.get("source") or "") in PASTED:  # nobody but the person who pasted it vouches for it
+        from core.services.hiring_posts import company_domains, own_site, read_post
+        post, url = read_post(job.get("jd_text") or ""), job.get("url") or ""
+        sites = company_domains(post, url if url.startswith("http") else None)
+        pts -= 25 if own_site(job.get("company") or "", sites) else 45
+        why.append("From a post you pasted")
+        if sites and not own_site(job.get("company") or "", sites):
+            why.append(f"{sites[0]} doesn't look like the company's own site")
     if walk_in:
         why.append(f"Walk-in until {walk_in.strftime('%d %b %Y')}")
     posted = _dt(job.get("posted_at"))

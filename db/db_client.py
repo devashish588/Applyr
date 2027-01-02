@@ -616,6 +616,10 @@ class DBClient:
             url_canon = None
             canon_id = None
             src_rel = "neutral"
+        # A job its owner pasted is nobody else's: it is neither a copy of a shared job nor the original of one.
+        mine = job.get("private_to")
+        if mine is not None:
+            canon_id = f"private-{mine}-{canon_id}"
         conn = self._conn()
         try:
             with conn.cursor() as cur:
@@ -740,6 +744,8 @@ class DBClient:
                     exp_min_new,
                     exp_max_new,
                 ))
+                if mine is not None:
+                    cur.execute("UPDATE jobs SET private_to = %s WHERE url = %s", (mine, job["url"]))
                 # Real posting date when the source gives one (migration 026).
                 if job.get("posted_at") and job.get("url") and \
                         self.jobs_date_col() != "scraped_at":
@@ -751,7 +757,7 @@ class DBClient:
                         from core.services.job_trust import score as _trust_score, reasons_json
                         from core.services.job_liveness import read_from_board
                         _checked = None
-                        if read_from_board(job["url"], job.get("source")):
+                        if mine is None and read_from_board(job["url"], job.get("source")):
                             _checked = now  # just read open on its company board: that is a live check
                             cur.execute("UPDATE jobs SET last_checked_at = %s WHERE url = %s AND last_checked_at IS NULL",
                                         (now, job["url"]))
@@ -996,25 +1002,6 @@ class DBClient:
             for r in rows:
                 r["description_snippet"] = r.get("jd_text") or ""
             return rows
-        finally:
-            self._put_conn(conn)
-
-    def update_job_company(self, job_id: int, company: str) -> bool:
-        """Set a corrected company name and clear the needs_review flag (Bug 2)."""
-        self._disk_invalidate("all_jobs")
-        conn = self._conn()
-        try:
-            with conn.cursor() as cur:
-                cur.execute(
-                    "UPDATE jobs SET company = %s, needs_review = 0 WHERE id = %s",
-                    (company, job_id),
-                )
-            conn.commit()
-            return True
-        except Exception as e:
-            conn.rollback()
-            logger.error(f"[db] update_job_company failed: {e}")
-            return False
         finally:
             self._put_conn(conn)
 

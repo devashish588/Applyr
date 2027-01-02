@@ -4,6 +4,7 @@ import type { AxiosError } from "axios"
 import { ErrorBoundary } from "@/components/error-boundary"
 import { AuthGate } from "@/components/auth-gate"
 import { AppLayout } from "@/components/layout/app-layout"
+import OptOutPage from "@/pages/opt-out"
 import DashboardPage from "@/pages/dashboard"
 import ForYouPage from "@/pages/for-you"
 import WelcomePage, { welcomeSkipped } from "@/pages/welcome"
@@ -95,6 +96,7 @@ export default function App() {
             <Route path="/settings" element={<SettingsPage />} />
           </Route>
           </Route>
+          <Route path="/opt-out" element={<OptOutPage />} />
           <Route path="/login" element={<Navigate to="/" replace />} />
           <Route path="/jobs" element={<Navigate to="/discover" replace />} />
           <Route path="*" element={<NotFoundPage />} />

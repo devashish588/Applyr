@@ -108,7 +108,8 @@ limiter = Limiter(
 # Routes that work without a logged-in session. Everything else under /api/*
 # requires auth (Phase 2: Google OAuth, no passwords). Non-API routes (static
 # frontend, health check) are also exempt.
-_AUTH_EXEMPT_PREFIXES = ("/api/auth/", "/api/healthz")
+# The opt-out pair is for people who got an email and have no account.
+_AUTH_EXEMPT_PREFIXES = ("/api/auth/", "/api/healthz", "/api/opt-outs")
 
 # Login is mandatory only for the public multi-user deployment. The existing
 # single-user/local mode (this app's original design, still exercised by the
@@ -1724,11 +1725,14 @@ def api_paste_post():
         link = "https://" + link
     try:
         from core.services.hiring_posts import judge, read_post, to_job
+        uid = auth_service.current_user_id()
+        if uid is not None and not my_jobs.can_keep_private():
+            return jsonify({"success": False, "error": "The server's database needs an update before posts can be added."}), 503
         post = read_post(text)
         listed, reasons = judge(post, link=link)
         out = {"success": True, "listed": listed, "reasons": reasons, "post": post.to_dict(), "job_id": None}
         if listed:
-            job = to_job(post, text, link)
+            job = to_job(post, text, link, uid=uid)
             db = get_db()
             db.insert_job(job)
             conn = db._conn()
@@ -1740,7 +1744,7 @@ def api_paste_post():
                 db._put_conn(conn)
             if row:
                 out["job_id"], out["real_score"] = row[0], row[1]
-            _TODAY_CACHE.clear()  # the new job is in everyone's library
+            _TODAY_CACHE.pop(uid, None)
         return jsonify(out)
     except Exception as e:
         logger.error("Paste post failed: %s", e, exc_info=True)
@@ -2325,19 +2329,6 @@ def api_jobs():
     except Exception as e:
         logger.error("List jobs failed: %s", e, exc_info=True)
         return jsonify({"error": "Internal server error"}), 500
-
-
-@app.route("/api/jobs/<int:job_id>/company", methods=["POST"])
-def api_update_job_company(job_id):
-    """Set a corrected company name on a flagged job and clear needs_review (Bug 2)."""
-    data = request.get_json(silent=True) or {}
-    company = (data.get("company") or "").strip()
-    if not company or company.lower() in ("company not found", "unknown", "unknown company"):
-        return jsonify({"success": False, "error": "Please enter a valid company name"}), 400
-    ok = get_db().update_job_company(job_id, company)
-    if not ok:
-        return jsonify({"success": False, "error": "Update failed"}), 500
-    return jsonify({"success": True, "company": company})
 
 
 def _hide_unhide_job(job_id: int, hide: bool):
@@ -3543,6 +3534,19 @@ def api_emails():
         return jsonify({"error": str(e)}), 500
 
 
+_SENDING: set = set()  # (account, job) being sent right now
+_SENDING_LOCK = threading.Lock()
+
+
+def _asked_not_to_be_written_to(email: str) -> bool:
+    from core.services.contacts import store
+    try:
+        return store.is_suppressed(email)
+    except Exception as e:  # before migration 027 nobody could ask
+        logger.warning("[app] opt-outs unavailable: %s", type(e).__name__)
+        return False
+
+
 @app.route("/api/emails/send", methods=["POST"])
 def api_emails_send():
     """Bug 3 — manually send approved draft emails via EmailSender.
@@ -3576,7 +3580,14 @@ def api_emails_send():
         if not job:
             failed.append({"id": jid, "reason": "Job not found"})
             continue
+        if (user_id, jid) in _SENDING or job.get("status") == "sent":  # two tabs, or a second press
+            failed.append({"id": jid, "company": _sanitize_company(job.get("company")), "reason": "Already sent"})
+            continue
         recipient = (job.get("hr_email") or "").strip()
+        if recipient and _asked_not_to_be_written_to(recipient):
+            failed.append({"id": jid, "company": _sanitize_company(job.get("company")),
+                           "reason": "This person has asked not to be contacted through Applyr"})
+            continue
         if not recipient:
             failed.append({"id": jid, "company": _sanitize_company(job.get("company")),
                            "reason": "No recruiter email — find a contact first"})
@@ -3598,6 +3609,11 @@ def api_emails_send():
                 failed.append({"id": jid, "company": _sanitize_company(job.get("company")),
                                "reason": "Your resume file is missing. Add it again on the Resume page."})
                 continue
+        with _SENDING_LOCK:
+            if (user_id, jid) in _SENDING:
+                failed.append({"id": jid, "company": _sanitize_company(job.get("company")), "reason": "Already sent"})
+                continue
+            _SENDING.add((user_id, jid))
         try:
             ok = sender.send(to=recipient, subject=subject, body=body, attachments=attachments, user_id=user_id,
                              **({"files": [resume]} if resume else {}))
@@ -3610,6 +3626,7 @@ def api_emails_send():
         else:
             failed.append({"id": jid, "company": _sanitize_company(job.get("company")),
                            "reason": "Send failed (check provider/logs)"})
+        _SENDING.discard((user_id, jid))  # from here its saved status says whether it went
 
     return jsonify({"success": True, "sent": sent, "failed": failed, "total": len(items)})
 
@@ -4271,6 +4288,7 @@ from core.services.contacts.routes import bp as contacts_bp  # noqa: E402
 # Not the search status: the page asks for it every 1.5 seconds while a search runs.
 limiter.limit("120 per hour", exempt_when=lambda: request.endpoint == "contacts.get_search")(contacts_bp)
 app.register_blueprint(contacts_bp)
+app.view_functions["contacts.opt_out"] = limiter.limit("10 per hour")(app.view_functions["contacts.opt_out"])
 from core.services.funded_startups import bp as funded_bp  # noqa: E402
 from core.services.scheduled_account import bp as scheduled_account_bp  # noqa: E402
 app.register_blueprint(funded_bp)

@@ -219,19 +219,21 @@ def create_draft(contact_id):
         return jsonify({"error": "This address was marked as not working, so Applyr won't draft to it."}), 400
     if store.is_suppressed(c["email"]):
         return jsonify({"error": "This person has asked not to be contacted through Applyr."}), 400
-    block = store.draft_block_reason(uid, c["email"])
-    if block:
-        return jsonify({"error": block}), 429
     follow_up = store.previous_outreach(uid, c["email"]) > 0
-    facts = drafts.resume_facts(uid)
-    d = drafts.write(facts, contact_name=c["name"], contact_role=c.get("role") or "", title=c.get("title") or "the",
+    kind = "follow_up" if follow_up else "first"
+    again = bool((request.get_json(silent=True) or {}).get("again"))
+    kept = None if again else store.unsent_draft(uid, contact_id, c["email"], kind)
+    if kept is None and (block := store.draft_block_reason(uid, c["email"])):
+        return jsonify({"error": block}), 429
+    facts = drafts.resume_facts(uid) if kept is None else {}
+    d = {**kept, "source": "kept", "warnings": []} if kept else drafts.write(facts, contact_name=c["name"], contact_role=c.get("role") or "", title=c.get("title") or "the",
                      company=c.get("company") or "your company", job_text=c.get("job_text") or "", follow_up=follow_up, funding=c.get("funding"))
-    oid = store.create_outreach(uid, contact_id, c["email"], d["subject"], d["body"], "follow_up" if follow_up else "first")
+    oid = kept["id"] if kept else store.create_outreach(uid, contact_id, c["email"], d["subject"], d["body"], kind)
     warnings = list(d["warnings"])
     if c["status"] == "unconfirmed":
         warnings.insert(0, "This address couldn't be confirmed by the company's mail server. It may bounce.")
     return jsonify({"outreach_id": oid, "to": c["email"], "status": c["status"], "subject": d["subject"], "body": d["body"],
-                    "source": d["source"], "warnings": warnings, "kind": "follow_up" if follow_up else "first",
+                    "source": d["source"], "warnings": warnings, "kind": kind,
                     "gmail_url": drafts.gmail_compose_url(c["email"], d["subject"], d["body"], _gmail_account(uid)),
                     "send_block": _send_block(uid, c["status"]),
                     "reminder": "Attach your resume in Gmail before you send."}), 201
@@ -283,7 +285,10 @@ def opt_out():
         sent = False
     # Same answer either way, so the endpoint can't be used to test addresses.
     if not sent:
-        logger.warning("[contacts] opt-out confirmation could not be emailed (no Resend key configured)")
+        # Without a way to email a link, take their word: leaving someone out by mistake harms less
+        # than writing to someone who asked us not to.
+        store.suppress(email)
+        return jsonify({"ok": True, "message": "Done. Applyr won't show or draft emails to that address any more."})
     return jsonify({"ok": True, "message": "If that address can receive email, a confirmation link is on its way."}), 202
 
 

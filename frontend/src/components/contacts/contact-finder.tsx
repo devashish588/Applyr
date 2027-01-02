@@ -7,7 +7,7 @@ import {
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
-  apiError, createDraft, fetchContactQueue, getContactSearch, latestContactSearch, reportContact, sendOutreach, startContactSearch, updateOutreach,
+  apiError, createDraft, fetchContactQueue, keepOnLeaving, getContactSearch, latestContactSearch, reportContact, sendOutreach, startContactSearch, updateOutreach,
   type ContactEmail, type ContactResult, type Draft, type EmailStatus, type FoundContact, type LinkedInLink, type QueuedContact, type SearchInput,
 } from "@/api/contacts"
 
@@ -84,18 +84,56 @@ function DraftPanel({ contactId, onClose }: { contactId: number; onClose: () => 
   const [sending, setSending] = useState(false)
   const qc = useQueryClient()
   const started = useRef(false)
+  const saved = useRef({ subject: "", body: "" })
+  const latest = useRef({ id: 0, subject: "", body: "", done: false })
+  useEffect(() => { latest.current = { id: draft?.outreach_id ?? 0, subject, body, done: !!sent || sending } })
+
+  const write = (again: boolean) => {
+    setBusy(true)
+    setError(null)
+    createDraft(contactId, again)
+      .then((d) => { saved.current = { subject: d.subject, body: d.body }; setDraft(d); setSubject(d.subject); setBody(d.body) })
+      .catch((e) => setError(apiError(e, "Couldn't write a draft.")))
+      .finally(() => setBusy(false))
+  }
+  /** Keep what was typed, so closing the panel or the page doesn't lose it. */
+  const keep = async () => {
+    const now = latest.current
+    if (!now.id || now.done || (now.subject === saved.current.subject && now.body === saved.current.body)) return
+    await updateOutreach(now.id, { subject: now.subject, body: now.body })
+    saved.current = { subject: now.subject, body: now.body }
+  }
 
   useEffect(() => {
     if (started.current) return
     started.current = true
-    createDraft(contactId)
-      .then((d) => { setDraft(d); setSubject(d.subject); setBody(d.body) })
-      .catch((e) => setError(apiError(e, "Couldn't write a draft.")))
-      .finally(() => setBusy(false))
+    write(false)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [contactId])
+  useEffect(() => {
+    const t = setTimeout(() => { keep().catch(() => {}) }, 2500)
+    return () => clearTimeout(t)
+  }, [subject, body])
+  useEffect(() => {
+    // Leaving the page cancels ordinary requests, so the last words go in one that outlives it.
+    const leaving = () => {
+      const now = latest.current
+      if (now.id && !now.done && (now.subject !== saved.current.subject || now.body !== saved.current.body)) keepOnLeaving(now.id, now)
+    }
+    window.addEventListener("pagehide", leaving)
+    return () => { window.removeEventListener("pagehide", leaving); keep().catch(() => {}) }
+  }, [])
+  const close = async () => {
+    try {
+      await keep()
+      onClose()
+    } catch (e) {
+      setError(apiError(e, "Your changes weren't saved. Copy them before you close this."))
+    }
+  }
 
   if (busy) return <p className="text-xs text-text-faint">Writing a draft from your resume and the job post…</p>
-  if (error || !draft) return (
+  if (!draft) return (
     <div className="space-y-2">
       <p className="text-xs text-coral">{error}</p>
       <Button size="xs" variant="ghost" onClick={onClose}>Close</Button>
@@ -139,7 +177,10 @@ function DraftPanel({ contactId, onClose }: { contactId: number; onClose: () => 
         <span className="text-[11px] font-medium text-text-secondary">
           {draft.kind === "follow_up" ? "Follow-up" : "First email"} to {draft.to}
         </span>
-        <Badge variant={draft.source === "ai" ? "accent" : "neutral"}>{draft.source === "ai" ? "AI draft" : "Plain draft"}</Badge>
+        <span className="flex items-center gap-2">
+          <Badge variant={draft.source === "ai" ? "accent" : "neutral"}>{{ ai: "AI draft", template: "Plain draft", kept: "Your saved draft" }[draft.source]}</Badge>
+          {draft.source === "kept" && !sent && <button type="button" onClick={() => write(true)} className="text-[11px] text-accent-sub hover:underline">Write a new one</button>}
+        </span>
       </div>
       {draft.warnings.map((w) => (
         <p key={w} className="flex gap-1.5 text-[11px] text-amber"><AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden />{w}</p>
@@ -171,7 +212,7 @@ function DraftPanel({ contactId, onClose }: { contactId: number; onClose: () => 
           )}
           <Button size="sm" variant={draft.send_block ? "primary" : "secondary"} className="gap-1.5" disabled={sending} onClick={openGmail}><ExternalLink className="h-3.5 w-3.5" /> Open in Gmail</Button>
           {draft.send_block && <Button size="sm" variant="secondary" onClick={markSent}>I sent it</Button>}
-          <Button size="sm" variant="ghost" disabled={sending} onClick={onClose}>Close</Button>
+          <Button size="sm" variant="ghost" disabled={sending} onClick={close}>Close</Button>
         </div>
       )}
     </div>

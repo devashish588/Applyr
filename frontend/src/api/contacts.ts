@@ -88,7 +88,8 @@ export interface Draft {
   status: EmailStatus
   subject: string
   body: string
-  source: "ai" | "template"
+  /** "kept": the draft this person already had, with their edits. */
+  source: "ai" | "template" | "kept"
   warnings: string[]
   kind: "first" | "follow_up"
   gmail_url: string
@@ -112,8 +113,9 @@ export async function latestContactSearch(jobId: number): Promise<ContactSearch 
   return data.search ?? null
 }
 
-export async function createDraft(contactId: number): Promise<Draft> {
-  const { data } = await client.post(`/api/contacts/${contactId}/draft`, {}, { timeout: 60000 })
+/** The draft already there for this contact, or a new one; `again` always writes a new one. */
+export async function createDraft(contactId: number, again = false): Promise<Draft> {
+  const { data } = await client.post(`/api/contacts/${contactId}/draft`, { again }, { timeout: 60000 })
   return data
 }
 
@@ -133,6 +135,13 @@ export async function updateOutreach(
 ): Promise<{ gmail_url: string; state: string }> {
   const { data } = await client.patch(`/api/outreach/${id}`, fields)
   return data
+}
+
+/** Save a draft while the page is closing. */
+export function keepOnLeaving(id: number, { subject, body }: { subject: string; body: string }): void {
+  void fetch(client.getUri({ url: `/api/outreach/${id}` }), {
+    method: "PATCH", keepalive: true, credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ subject, body }),
+  }).catch(() => {})
 }
 
 export async function reportContact(id: number, what: "person" | "address"): Promise<void> {

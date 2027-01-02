@@ -534,7 +534,11 @@ class MasterResumeService:
                 for it in val:
                     if not isinstance(it, dict):
                         return False, f"{key} items must be objects", {}
-                    items.append(dict(it))
+                    it = dict(it)
+                    if "bullets" in it and isinstance(it.get("description"), str):
+                        from core.services.contacts.drafts import done_in
+                        it["bullets"] = done_in({"description": it["description"]})  # the page edits the description
+                    items.append(it)
                 cleaned[key] = items
         return True, "", cleaned
 

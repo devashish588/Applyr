@@ -63,6 +63,13 @@ def request_opt_out(email: str) -> str:
     return token
 
 
+def suppress(email: str) -> None:
+    """Never show or draft to this address again. What others already stored stays until it is confirmed."""
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("INSERT INTO email_suppressions (email_hash) VALUES (%s) ON CONFLICT DO NOTHING", (email_hash(email),))
+        c.commit()
+
+
 def confirm_opt_out(token: str) -> bool:
     with _conn() as c, c.cursor() as cur:
         cur.execute("UPDATE opt_out_requests SET confirmed_at=NOW() WHERE token=%s AND confirmed_at IS NULL "
@@ -263,17 +270,20 @@ def report_contact(contact_id: int, user_id: Optional[int], what: str) -> bool:
     return ok
 
 
+_WENT = "state IN ('sent', 'replied', 'bounced')"  # a draft nobody sent counts for nothing
+
+
 def draft_block_reason(user_id: Optional[int], email: str) -> Optional[str]:
     h = email_hash(email)
     with _conn() as c, c.cursor() as cur:
         cur.execute("SELECT COUNT(*) FROM outreach WHERE user_id IS NOT DISTINCT FROM %s AND created_at > NOW() - INTERVAL '1 day'", (user_id,))
         if cur.fetchone()[0] >= LIMITS["drafts_per_day"]:
             return f"You've made {LIMITS['drafts_per_day']} drafts today. Try again tomorrow."
-        cur.execute("SELECT COUNT(*) FROM outreach WHERE user_id IS NOT DISTINCT FROM %s AND email_hash=%s", (user_id, h))
+        cur.execute(f"SELECT COUNT(*) FROM outreach WHERE user_id IS NOT DISTINCT FROM %s AND email_hash=%s AND {_WENT}", (user_id, h))
         if cur.fetchone()[0] >= LIMITS["emails_per_contact"]:
             return "You've already written to this person twice (a first email and a follow-up)."
         cur.execute("SELECT COUNT(DISTINCT user_id) FROM outreach WHERE email_hash=%s AND user_id IS DISTINCT FROM %s "
-                    "AND created_at > NOW() - INTERVAL '7 days'", (h, user_id))
+                    f"AND created_at > NOW() - INTERVAL '7 days' AND (state = 'opened' OR {_WENT})", (h, user_id))
         if cur.fetchone()[0] >= LIMITS["users_per_contact_7d"]:
             return "Several Applyr users have written to this person this week. Try them later or use the careers page."
     return None
@@ -281,8 +291,18 @@ def draft_block_reason(user_id: Optional[int], email: str) -> Optional[str]:
 
 def previous_outreach(user_id: Optional[int], email: str) -> int:
     with _conn() as c, c.cursor() as cur:
-        cur.execute("SELECT COUNT(*) FROM outreach WHERE user_id IS NOT DISTINCT FROM %s AND email_hash=%s", (user_id, email_hash(email)))
+        cur.execute(f"SELECT COUNT(*) FROM outreach WHERE user_id IS NOT DISTINCT FROM %s AND email_hash=%s AND {_WENT}", (user_id, email_hash(email)))
         return cur.fetchone()[0]
+
+
+def unsent_draft(user_id: Optional[int], contact_id: int, email: str, kind: str) -> Optional[dict]:
+    """The draft this person already has for the contact, with their edits."""
+    with _conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("SELECT id, subject, body FROM outreach WHERE user_id IS NOT DISTINCT FROM %s AND contact_id=%s AND email_hash=%s "
+                    "AND kind=%s AND state IN ('draft','opened') AND COALESCE(body, '') <> '' ORDER BY id DESC LIMIT 1",
+                    (user_id, contact_id, email_hash(email), kind))
+        row = cur.fetchone()
+    return dict(row) if row else None
 
 
 def create_outreach(user_id: Optional[int], contact_id: int, to_email: str, subject: str, body: str, kind: str) -> int:
@@ -304,7 +324,9 @@ def update_outreach(oid: int, user_id: Optional[int], **fields) -> Optional[dict
             sets = ", ".join(f"{k}=%s" for k in allowed) + ", updated_at=NOW()"
             if allowed.get("state") == "sent":
                 sets += ", sent_at=COALESCE(sent_at, NOW())"
-            cur.execute(f"UPDATE outreach SET {sets} WHERE id=%s AND user_id IS NOT DISTINCT FROM %s",
+            # What was sent stays as it was sent, also when a late save of an edit arrives.
+            only = " AND state IN ('draft','opened')" if allowed.keys() & {"subject", "body"} or allowed.get("state") in ("draft", "opened") else ""
+            cur.execute(f"UPDATE outreach SET {sets} WHERE id=%s AND user_id IS NOT DISTINCT FROM %s{only}",
                         (*allowed.values(), oid, user_id))
             if allowed.get("state") == "bounced":  # a bounce marks the stored address invalid
                 cur.execute("UPDATE contact_emails SET status='invalid' WHERE contact_id=(SELECT contact_id FROM outreach WHERE id=%s)", (oid,))

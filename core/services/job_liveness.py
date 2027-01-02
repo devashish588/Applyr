@@ -291,9 +291,10 @@ def _role_key(job: dict) -> str:
 
 
 def rescore(conn) -> dict:
+    private = ", private_to" if my_jobs.can_keep_private() else ""
     with conn.cursor() as cur:
         cur.execute("SELECT id, title, company, url, source, jd_text, posted_at, scraped_at, last_seen_at, "
-                    "last_checked_at, closed_at, location, exp_min_years FROM jobs WHERE is_duplicate_of IS NULL")
+                    f"last_checked_at, closed_at, location, exp_min_years{private} FROM jobs WHERE is_duplicate_of IS NULL")
         cols = [d[0] for d in cur.description]
         jobs = [dict(zip(cols, r)) for r in cur.fetchall()]
     # Reposts: same role at the same company under other URLs first seen within 90 days of each other.
@@ -304,7 +305,7 @@ def rescore(conn) -> dict:
     for j in jobs:
         seen = j.get("scraped_at") or ""
         others = [o for o in groups[_role_key(j)]
-                  if o["id"] != j["id"] and o["url"] != j["url"] and _within_days(seen, o.get("scraped_at"), 90)]
+                  if o["id"] != j["id"] and not o.get("private_to") and o["url"] != j["url"] and _within_days(seen, o.get("scraped_at"), 90)]
         pts, why = score(j, repost_count=len(others))
         hidden += pts < 50
         updates.append((pts, reasons_json(why), j["id"]))
