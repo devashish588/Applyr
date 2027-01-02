@@ -75,7 +75,7 @@ def test_pages_intact_after_removal():
     detail = (REPO / "frontend" / "src" / "pages" / "job-detail.tsx").read_text(encoding="utf-8", errors="ignore")
     assert "Application Status" in detail
     assert "OpportunityIntelligenceSection" in detail
-    assert "View Active Application" in detail
+    assert "Open your application" in detail
 
 
 # 8. normal application flow intact (routes + service, untouched)

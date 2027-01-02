@@ -96,7 +96,7 @@ function postedAgo(iso: string | null | undefined, now = Date.now()): string | n
   return `${months}mo ago`
 }
 
-export default function DiscoverJobsPage({ embedded = false, almost = false }: { embedded?: boolean; almost?: boolean }) {
+export default function DiscoverJobsPage({ embedded = false, almost = false, hiddenOnly = false }: { embedded?: boolean; almost?: boolean; hiddenOnly?: boolean }) {
   const [searchParams, setSearchParams] = useSearchParams()
   const qParam = searchParams.get("q") || ""
   const expParam = searchParams.get("experience") || "all"
@@ -111,7 +111,7 @@ export default function DiscoverJobsPage({ embedded = false, almost = false }: {
   const { data: result, isLoading, error, refetch } = useDiscoverJobs({
     q: qParam, experience: expParam, page: pageParam, job_type: jobTypeParam, posted_within: postedParam,
     location: locationParam, category: categoryParam, big_tech: bigTechParam, sort: sortParam,
-    show_hidden: showHiddenParam && !almost, almost,
+    show_hidden: showHiddenParam && !almost && !hiddenOnly, almost, hidden_only: hiddenOnly,
   })
   const trustHidden = result?.trust_hidden ?? 0
   const jobs = result?.jobs
@@ -216,8 +216,8 @@ export default function DiscoverJobsPage({ embedded = false, almost = false }: {
         <div className="w-full min-w-0 flex-1 overflow-y-auto p-4 sm:p-6">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-[15px] font-medium tracking-tight">{almost ? "Almost fits" : "Jobs that fit you"}</h2>
-              <p className="text-[12px] text-text-muted">{almost ? "Open jobs that miss just one of your rules, such as asking for 2 years of experience" : "Open jobs that match your roles, level and places"}</p>
+              <h2 className="text-[15px] font-medium tracking-tight">{hiddenOnly ? "Jobs you hid" : almost ? "Almost fits" : "Jobs that fit you"}</h2>
+              <p className="text-[12px] text-text-muted">{hiddenOnly ? "Press Bring back on any you want to see again" : almost ? "Open jobs that miss just one of your rules, such as asking for 2 years of experience" : "Open jobs that match your roles, level and places"}</p>
               <p className="text-[11px] text-text-faint">
                 {!result ? (error ? "" : "Loading your jobs…") : hasActiveSearch
                   ? `Showing ${rangeStart}–${rangeEnd} of ${matchingCount} that match your filters`
@@ -281,7 +281,7 @@ export default function DiscoverJobsPage({ embedded = false, almost = false }: {
             >
               <Building2 className="h-3.5 w-3.5" />Big tech
             </button>
-            {!almost && (trustHidden > 0 || showHiddenParam) && (
+            {!almost && !hiddenOnly && (trustHidden > 0 || showHiddenParam) && (
               <button
                 type="button"
                 aria-pressed={showHiddenParam}
@@ -293,7 +293,7 @@ export default function DiscoverJobsPage({ embedded = false, almost = false }: {
                     : "border-border bg-white/[0.02] text-text-secondary hover:border-border-hover"
                 )}
               >
-                <EyeOff className="h-3.5 w-3.5" />Show hidden jobs{trustHidden > 0 ? ` (${trustHidden})` : ""}
+                <EyeOff className="h-3.5 w-3.5" />Show jobs kept out{trustHidden > 0 ? ` (${trustHidden})` : ""}
               </button>
             )}
             {hasActiveSearch && (
@@ -323,8 +323,8 @@ export default function DiscoverJobsPage({ embedded = false, almost = false }: {
             ) : (
               <div className="flex flex-col items-center justify-center gap-2 py-16 text-text-muted">
                 <Compass className="h-8 w-8 opacity-15" />
-                <p className="text-[13px]">{almost ? "No near misses right now" : "No jobs that fit yet"}</p>
-                <p className="text-[11px] text-text-faint">{almost ? "Jobs appear here when they miss only one of your rules" : "Press Run Discovery to look for some, or check your job preferences in Settings"}</p>
+                <p className="text-[13px]">{hiddenOnly ? "You haven't hidden any jobs" : almost ? "No near misses right now" : "No jobs that fit yet"}</p>
+                <p className="text-[11px] text-text-faint">{hiddenOnly ? "Hide job puts a job here, out of your lists" : almost ? "Jobs appear here when they miss only one of your rules" : "Press Run Discovery to look for some, or check your job preferences in Settings"}</p>
               </div>
             )
           ) : (
@@ -452,7 +452,7 @@ function JobCard({ job, index, onOpen }: { job: Job; index: number; onOpen: () =
         <div className="mt-2 flex gap-1.5">
           <Link to={`/jobs/${job.id}`} onClick={e=>e.stopPropagation()} className="rounded-lg border border-border px-2.5 py-1 text-[10px] text-text-secondary transition-colors hover:bg-white/[0.03]">View details →</Link>
           <Link to={`/studio/${job.id}`} onClick={e=>e.stopPropagation()} className="rounded-lg bg-accent/90 px-2.5 py-1 text-[10px] font-medium text-white transition hover:bg-accent">Prepare</Link>
-          <button onClick={e=>{e.stopPropagation(); if (!hideMut.isPending) hideMut.mutate({ jobId: job.id, hide: true })}} disabled={hideMut.isPending} title="Hide job from active discovery (reversible)" className="rounded-lg border border-border px-2.5 py-1 text-[10px] text-text-faint transition-colors hover:bg-white/[0.03] hover:text-text-secondary disabled:opacity-40">{hideMut.isPending ? "Hiding…" : "Hide job"}</button>
+          <button onClick={e=>{e.stopPropagation(); if (!hideMut.isPending) hideMut.mutate({ jobId: job.id, hide: !job.hidden_at })}} disabled={hideMut.isPending} title={job.hidden_at ? "Show this job in your lists again" : "Take this job out of your lists. Jobs you hid keeps it."} className="rounded-lg border border-border px-2.5 py-1 text-[10px] text-text-faint transition-colors hover:bg-white/[0.03] hover:text-text-secondary disabled:opacity-40">{hideMut.isPending ? "One moment…" : job.hidden_at ? "Bring back" : "Hide job"}</button>
         </div>
         {isBest && matchedSkills.length > 0 && (
           <div className="mt-2 flex flex-wrap gap-1">

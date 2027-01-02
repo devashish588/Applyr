@@ -235,7 +235,7 @@ def create_draft(contact_id):
     return jsonify({"outreach_id": oid, "to": c["email"], "status": c["status"], "subject": d["subject"], "body": d["body"],
                     "source": d["source"], "warnings": warnings, "kind": kind,
                     "gmail_url": drafts.gmail_compose_url(c["email"], d["subject"], d["body"], _gmail_account(uid)),
-                    "send_block": _send_block(uid, c["status"]),
+                    "send_block": _send_block(uid, c["status"]), "job_id": c.get("job_id"),
                     "reminder": "Attach your resume in Gmail before you send."}), 201
 
 

@@ -32,8 +32,8 @@ export default function SettingsPage() {
   const [newName, setNewName] = useState("")
   const [testResults, setTestResults] = useState<Record<string, any>>({})
   const createMut = useMutation({ mutationFn: createJobSource, onSuccess: () => { qc.invalidateQueries({ queryKey: ["job-sources"] }); qc.invalidateQueries({ queryKey: ["job-sources-health"] }); setNewUrl(""); setNewName("") } })
-  const toggleMut = useMutation({ mutationFn: ({ id, enabled }: { id: string; enabled: boolean }) => updateJobSource(id, { enabled }), onSuccess: () => { qc.invalidateQueries({ queryKey: ["job-sources"] }); qc.invalidateQueries({ queryKey: ["job-sources-health"] }) } })
-  const deleteMut = useMutation({ mutationFn: deleteJobSource, onSuccess: () => { qc.invalidateQueries({ queryKey: ["job-sources"] }); qc.invalidateQueries({ queryKey: ["job-sources-health"] }) } })
+  const toggleMut = useMutation({ meta: { failed: "change that job source" }, mutationFn: ({ id, enabled }: { id: string; enabled: boolean }) => updateJobSource(id, { enabled }), onSuccess: () => { qc.invalidateQueries({ queryKey: ["job-sources"] }); qc.invalidateQueries({ queryKey: ["job-sources-health"] }) } })
+  const deleteMut = useMutation({ meta: { failed: "remove that job source" }, mutationFn: deleteJobSource, onSuccess: () => { qc.invalidateQueries({ queryKey: ["job-sources"] }); qc.invalidateQueries({ queryKey: ["job-sources-health"] }) } })
 
   const handleGmailConnect = async () => {
     try {
@@ -237,7 +237,7 @@ export default function SettingsPage() {
                 <Plus className="h-3.5 w-3.5" /> Add Source
               </Button>
             </div> : jobSourcesData && <p className="text-[11px] text-text-faint">Only the owner of this Applyr can change this list.</p>}
-            {createMut.isError && <p className="text-[11px] text-coral">Failed to add source.</p>}
+            {createMut.isError && <p className="text-[11px] text-coral">Not added. {errorReason(createMut.error)}</p>}
             <div className="space-y-1.5 pt-1 max-h-[420px] overflow-y-auto">
               {(healthData?.sources || jobSourcesData?.sources || []).map((s:any) => {
                 const perf = s.performance || {}

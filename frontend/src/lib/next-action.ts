@@ -12,15 +12,15 @@ export type NextAction = {
 }
 
 const BASE: Record<string, { label: string; description: string }> = {
-  DISCOVERED: { label: "Review match", description: "Check fit and priority" },
-  PREPARING: { label: "Open Application Studio", description: "Tailor resume & cover" },
-  READY_TO_APPLY: { label: "Review & Apply", description: "Final review before apply" },
-  APPLIED: { label: "Track application", description: "Monitor status" },
+  DISCOVERED: { label: "Look at the job", description: "See how it fits" },
+  PREPARING: { label: "Prepare it", description: "Letter and resume" },
+  READY_TO_APPLY: { label: "Apply", description: "Check it once more, then apply" },
+  APPLIED: { label: "Open it", description: "Add notes or an interview" },
   SCREENING: { label: "Prepare for interview", description: "Screening prep" },
   INTERVIEW: { label: "Prepare for interview", description: "Interview prep & follow-up" },
-  FINAL: { label: "Prepare for final stage", description: "Final round prep" },
-  OFFER: { label: "Review offer", description: "Record outcome" },
-  CLOSED: { label: "View outcome", description: "See outcome & learn" },
+  FINAL: { label: "Prepare for the final round", description: "Practise questions" },
+  OFFER: { label: "Answer the offer", description: "Accept or decline" },
+  CLOSED: { label: "Look back", description: "How it ended" },
 }
 
 export function getNextActionForApplication(app: {

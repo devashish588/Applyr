@@ -2,9 +2,13 @@ import { useState } from "react"
 import { Link } from "react-router-dom"
 import { Briefcase, ExternalLink, GraduationCap, Wand2 } from "lucide-react"
 import { useBoard, useMoveApplication } from "@/hooks/use-applications"
-import { Button, EmptyState, Modal } from "@/components/ui"
+import { EmptyState } from "@/components/ui"
 import { LoadError } from "@/components/ui/load-error"
 import { cn, sanitizeCompany } from "@/lib/utils"
+import { EndDialog } from "@/components/applications/end-dialog"
+import { ENDED, stageLabel } from "@/lib/application-stages"
+import { ago, dayAndTime } from "@/lib/dates"
+import { showDone } from "@/store/toast-store"
 import type { BoardCard, BoardColumn } from "@/api/applications"
 
 const COLUMNS: { key: BoardColumn; label: string; dot: string }[] = [
@@ -24,28 +28,8 @@ const STATE_NOTE: Record<string, string> = {
   FINAL: "Final round",
 }
 
-const OUTCOMES: { value: string; label: string; offerOnly?: boolean }[] = [
-  { value: "REJECTED", label: "They said no" },
-  { value: "WITHDRAWN", label: "I withdrew" },
-  { value: "EXPIRED", label: "Posting expired or no answer" },
-  { value: "ACCEPTED", label: "I accepted the offer", offerOnly: true },
-  { value: "DECLINED", label: "I declined the offer", offerOnly: true },
-]
-const OUTCOME_LABEL: Record<string, string> = {
-  REJECTED: "Rejected", WITHDRAWN: "Withdrew", EXPIRED: "Expired", ACCEPTED: "Accepted", DECLINED: "Declined", UNKNOWN: "Closed",
-}
-
-/** Columns a card may move to: forward only, or Closed (same rules as the backend). */
-function targets(from: BoardColumn): BoardColumn[] {
-  if (from === "closed") return []
-  return ORDER.filter((c) => c !== from && (c === "closed" || ORDER.indexOf(c) > ORDER.indexOf(from)))
-}
-
-function ago(iso?: string | null) {
-  if (!iso) return ""
-  const days = Math.floor((Date.now() - new Date(iso).getTime()) / 86_400_000)
-  return days <= 0 ? "today" : days === 1 ? "yesterday" : `${days} days ago`
-}
+/** Anywhere else: a move back corrects a mistake. */
+const targets = (from: BoardColumn): BoardColumn[] => ORDER.filter((c) => c !== from)
 
 /** The Applications board (PRD phase 3): Saved, Applied, Interview, Offer, Closed. */
 export function ApplicationsBoard() {
@@ -54,7 +38,6 @@ export function ApplicationsBoard() {
   const [dragging, setDragging] = useState<BoardCard | null>(null)
   const [over, setOver] = useState<BoardColumn | null>(null)
   const [closing, setClosing] = useState<BoardCard | null>(null)
-  const [moveError, setMoveError] = useState<string | null>(null)
 
   const doMove = (card: BoardCard, column: BoardColumn, outcome?: string) => {
     if (!targets(card.column).includes(column)) return
@@ -62,11 +45,10 @@ export function ApplicationsBoard() {
       setClosing(card)
       return
     }
-    setMoveError(null)
-    move.mutate(
-      { appId: card.id, column, outcome },
-      { onError: (e: any) => setMoveError(e?.response?.data?.error || "That move didn't work. Try again.") },
-    )
+    const back = card.column
+    move.mutate({ appId: card.id, column, outcome }, {
+      onSuccess: () => showDone(`Moved to ${stageLabel(column)}.`, back === "closed" ? undefined : () => move.mutate({ appId: card.id, column: back })),
+    })
   }
 
   if (isLoading) {
@@ -91,12 +73,7 @@ export function ApplicationsBoard() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {moveError && (
-        <p role="alert" className="mx-4 mt-3 rounded-lg border border-amber/30 bg-amber/[0.06] px-3 py-2 text-[12px] text-amber sm:mx-6">
-          {moveError}
-        </p>
-      )}
-      <div className="flex min-h-0 flex-1 snap-x scroll-px-4 gap-3 overflow-x-auto p-4 sm:snap-none sm:p-6 lg:gap-2.5">
+      <div className="relative flex min-h-0 flex-1 snap-x scroll-px-4 gap-3 overflow-x-auto p-4 sm:snap-none sm:p-6 lg:gap-2.5">
         {COLUMNS.map((col) => {
           const cards = data.columns[col.key] || []
           const canDrop = !!dragging && targets(dragging.column).includes(col.key)
@@ -140,30 +117,8 @@ export function ApplicationsBoard() {
         })}
       </div>
 
-      <Modal
-        open={!!closing}
-        onClose={() => setClosing(null)}
-        title="How did it end?"
-        size="sm"
-      >
-        {closing && (
-          <div className="space-y-2">
-            <p className="text-[12px] text-text-muted">
-              {closing.job_title_snapshot || "This application"} at {sanitizeCompany(closing.company_snapshot)} moves to Closed.
-            </p>
-            {OUTCOMES.filter((o) => !o.offerOnly || closing.column === "offer").map((o) => (
-              <Button
-                key={o.value}
-                variant="ghost"
-                className="w-full justify-start"
-                onClick={() => { const c = closing; setClosing(null); doMove(c, "closed", o.value) }}
-              >
-                {o.label}
-              </Button>
-            ))}
-          </div>
-        )}
-      </Modal>
+      <EndDialog from={closing?.column ?? null} what={closing ? `${closing.job_title_snapshot || "This application"} at ${sanitizeCompany(closing.company_snapshot)}` : ""}
+        onClose={() => setClosing(null)} onPick={(o) => { const c = closing!; setClosing(null); doMove(c, "closed", o) }} />
     </div>
   )
 }
@@ -178,7 +133,7 @@ function Card({ card, busy, isDragging, onDragStart, onDragEnd, onMove }: {
 }) {
   const next = targets(card.column)
   const note = card.column === "closed"
-    ? OUTCOME_LABEL[card.outcome || "UNKNOWN"] || "Closed"
+    ? ENDED[card.outcome || "UNKNOWN"] || "Closed"
     : STATE_NOTE[card.current_state]
   const when = card.column === "saved" ? `Saved ${ago(card.created_at)}`
     : card.column === "applied" ? `Applied ${ago(card.submitted_at || card.last_state_change_at)}`
@@ -196,13 +151,9 @@ function Card({ card, busy, isDragging, onDragStart, onDragEnd, onMove }: {
         busy && "animate-pulse",
       )}
     >
-      {card.job_id ? (
-        <Link to={`/jobs/${card.job_id}`} className="line-clamp-2 text-[13px] font-medium leading-snug text-text-primary hover:text-accent-sub">
-          {card.job_title_snapshot || "Role"}
-        </Link>
-      ) : (
-        <span className="line-clamp-2 text-[13px] font-medium leading-snug text-text-primary">{card.job_title_snapshot || "Role"}</span>
-      )}
+      <Link to={`/applications/${card.id}`} className="line-clamp-2 text-[13px] font-medium leading-snug text-text-primary hover:text-accent-sub">
+        {card.job_title_snapshot || "Role"}
+      </Link>
       <div className="mt-0.5 truncate text-[12px] text-text-muted">
         {sanitizeCompany(card.company_snapshot)}{card.location ? ` · ${card.location}` : ""}
       </div>
@@ -212,6 +163,8 @@ function Card({ card, busy, isDragging, onDragStart, onDragEnd, onMove }: {
         {card.job_closed_at && card.column !== "closed" && (
           <span className="rounded-md bg-amber/[0.08] px-1.5 py-0.5 text-amber">Posting closed</span>
         )}
+        {card.next_interview && card.column !== "closed" && <span className="rounded-md bg-accent/[0.08] px-1.5 py-0.5 text-accent-sub">Interview {dayAndTime(card.next_interview)}</span>}
+        {card.deadline && card.column !== "closed" && <span className="rounded-md bg-amber/[0.08] px-1.5 py-0.5 text-amber">{card.column === "saved" ? "Apply" : "Answer"} by {dayAndTime(card.deadline)}</span>}
       </div>
 
       <div className="mt-2.5 flex flex-wrap items-center gap-1.5">

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react"
+import { useMarkApplied } from "@/hooks/use-applications"
 import { Link } from "react-router-dom"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
@@ -83,6 +84,7 @@ function DraftPanel({ contactId, onClose }: { contactId: number; onClose: () => 
   const [sent, setSent] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
   const qc = useQueryClient()
+  const applied = useMarkApplied()
   const started = useRef(false)
   const saved = useRef({ subject: "", body: "" })
   const latest = useRef({ id: 0, subject: "", body: "", done: false })
@@ -155,7 +157,7 @@ function DraftPanel({ contactId, onClose }: { contactId: number; onClose: () => 
     try {
       const r = await sendOutreach(draft.outreach_id, { subject, body })
       setSent(`Sent to ${r.to} with ${r.attached}`)
-      qc.invalidateQueries({ queryKey: ["today"] })
+      for (const k of ["today", "sent-emails", "followups"]) qc.invalidateQueries({ queryKey: [k] })
     } catch (e) {
       setError(apiError(e, "Couldn't tell whether it was sent. Look in Gmail's Sent folder before trying again."))
     } finally {
@@ -166,6 +168,7 @@ function DraftPanel({ contactId, onClose }: { contactId: number; onClose: () => 
     try {
       await updateOutreach(draft.outreach_id, { state: "sent" })
       setSent("Marked as sent")
+      for (const k of ["today", "sent-emails", "followups"]) qc.invalidateQueries({ queryKey: [k] })
     } catch (e) {
       setError(apiError(e, "Couldn't update the draft."))
     }
@@ -204,7 +207,14 @@ function DraftPanel({ contactId, onClose }: { contactId: number; onClose: () => 
       )}
       {error && <p role="alert" className="text-[11px] text-coral">{error}</p>}
       {sent ? (
-        <p role="status" className="flex items-center gap-1 text-xs text-green"><CheckCircle2 className="h-3.5 w-3.5" aria-hidden /> {sent}</p>
+        <div className="space-y-2">
+          <p role="status" className="flex items-center gap-1 text-xs text-green"><CheckCircle2 className="h-3.5 w-3.5" aria-hidden /> {sent}</p>
+          <div className="flex flex-wrap gap-2">
+            {!!draft.job_id && !applied.isSuccess && <Button size="sm" variant="secondary" disabled={applied.isPending} onClick={() => applied.mutate(draft.job_id!)}>I've applied for this job too</Button>}
+            {applied.isSuccess && <Link to={`/applications/${applied.data.id}`} className="inline-flex h-8 items-center text-[12px] text-accent-sub hover:underline">On your board under Applied</Link>}
+            <Link to="/opportunities?tab=drafts" className="inline-flex h-8 items-center px-1 text-[12px] text-accent-sub hover:underline">See what you've sent</Link>
+          </div>
+        </div>
       ) : (
         <div className="flex flex-wrap gap-2">
           {!draft.send_block && (

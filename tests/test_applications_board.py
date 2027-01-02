@@ -18,19 +18,17 @@ def test_columns_cover_every_state():
         "applied", "applied", "interview", "interview", "offer", "closed"]
 
 
-def test_steps_follow_the_lifecycle_forward_only():
+def test_steps_follow_the_lifecycle_and_can_be_undone():
     assert board_steps("PREPARING", "saved") == []
     assert board_steps("DISCOVERED", "applied") == [("state", "PREPARING"), ("apply",)]
     assert board_steps("READY_TO_APPLY", "offer") == [("apply",), ("state", "INTERVIEW"), ("state", "OFFER")]
     assert board_steps("SCREENING", "interview") == [("state", "INTERVIEW")]
     assert board_steps("FINAL", "offer") == [("state", "OFFER")]
     assert board_steps("APPLIED", "closed", "REJECTED") == [("outcome", "REJECTED")]
-    with pytest.raises(ValueError, match="forward"):
-        board_steps("INTERVIEW", "applied")
+    assert board_steps("INTERVIEW", "applied") == [("back", "applied")]
+    assert board_steps("CLOSED", "saved") == [("back", "saved")]
     with pytest.raises(ValueError, match="how it ended"):
         board_steps("APPLIED", "closed")
-    with pytest.raises(ValueError, match="reopened"):
-        board_steps("CLOSED", "saved")
 
 
 def test_move_walks_a_real_application_across_the_board():
@@ -46,8 +44,8 @@ def test_move_walks_a_real_application_across_the_board():
         assert board_column(app["current_state"]) == "saved"
         assert svc.move_to_column(app["id"], "interview")["current_state"] == "INTERVIEW"
         assert svc.get_application(app["id"])["submitted_at"] is not None     # applying set the date
-        with pytest.raises(ValueError):
-            svc.move_to_column(app["id"], "applied")
+        assert svc.move_to_column(app["id"], "applied")["current_state"] == "APPLIED"
+        svc.move_to_column(app["id"], "interview")
         assert svc.move_to_column(app["id"], "closed", outcome="REJECTED", reason="test")["current_state"] == "CLOSED"
         cards = [c for c in svc.board()["columns"]["closed"] if c["id"] == app["id"]]
         assert cards and cards[0]["outcome"] == "REJECTED"

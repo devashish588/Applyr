@@ -96,6 +96,8 @@ export interface Draft {
   reminder: string
   /** Why Applyr can't send it itself; null when it can. */
   send_block: string | null
+  /** The saved job it is about, if any. */
+  job_id?: number | null
 }
 
 export async function startContactSearch(input: SearchInput): Promise<{ id: string }> {
