@@ -15,6 +15,8 @@ from typing import Any, Dict, List, Optional
 
 from psycopg2.extras import RealDictCursor
 
+from core.services import my_jobs
+
 DATABASE_URL = os.getenv("DATABASE_URL", "")
 # Production database that must never be used as test DB.
 _PRODUCTION_DB = "neondb"
@@ -170,7 +172,7 @@ class ApplicationService:
             with conn:
                 with conn.cursor(cursor_factory=RealDictCursor) as cur:
                     # Lock job row to prevent concurrent duplicate creation
-                    cur.execute("SELECT id, title, company FROM jobs WHERE id = %s FOR UPDATE", (job_id,))
+                    cur.execute(f"SELECT id, title, company FROM jobs j WHERE id = %s{my_jobs.visible('j', user_id)} FOR UPDATE", (job_id,))
                     job = cur.fetchone()
                     if not job:
                         raise ValueError("Job not found")
@@ -385,7 +387,7 @@ class ApplicationService:
         try:
             with conn:
                 with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                    cur.execute("SELECT id, title, company FROM jobs WHERE id = %s FOR UPDATE", (job_id,))
+                    cur.execute(f"SELECT id, title, company FROM jobs j WHERE id = %s{my_jobs.visible('j', user_id)} FOR UPDATE", (job_id,))
                     job = cur.fetchone()
                     if not job:
                         raise ValueError("Job not found")

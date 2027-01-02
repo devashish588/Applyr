@@ -1,8 +1,8 @@
 """The cover letter and resume for one job, from the person's real resume.
 
 The same rule as the contact emails (contacts/drafts.py): whatever an AI writes is
-checked against the resume and the job post, and text that adds a number or a skill
-found in neither is not used. Without AI the letter is a plain one, made only of
+checked against the resume and the job post, and text that claims something the
+resume does not say is not used. Without AI the letter is a plain one, made only of
 resume facts, and says it is a start to edit.
 """
 from __future__ import annotations
@@ -10,7 +10,8 @@ from __future__ import annotations
 import logging
 import re
 
-from core.services.contacts.drafts import _proof, unsupported
+from core.services.contacts.drafts import _proof, done_in, unsupported
+from core.services.contacts.fact_check import is_a_letter
 from core.services.today_service import skills_in_text
 
 logger = logging.getLogger(__name__)
@@ -46,19 +47,26 @@ def resume_text(parsed: dict, first_skills=()) -> str:
                 lines.append(_text(r))
                 continue
             lines.append(head(r))
-            did = [_text(b) for b in r.get("bullets") or r.get("details") or [] if _text(b)] or \
-                  [_text(x).lstrip("•- ") for x in str(r.get("description") or "").splitlines() if _text(x)]
-            lines += [f"- {d.lstrip('•|- ')}" for d in did]
+            lines += [f"- {_text(d).lstrip('•|- ')}" for d in done_in(r)]
         if any(lines):
             out.extend(["", title, *[l for l in lines if l]])
 
     def joined(*parts) -> str:
         return ", ".join(dict.fromkeys(x for x in map(_text, parts) if x))
 
-    when = lambda r: f" ({_text(r.get('duration'))})" if _text(r.get("duration")) else ""
+    def when(r: dict) -> str:
+        # The Resume page edits the dates and years; `duration` is how the file was first read.
+        dates, years = ([x for x in (_text(r.get(f"start_{k}")), _text(r.get(f"end_{k}"))) if x] for k in ("date", "year"))
+        span = _text(r.get("duration"))
+        if years and any(y not in span for y in years):
+            dates = years
+        span = " – ".join(dict.fromkeys(dates)) if dates else span
+        return f" ({span})" if span else ""
+
+    used = lambda r: next((v for k in ("tech_stack", "technologies") if isinstance(v := r.get(k), list) and v), [])
     block("EXPERIENCE", _rows(p, "experience"), lambda r: joined(r.get("title") or r.get("role"), r.get("company"), r.get("location")) + when(r))
     block("PROJECTS", _rows(p, "projects"), lambda r: joined(r.get("name") or r.get("title")) +
-          (f" ({', '.join(map(_text, r['technologies']))})" if isinstance(r.get("technologies"), list) and r["technologies"] else ""))
+          (f" ({', '.join(map(_text, used(r)))})" if used(r) else ""))
     block("EDUCATION", _rows(p, "education"), lambda r: joined(r.get("degree"), r.get("field"), r.get("institution")) + when(r))
     block("CERTIFICATIONS", _rows(p, "certifications"), lambda r: joined(r.get("name") or r.get("title"), r.get("issuer")))
     return "\n".join(out).strip()
@@ -78,7 +86,7 @@ def plain_letter(parsed: dict, title: str, company: str, job_text: str) -> str:
         listed = asked[0] if len(asked) == 1 else f"{', '.join(asked[:-1])} and {asked[-1]}"
         para.append(f"Your post asks for {listed}, which I have worked with.")
     job = next((e for e in f["experience"] if isinstance(e, dict) and (e.get("title") or e.get("role"))), None)
-    did = next((_text(b) for b in (job or {}).get("bullets") or [] if _text(b)), "")
+    did = _text(next(iter(done_in(job)), ""))
     lines = [f"Dear {company} hiring team,", "", " ".join(para)]
     if job:
         role = ", ".join(dict.fromkeys(x for x in (_text(job.get("title") or job.get("role")), _text(job.get("company"))) if x))
@@ -118,7 +126,7 @@ def letter(parsed: dict, title: str, company: str, job_text: str) -> tuple[str, 
         "Under 220 words. Plain, warm and specific: why this role, then the one or two things in the resume that fit it best, then a short close. "
         "No buzzwords, no flattery, no placeholders such as [Company]. " + _RULES + "Return only the letter.\n"
         f"<resume>\n{source[:5000]}\n</resume>\n<job_post>\n{(job_text or '')[:4000]}\n</job_post>"), 700) if source else ""
-    if text and not unsupported(text, {"resume": source}, job_text) and not re.search(r"\[[A-Z][^\]]*\]", text):
+    if is_a_letter(text) and not unsupported(text, {"resume": source, "all": parsed}, job_text, (title, company)):
         return text, MADE_BY_AI
     return plain_letter(parsed, title, company, job_text), REJECTED if text else PLAIN
 
@@ -134,6 +142,6 @@ def resume(parsed: dict, title: str, company: str, job_text: str) -> tuple[str, 
         f"<resume>\n{source[:6000]}\n</resume>\n<job_post>\n{(job_text or '')[:3000]}\n</job_post>"), 1800) if source else ""
     # Only the resume may back a resume: a skill the job asks for is not proof of having it.
     kept = len(text) > len(source) * 0.6 and _text((parsed or {}).get("name")).lower() in text.lower()
-    if text and kept and not unsupported(text, {"resume": source}, ""):
+    if text and kept and not unsupported(text, {"resume": source, "all": parsed}, ""):
         return text, MADE_BY_AI
     return source, REJECTED if text else PLAIN

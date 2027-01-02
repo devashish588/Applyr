@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { CommaList } from "@/components/ui/comma-list"
 import { Wand2, Upload, FileText, BookOpen, GraduationCap, Code, Sparkles } from "lucide-react"
 import { motion } from "framer-motion"
 import { Topbar } from "@/components/layout/topbar"
@@ -342,9 +343,6 @@ function ResumeEditor({ parsed, version }: { parsed: Record<string, unknown>; ve
   const exp: any[] = Array.isArray(d.experience) ? d.experience : []
   const proj: any[] = Array.isArray(d.projects) ? d.projects : []
   const edu: any[] = Array.isArray(d.education) ? d.education : []
-  const skillsText = Array.isArray(d.skills) ? (d.skills as unknown[]).join(", ") : ""
-  const rolesText = Array.isArray(d.roles) ? (d.roles as unknown[]).join(", ") : ""
-  const certsText = Array.isArray(d.certifications) ? (d.certifications as unknown[]).join(", ") : ""
 
   return (
     <div className="rounded-xl border border-border bg-bg-secondary p-5 space-y-5">
@@ -397,7 +395,7 @@ function ResumeEditor({ parsed, version }: { parsed: Record<string, unknown>; ve
               <div><span className={_labelCls}>End date</span><Input className="h-8 text-xs" value={e?.end_date || ""} onChange={(ev) => patchItem("experience", i, { end_date: ev.target.value })} placeholder="e.g. Present" /></div>
             </div>
             <div><span className={_labelCls}>Bullets (one per line)</span><textarea className={_areaCls} rows={3} value={e?.description || ""} onChange={(ev) => patchItem("experience", i, { description: ev.target.value })} /></div>
-            <div><span className={_labelCls}>Technologies (comma-separated)</span><Input className="h-8 text-xs" value={Array.isArray(e?.technologies_used) ? e.technologies_used.join(", ") : ""} onChange={(ev) => patchItem("experience", i, { technologies_used: ev.target.value.split(",").map((s: string) => s.trim()).filter(Boolean) })} /></div>
+            <div><span className={_labelCls}>Technologies (comma-separated)</span><CommaList label="Technologies" className={_areaCls} value={e?.technologies_used} onChange={(technologies_used) => patchItem("experience", i, { technologies_used })} /></div>
             <Button size="sm" variant="ghost" className="h-7 text-xs text-text-faint hover:text-coral" onClick={() => removeItem("experience", i)}>Remove experience</Button>
           </div>
         ))}
@@ -412,7 +410,7 @@ function ResumeEditor({ parsed, version }: { parsed: Record<string, unknown>; ve
             <div><span className={_labelCls}>Name</span><Input className="h-8 text-xs" value={p?.name || ""} onChange={(e) => patchItem("projects", i, { name: e.target.value })} /></div>
             <div><span className={_labelCls}>Description</span><textarea className={_areaCls} rows={2} value={p?.description || ""} onChange={(e) => patchItem("projects", i, { description: e.target.value })} /></div>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
-              <div><span className={_labelCls}>Tech stack (comma-separated)</span><Input className="h-8 text-xs" value={Array.isArray(p?.tech_stack) ? p.tech_stack.join(", ") : ""} onChange={(e) => patchItem("projects", i, { tech_stack: e.target.value.split(",").map((s: string) => s.trim()).filter(Boolean) })} /></div>
+              <div><span className={_labelCls}>Tech stack (comma-separated)</span><CommaList label="Tech stack" className={_areaCls} value={p?.tech_stack} onChange={(tech_stack) => patchItem("projects", i, { tech_stack, technologies: tech_stack })} /></div>
               <div><span className={_labelCls}>GitHub</span><Input className="h-8 text-xs" value={p?.github || ""} onChange={(e) => patchItem("projects", i, { github: e.target.value })} /></div>
               <div><span className={_labelCls}>Deployment</span><Input className="h-8 text-xs" value={p?.deployment || ""} onChange={(e) => patchItem("projects", i, { deployment: e.target.value })} /></div>
             </div>
@@ -425,9 +423,9 @@ function ResumeEditor({ parsed, version }: { parsed: Record<string, unknown>; ve
       {/* Skills / Roles / Certifications */}
       <div className="space-y-3">
         <div className="text-[11px] font-medium uppercase tracking-wider text-text-muted">Skills, Roles & Certifications</div>
-        <div><span className={_labelCls}>Skills (comma-separated)</span><textarea className={_areaCls} rows={2} value={skillsText} onChange={(e) => set({ skills: e.target.value.split(",").map((s: string) => s.trim()).filter(Boolean) })} /></div>
-        <div><span className={_labelCls}>Target roles (comma-separated)</span><Input className="h-8 text-xs" value={rolesText} onChange={(e) => set({ roles: e.target.value.split(",").map((s: string) => s.trim()).filter(Boolean) })} /></div>
-        <div><span className={_labelCls}>Certifications (comma-separated)</span><Input className="h-8 text-xs" value={certsText} onChange={(e) => set({ certifications: e.target.value.split(",").map((s: string) => s.trim()).filter(Boolean) })} /></div>
+        <div><span className={_labelCls}>Skills (comma-separated)</span><CommaList label="Skills" rows={2} className={_areaCls} value={d.skills} onChange={(skills) => set({ skills })} /></div>
+        <div><span className={_labelCls}>Target roles (comma-separated)</span><CommaList label="Target roles" className={_areaCls} value={d.roles} onChange={(roles) => set({ roles })} /></div>
+        <div><span className={_labelCls}>Certifications (comma-separated)</span><CommaList label="Certifications" className={_areaCls} value={d.certifications} onChange={(certifications) => set({ certifications })} /></div>
       </div>
 
       {/* Education */}

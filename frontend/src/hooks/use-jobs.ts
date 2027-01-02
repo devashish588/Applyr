@@ -1,5 +1,5 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query"
-import { fetchJobs, fetchJobsMeta, fetchJobDetail, updateJobCompany, hideJob, unhideJob } from "@/api/jobs"
+import { fetchJobs, fetchJobsMeta, fetchJobDetail, hideJob, unhideJob } from "@/api/jobs"
 import type { JobListParams } from "@/api/jobs"
 
 export function useJobs() {
@@ -32,17 +32,6 @@ export function useJobDetail(jobId: number | null) {
     queryKey: ["job", jobId],
     queryFn: () => fetchJobDetail(jobId!),
     enabled: !!jobId,
-  })
-}
-
-export function useUpdateJobCompany() {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: ({ jobId, company }: { jobId: number; company: string }) =>
-      updateJobCompany(jobId, company),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["jobs"] })
-    },
   })
 }
 

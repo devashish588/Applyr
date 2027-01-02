@@ -14,10 +14,24 @@ import re
 from typing import Optional
 from urllib.parse import quote
 
+from core.services.contacts import fact_check
 from core.services.role_match import role_title
 
 logger = logging.getLogger(__name__)
 MAX_WORDS = 150
+
+
+def done_in(row) -> list[str]:
+    """What a resume says was done in a job or project. The Resume page edits `description`; the
+    `bullets` beside it are how the file was first read, and older edits left them as they were."""
+    if not isinstance(row, dict):
+        return []
+    told = [x.strip().lstrip("•|-* ").strip() for x in str(row.get("description") or "").splitlines()]
+    return [x for x in told if x] or [str(b).strip() for b in row.get("bullets") or row.get("details") or [] if str(b).strip()]
+
+
+def _current(rows: list) -> list:
+    return [{**{k: v for k, v in r.items() if k not in ("description", "details")}, "bullets": done_in(r)} if isinstance(r, dict) else r for r in rows]
 
 
 def resume_facts(user_id: Optional[int]) -> dict:
@@ -52,8 +66,8 @@ def resume_facts(user_id: Optional[int]) -> dict:
         "email": parsed.get("email") or "",
         "summary": (parsed.get("summary") or "")[:600],
         "skills": [s if isinstance(s, str) else (s.get("name") or "") for s in items("skills", 25)],
-        "experience": items("experience", 3),
-        "projects": items("projects", 3),
+        "experience": _current(items("experience", 3)),
+        "projects": _current(items("projects", 3)),
         "education": items("education", 2),
         "roles": [r if isinstance(r, str) else r.get("role", "") for r in roles][:3],
     }
@@ -65,17 +79,10 @@ TECH_RE = re.compile(r"\b(?:python|java(?:script)?|typescript|react|node(?:\.js)
                      r"mongodb|spark|kafka|flask|django|fastapi|next\.js)\b")
 
 
-def _source_text(facts: dict, job_text: str) -> str:
-    return (json.dumps(facts, default=str) + "\n" + (job_text or "")).lower()
-
-
-def unsupported(body: str, facts: dict, job_text: str) -> list[str]:
-    """Numbers and known-skill words in the draft that appear in neither the resume nor the job post."""
-    src = _source_text(facts, job_text)
-    bad = [n for n in re.findall(r"\b\d+(?:[.,]\d+)?\+?%?", body) if n.rstrip("+%") not in src]
-    tech = TECH_RE.findall(body.lower())
-    bad += [t for t in tech if t not in src]
-    return sorted(set(bad))
+def unsupported(body: str, facts: dict, job_text: str, names=()) -> list[str]:
+    """What the draft says that the resume doesn't back (see fact_check). `names`: the title, company and
+    people it may mention."""
+    return fact_check.doubts(body, json.dumps(facts, default=str, ensure_ascii=False), job_text, names, TECH_RE)
 
 
 def template(facts: dict, contact_name: str, title: str, company: str) -> tuple[str, str]:
@@ -118,7 +125,7 @@ def _proof(facts: dict) -> str:
     """One sentence of evidence: the first project, in the resume's own words, else the skills."""
     p = facts["projects"][0] if facts.get("projects") else None
     if isinstance(p, dict):
-        name, did = str(p.get("name") or p.get("title") or "").strip(), next((str(b).strip() for b in p.get("bullets") or [] if str(b).strip()), "")
+        name, did = str(p.get("name") or p.get("title") or "").strip(), next(iter(done_in(p)), "")
         if name and did and len(did) <= 220:
             return f"One of my projects is {name}: {did[0].lower() + did[1:] if did[1:2].islower() else did}".rstrip(".") + "."
         if name:
@@ -152,7 +159,7 @@ def write(facts: dict, *, contact_name: str, contact_role: str, title: str, comp
         data = json.loads(m.group(0)) if m else {}
         subject, body = str(data.get("subject") or "").strip(), str(data.get("body") or "").strip()
         if subject and body:
-            extra = unsupported(body, facts, job_text)
+            extra = unsupported(body, facts, job_text, (contact_name, contact_role, title, company))
             words = len(body.split())
             if not extra and words <= MAX_WORDS:
                 return {"subject": subject[:150], "body": body, "source": "ai", "warnings": warnings}

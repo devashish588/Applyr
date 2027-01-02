@@ -611,7 +611,7 @@ class Orchestrator:
             try:
                 from agents.pdf_qa_agent import extract_jd_info
                 job = extract_jd_info(job_file)
-                return [job] if job.get("title") else []
+                return [self._theirs(job)] if job.get("title") else []
             except Exception as e:
                 logger.error(f"[orchestrator] PDF extraction failed: {_sanitize_error(str(e))}")
                 self.results["errors"].append(f"PDF extraction: {e}")
@@ -620,7 +620,7 @@ class Orchestrator:
         # Manual: pasted text
         if job_text:
             logger.info("[orchestrator] Manual trigger -- pasted JD text")
-            return [self._text_to_job_dict(job_text)]
+            return [self._theirs(self._text_to_job_dict(job_text))]
 
         # Scheduled: multi-source independent discovery (source-aware policy + truthful mode)
         logger.info("[orchestrator] Scheduled trigger -- independent per-source discovery (policy-aware)")
@@ -1498,6 +1498,14 @@ class Orchestrator:
             db._put_conn(conn)
 
     # Helpers
+    def _theirs(self, job: dict) -> dict:
+        """A job someone pasted or uploaded is saved for them alone (migration 039)."""
+        from core.services import my_jobs
+        job.setdefault("url", f"manual-{datetime.now().strftime('%Y%m%d%H%M%S%f')}")
+        if self.user_id is not None and my_jobs.can_keep_private():
+            job["private_to"] = self.user_id
+        return job
+
     def _text_to_job_dict(self, text):
         cleaned = " ".join(text.split())
         email_match = re.search(r"[\w.+-]+@[\w-]+\.[\w.-]+", cleaned)

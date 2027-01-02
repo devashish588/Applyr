@@ -1,4 +1,4 @@
-import { useSearchParams } from "react-router-dom"
+import { Link, useSearchParams } from "react-router-dom"
 import { FileText, ListChecks, Search } from "lucide-react"
 import { loginUrl } from "@/api/auth"
 import { useAuth } from "@/hooks/use-auth"
@@ -69,6 +69,9 @@ export default function SignInPage() {
           </li>
         ))}
       </ul>
+      <p className="text-[12px] text-text-secondary">
+        Got an email from someone using Applyr? <Link to="/opt-out" className="text-accent-sub hover:underline">Stop them</Link>
+      </p>
     </PlainPage>
   )
 }

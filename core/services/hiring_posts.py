@@ -12,6 +12,8 @@ Then it decides whether to list it:
   "security" or document fee, pay after placement);
 - a walk-in is listed only with a company, a venue and a date, and dropped once
   its last date has passed;
+- the post is added for whoever pasted it and nobody else (jobs.private_to);
+- a site or address that doesn't look like the company's own is pointed out;
 - the company must be shown to be real: a company website or a company email
   domain in the post (or the link the user adds) that resolves.
 
@@ -192,6 +194,18 @@ def company_domains(p: Post, link: str | None = None) -> list[str]:
     return out
 
 
+def own_site(company: str, domains: list[str]) -> bool:
+    """Whether one of the domains looks like this company's: tcs.com for Tata Consultancy Services."""
+    words = [w for w in re.findall(r"[a-z0-9]+", company.lower())
+             if w not in ("pvt", "private", "ltd", "limited", "llp", "inc", "the", "and", "india", "company", "co")]
+    names = {"".join(words), "".join(w[0] for w in words)} | {w for w in words[:1] if len(w) > 3}
+    for d in domains:
+        labels = [re.sub(r"[^a-z0-9]", "", x) for x in d.split(".")[:-1]]
+        if any(n and (n == l or len(n) > 3 and (n in l or len(l) > 3 and l in "".join(words))) for n in names for l in labels):
+            return True
+    return False
+
+
 def _resolves(domain: str) -> bool:
     try:
         socket.getaddrinfo(domain, 443)
@@ -224,7 +238,8 @@ def judge(p: Post, link: str | None = None, resolves=_resolves, today: date | No
         why = "No company website or company email in the post" if not domains else \
               f"The company's site ({domains[0]}) could not be found"
         return False, [why + ". Add the company's website or job link so Applyr can check the company is real."]
-    why = [f"Company site found: {real}"]
+    why = [f"Company site found: {real}"] if own_site(p.company, domains) else \
+          [f"{real} doesn't look like {p.company}'s own site. Check it's really them before you share your details."]
     if p.pushy:
         why.append("Pushy wording: " + ", ".join(p.pushy[:3]))
     if not [e for e in p.emails if not any(f in e for f in FREE_MAIL)] and (p.emails or p.phones):
@@ -232,11 +247,12 @@ def judge(p: Post, link: str | None = None, resolves=_resolves, today: date | No
     return True, why
 
 
-def post_url(text: str, link: str | None = None) -> str:
-    """The job's unique url: the post's own link when given, else a stable id of its text."""
+def post_url(text: str, link: str | None = None, uid: int | None = None) -> str:
+    """The job's unique url: the post's own link when given, else a stable id of its text. Two people can
+    paste the same post, so each one's is marked; what follows a # doesn't change where a link leads."""
     if link and link.lower().startswith("http"):
-        return link.strip()
-    return "post-" + hashlib.sha1(re.sub(r"\s+", " ", text.strip().lower()).encode()).hexdigest()[:16]
+        return link.strip() + (f"#post-{uid}" if uid is not None else "")
+    return "post-" + (f"{uid}-" if uid is not None else "") + hashlib.sha1(re.sub(r"\s+", " ", text.strip().lower()).encode()).hexdigest()[:16]
 
 
 def walk_in_end(text: str, today: date | None = None) -> date | None:
@@ -247,14 +263,14 @@ def walk_in_end(text: str, today: date | None = None) -> date | None:
     return dates[-1] if dates else None
 
 
-def to_job(p: Post, text: str, link: str | None = None, now: datetime | None = None) -> dict:
+def to_job(p: Post, text: str, link: str | None = None, now: datetime | None = None, uid: int | None = None) -> dict:
     now = now or datetime.now()
     title = p.role or ("Walk-in interview" if p.kind == "walk_in" else "Hiring post")
     if p.kind == "walk_in":
         when = p.dates[0] if len(p.dates) == 1 else f"{p.dates[0]} to {p.dates[-1]}"
         title = f"{title} (walk-in {when})"
     return {
-        "title": title[:200], "company": p.company[:200], "url": post_url(text, link),
+        "title": title[:200], "company": p.company[:200], "url": post_url(text, link, uid), "private_to": uid,
         "source": p.kind, "location": (p.venue or "India")[:200], "type": "fulltime",
         "hr_email": next((e for e in p.emails if not any(f in e for f in FREE_MAIL)), p.emails[0] if p.emails else None),
         "description_snippet": text[:1200], "jd_text": text,

@@ -49,6 +49,7 @@ export default function StudioPage() {
     fetchStudioChat(Number(jobId)).then((m) => setAsked((m || []).filter((x: any) => x.role === "user").map((x: any) => x.content))).catch(() => {})
   }
 
+  const writeAgain = () => load(true)
   useEffect(() => { load(false) }, [jobId]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const ask = async () => {
@@ -58,7 +59,7 @@ export default function StudioPage() {
     setChatError(null)
     try {
       const r = await sendStudioChatMessage(Number(jobId), text)
-      setStudio((p: any) => ({ ...p, cover_letter: { status: r.status, text: r.cover_letter_text } }))
+      setStudio((p: any) => ({ ...p, cover_letter: { status: r.status, text: r.cover_letter_text, doubts: r.doubts } }))
       setMessage("")
       loadLetters()
     } catch (e) {
@@ -71,7 +72,7 @@ export default function StudioPage() {
   const restore = async (id: number) => {
     try {
       const r = await restoreStudioVersion(Number(jobId), id)
-      setStudio((p: any) => ({ ...p, cover_letter: { status: "READY", text: r.cover_letter_text } }))
+      setStudio((p: any) => ({ ...p, cover_letter: { status: r.status ?? "READY", text: r.cover_letter_text, doubts: r.doubts } }))
       loadLetters()
     } catch (e) {
       setChatError(`Couldn't bring that one back. ${errorReason(e)}`)
@@ -136,9 +137,16 @@ export default function StudioPage() {
             </section>
           )}
 
+          {studio.resume_changed && (
+            <div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber/20 bg-amber/[0.05] p-4 text-[13px]">
+              <span>Your resume has changed since this was written.</span>
+              <Button size="sm" variant="secondary" onClick={writeAgain}>Write again with the new one</Button>
+            </div>
+          )}
+
           <Document title="Cover letter" icon={<Mail className="h-4 w-4 text-accent" aria-hidden />} text={letter.text} file={file("cover letter")}
             badge={letter.status === "READY" ? null : letter.status === "REQUIRES_REVIEW" ? "Check the facts" : "A start to edit"}
-            hint={letter.status === "DRAFT" ? "A plain letter from your resume. Add a line on why this company before you send it." : letter.status === "REQUIRES_REVIEW" ? "This version may say something your resume doesn't." : undefined}>
+            hint={letter.status === "DRAFT" ? "A plain letter from your resume. Add a line on why this company before you send it." : letter.status === "REQUIRES_REVIEW" ? (letter.doubts?.length ? `Your resume doesn't back this up: ${letter.doubts.join(", ")}. Check it before you send the letter.` : "This version may say something your resume doesn't.") : undefined}>
             {letter.text && (
               <div className="space-y-2 border-t border-border pt-4">
                 <label htmlFor="change" className="flex items-center gap-1.5 text-[13px] font-medium"><Sparkles className="h-3.5 w-3.5 text-accent" aria-hidden /> Ask AI to change it</label>
@@ -176,7 +184,7 @@ export default function StudioPage() {
 
           <div className="flex flex-wrap items-center justify-between gap-3 text-[13px] text-text-secondary">
             <span>Nothing is sent from here. Apply on the company's page, then mark it applied in Applications.</span>
-            <Button size="sm" variant="secondary" onClick={() => load(true)} className="gap-1.5"><RefreshCw className="h-3.5 w-3.5" aria-hidden /> Write again</Button>
+            <Button size="sm" variant="secondary" onClick={writeAgain} className="gap-1.5"><RefreshCw className="h-3.5 w-3.5" aria-hidden /> Write again</Button>
           </div>
         </div>
       </div>
