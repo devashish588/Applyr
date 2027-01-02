@@ -1,4 +1,5 @@
 import { Link } from "react-router-dom"
+import { dayAndTime } from "@/lib/dates"
 import { useQuery } from "@tanstack/react-query"
 import { CalendarClock, ChevronRight, Clock, Home, MapPin, MailWarning, Reply, Rocket, Search, Send } from "lucide-react"
 import { Topbar } from "@/components/layout/topbar"
@@ -171,7 +172,7 @@ function Dates({ ahead }: { ahead?: ComingUp }) {
                 <span className="block truncate text-[14px] font-medium">{STAGES[i.stage] ?? "Interview"}: {sanitizeCompany(i.company)}</span>
                 <span className="block truncate text-[12px] text-text-secondary">{i.title}</span>
               </span>
-              <span className="shrink-0 text-[12px] font-medium text-text-primary">{day(i.scheduled_at)}</span>
+              <span className="shrink-0 text-[12px] font-medium text-text-primary">{dayAndTime(i.scheduled_at)}</span>
             </Link>
           </li>
         ))}

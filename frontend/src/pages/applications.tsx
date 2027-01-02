@@ -7,11 +7,11 @@ import InterviewPage from "./interview"
 
 const TABS = [
   { key: "board", label: "Board" },
-  { key: "drafts", label: "Drafts and replies" },
+  { key: "drafts", label: "Drafts and sent" },
   { key: "interview", label: "Interview prep" },
 ]
 
-/** Applications (PRD R11): the board, with Drafts and replies and Interview prep merged in as tabs. */
+/** Applications (PRD R11): the board, with Drafts and sent and Interview prep merged in as tabs. */
 export default function ApplicationsPage() {
   const tab = usePageTab(TABS)
   return (

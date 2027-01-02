@@ -10,6 +10,7 @@ import os
 import secrets
 from typing import Optional
 
+from psycopg2 import errors
 from psycopg2.extras import RealDictCursor
 
 from core.services import my_jobs
@@ -312,6 +313,12 @@ def create_outreach(user_id: Optional[int], contact_id: int, to_email: str, subj
                     (user_id, contact_id, email_hash(to_email), to_email, subject, body, kind))
         oid = cur.fetchone()[0]
         c.commit()
+        try:  # the contact is deleted after a while, the email stays
+            cur.execute("UPDATE outreach o SET job_id = c.job_id, contact_name = c.name, company = s.company FROM contacts c "
+                        "LEFT JOIN contact_searches s ON s.id = c.search_id WHERE c.id = o.contact_id AND o.id = %s", (oid,))
+            c.commit()
+        except errors.UndefinedColumn:  # before migration 040
+            c.rollback()
     return oid
 
 
@@ -323,7 +330,9 @@ def update_outreach(oid: int, user_id: Optional[int], **fields) -> Optional[dict
         if allowed:
             sets = ", ".join(f"{k}=%s" for k in allowed) + ", updated_at=NOW()"
             if allowed.get("state") == "sent":
-                sets += ", sent_at=COALESCE(sent_at, NOW())"
+                sets += ", sent_at=COALESCE(sent_at, NOW()), replied_at=NULL"
+            if allowed.get("state") == "replied":  # said by hand, when Gmail isn't read
+                sets += ", sent_at=COALESCE(sent_at, NOW()), replied_at=COALESCE(replied_at, NOW())"
             # What was sent stays as it was sent, also when a late save of an edit arrives.
             only = " AND state IN ('draft','opened')" if allowed.keys() & {"subject", "body"} or allowed.get("state") in ("draft", "opened") else ""
             cur.execute(f"UPDATE outreach SET {sets} WHERE id=%s AND user_id IS NOT DISTINCT FROM %s{only}",

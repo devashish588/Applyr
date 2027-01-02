@@ -12,6 +12,7 @@ export function useSendEmails() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["emailDrafts"] })
       queryClient.invalidateQueries({ queryKey: ["jobs"] })
+      queryClient.invalidateQueries({ queryKey: ["sent-emails"] })
       queryClient.invalidateQueries({ queryKey: ["analytics"] })
     },
   })

@@ -1261,7 +1261,7 @@ class DBClient:
     def get_jobs_page(self, q: str | None = None, experience: str | None = None,
                       page: int = 1, page_size: int = 100,
                       filters: dict | None = None, sort: str | None = None,
-                      show_hidden: bool = False, almost: bool = False) -> dict:
+                      show_hidden: bool = False, almost: bool = False, hidden_only: bool = False) -> dict:
         """Server-side active-library page (Phase 43).
 
         Flow: canonical + visible base -> search -> experience -> exact COUNT
@@ -1277,10 +1277,12 @@ class DBClient:
         from core.services.job_filters import order_by
         _date = self.jobs_date_col()
         _where, _params, _filtered = self._active_jobs_where(
-            q, experience, include_hidden=False, canonical_only=True,
+            q, experience, include_hidden=hidden_only, canonical_only=True,
             filters=filters, date_col=_date)
         _ = _filtered
         _trust = (self.almost_where() or "FALSE") if almost else self.trust_where(show_hidden)
+        if hidden_only:  # the jobs this person hid, whatever else is true of them
+            _trust = "hidden_at IS NOT NULL"
         if _trust:
             _where = f"{_where} AND {_trust}" if _where else _trust
         _base = f"FROM {_jobs()}" + (f" WHERE {_where}" if _where else "")

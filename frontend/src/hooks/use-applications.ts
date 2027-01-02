@@ -1,38 +1,25 @@
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query"
+import { useQuery, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query"
 import {
-  fetchApplications,
-  fetchApplication,
-  createApplication,
-  updateApplicationState,
-  applyApplication,
-  postOutcome,
-  fetchApplicationTimeline,
-  fetchBoard,
-  moveApplication,
-  type BoardColumn,
+  fetchApplications, fetchApplication, createApplication, markApplied, removeApplication, saveApplicationDetails,
+  fetchApplicationTimeline, fetchBoard, moveApplication, type ApplicationDetails, type BoardColumn,
 } from "@/api/applications"
 
+/** Everything on screen that shows where an application is. One list, so no page is left showing the old place. */
+export function applicationsChanged(qc: QueryClient) {
+  for (const k of ["applications", "applications-board", "application", "application-timeline", "interviews", "application-followups",
+    "job", "jobs", "today", "coming-up", "analytics", "outcomeOverview", "outcomeInsights"]) qc.invalidateQueries({ queryKey: [k] })
+}
+
 export function useApplications() {
-  return useQuery({
-    queryKey: ["applications"],
-    queryFn: fetchApplications,
-  })
+  return useQuery({ queryKey: ["applications"], queryFn: fetchApplications })
 }
 
 export function useApplication(appId: number | null) {
-  return useQuery({
-    queryKey: ["application", appId],
-    queryFn: () => fetchApplication(appId!),
-    enabled: !!appId,
-  })
+  return useQuery({ queryKey: ["application", appId], queryFn: () => fetchApplication(appId!), enabled: !!appId })
 }
 
 export function useApplicationTimeline(appId: number | null) {
-  return useQuery({
-    queryKey: ["application-timeline", appId],
-    queryFn: () => fetchApplicationTimeline(appId!),
-    enabled: !!appId,
-  })
+  return useQuery({ queryKey: ["application-timeline", appId], queryFn: () => fetchApplicationTimeline(appId!), enabled: !!appId })
 }
 
 export function useCreateApplication() {
@@ -40,49 +27,16 @@ export function useCreateApplication() {
   return useMutation({
     mutationFn: (jobId: number) => createApplication(jobId),
     meta: { failed: "save that job" },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["applications"] })
-      qc.invalidateQueries({ queryKey: ["applications-board"] })
-      qc.invalidateQueries({ queryKey: ["jobs"] })
-    },
+    onSuccess: () => applicationsChanged(qc),
   })
 }
 
-export function useUpdateApplicationState() {
+export function useMarkApplied() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: ({ appId, state }: { appId: number; state: string }) => updateApplicationState(appId, state),
-    onSuccess: (_data, vars) => {
-      qc.invalidateQueries({ queryKey: ["applications"] })
-      qc.invalidateQueries({ queryKey: ["application", vars.appId] })
-      qc.invalidateQueries({ queryKey: ["application-timeline", vars.appId] })
-    },
-  })
-}
-
-export function useApplyApplication() {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: (appId: number) => applyApplication(appId),
-    onSuccess: (_data, appId) => {
-      qc.invalidateQueries({ queryKey: ["applications"] })
-      qc.invalidateQueries({ queryKey: ["application", appId] })
-      qc.invalidateQueries({ queryKey: ["application-timeline", appId] })
-    },
-  })
-}
-
-export function usePostOutcome() {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: ({ appId, outcome, reason }: { appId: number; outcome: string; reason?: string }) =>
-      postOutcome(appId, outcome, reason),
-    onSuccess: (_data, vars) => {
-      qc.invalidateQueries({ queryKey: ["applications"] })
-      qc.invalidateQueries({ queryKey: ["application", vars.appId] })
-      qc.invalidateQueries({ queryKey: ["application-timeline", vars.appId] })
-      qc.invalidateQueries({ queryKey: ["outcome"] })
-    },
+    mutationFn: (jobId: number) => markApplied(jobId),
+    meta: { failed: "mark it as applied" },
+    onSuccess: () => applicationsChanged(qc),
   })
 }
 
@@ -95,9 +49,27 @@ export function useMoveApplication() {
   return useMutation({
     mutationFn: ({ appId, column, outcome }: { appId: number; column: BoardColumn; outcome?: string }) =>
       moveApplication(appId, column, outcome),
-    onSettled: () => {
+    meta: { failed: "move that application" },
+    onSettled: () => applicationsChanged(qc),
+  })
+}
+
+export function useRemoveApplication() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (appId: number) => removeApplication(appId),
+    meta: { failed: "remove that job" },
+    onSuccess: () => applicationsChanged(qc),
+  })
+}
+
+export function useSaveDetails(appId: number) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (details: ApplicationDetails) => saveApplicationDetails(appId, details),
+    onSuccess: (app) => {
+      qc.setQueryData(["application", appId], app)
       qc.invalidateQueries({ queryKey: ["applications-board"] })
-      qc.invalidateQueries({ queryKey: ["applications"] })
     },
   })
 }

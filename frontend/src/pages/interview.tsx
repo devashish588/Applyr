@@ -11,7 +11,7 @@ import { FormattedText } from "@/components/ui/formatted-text"
 import { fetchInterviewPrep as fetchGenericPrep, evaluateInterviewAnswer } from "@/api/interview"
 import { fetchInterviewPrep as fetchAppPrep } from "@/api/interviews"
 import type { InterviewPrepKit, InterviewEvaluation } from "@/types/api"
-import { cn } from "@/lib/utils"
+import { cn, errorReason } from "@/lib/utils"
 
 export default function InterviewPage({ embedded = false }: { embedded?: boolean }) {
   const [searchParams] = useSearchParams()
@@ -25,6 +25,7 @@ export default function InterviewPage({ embedded = false }: { embedded?: boolean
   // Interactive Answer Practice
   const [selectedQuestion, setSelectedQuestion] = useState("")
   const [userAnswer, setUserAnswer] = useState("")
+  const [problem, setProblem] = useState<string | null>(null)
   const [evaluating, setEvaluating] = useState(false)
   const [evaluation, setEvaluation] = useState<InterviewEvaluation | null>(null)
 
@@ -36,11 +37,13 @@ export default function InterviewPage({ embedded = false }: { embedded?: boolean
         if (kit) setPrepKit(kit as any)
         const qs = (kit as any)?.likely_questions?.[0] || (kit as any)?.behavioral_questions?.[0]?.question
         if (qs) setSelectedQuestion(qs)
-      }).catch(() => { }).finally(() => setLoadingPrep(false))
+      }).catch((e) => setProblem(`Your questions didn't load. ${errorReason(e)}`)).finally(() => setLoadingPrep(false))
     }
   }, [appId])
 
   const handleGeneratePrep = async () => {
+    setProblem(null)
+    if (!appId && !jobTitle.trim()) return setProblem("Say which role it's for first.")
     setLoadingPrep(true)
     setEvaluation(null)
     try {
@@ -66,7 +69,7 @@ export default function InterviewPage({ embedded = false }: { embedded?: boolean
         }
       }
     } catch (err) {
-      console.error("Failed to generate prep kit:", err)
+      setProblem(`No questions were made. ${errorReason(err)}`)
     } finally {
       setLoadingPrep(false)
     }
@@ -75,6 +78,7 @@ export default function InterviewPage({ embedded = false }: { embedded?: boolean
   const handleEvaluateAnswer = async () => {
     if (!selectedQuestion || !userAnswer.trim() || evaluating) return
     setEvaluating(true)
+    setProblem(null)
     try {
       const res = await evaluateInterviewAnswer({
         question: selectedQuestion,
@@ -84,7 +88,7 @@ export default function InterviewPage({ embedded = false }: { embedded?: boolean
         setEvaluation(res.evaluation)
       }
     } catch (err) {
-      console.error("Failed to evaluate answer:", err)
+      setProblem(`Your answer wasn't read. ${errorReason(err)}`)
     } finally {
       setEvaluating(false)
     }
@@ -99,9 +103,8 @@ export default function InterviewPage({ embedded = false }: { embedded?: boolean
           <div className="rounded-xl border border-accent/30 bg-accent/[0.03] p-4 text-xs flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Sparkles className="h-4 w-4 text-accent" />
-              <span>Tailored preparation active for <Link to={`/applications/${appId}`} className="font-semibold text-accent hover:underline">Application #{appId}</Link></span>
+              <span>These questions are for <Link to={`/applications/${appId}`} className="font-semibold text-accent-sub hover:underline">this application</Link></span>
             </div>
-            <span className="text-text-muted text-[11px]">Evidence & candidate skill gaps synchronized</span>
           </div>
         )}
 
@@ -109,14 +112,14 @@ export default function InterviewPage({ embedded = false }: { embedded?: boolean
         <Card className="rounded-xl border-border bg-bg-secondary">
           <CardHeader className="py-4">
             <CardTitle className="text-xs font-medium uppercase tracking-wider text-text-muted flex items-center gap-2">
-              <BookOpen className="h-3.5 w-3.5 text-accent" /> Interview Target Configuration
+              <BookOpen className="h-3.5 w-3.5 text-accent" /> What is the interview for?
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-4 text-xs">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
-                <label className="text-[11px] font-medium text-text-secondary mb-1 block">Target Role Title</label>
-                <input
+                <label htmlFor="iv-role" className="text-[11px] font-medium text-text-secondary mb-1 block">Role</label>
+                <input id="iv-role"
                   type="text"
                   value={jobTitle}
                   onChange={(e) => setJobTitle(e.target.value)}
@@ -125,8 +128,8 @@ export default function InterviewPage({ embedded = false }: { embedded?: boolean
                 />
               </div>
               <div>
-                <label className="text-[11px] font-medium text-text-secondary mb-1 block">Target Company</label>
-                <input
+                <label htmlFor="iv-company" className="text-[11px] font-medium text-text-secondary mb-1 block">Company</label>
+                <input id="iv-company"
                   type="text"
                   value={company}
                   onChange={(e) => setCompany(e.target.value)}
@@ -136,29 +139,31 @@ export default function InterviewPage({ embedded = false }: { embedded?: boolean
               </div>
             </div>
             <div>
-              <label className="text-[11px] font-medium text-text-secondary mb-1 block">Job Description Snippet (Optional)</label>
-              <textarea
+              <label htmlFor="iv-post" className="text-[11px] font-medium text-text-secondary mb-1 block">Text of the job post (optional)</label>
+              <textarea id="iv-post"
                 rows={2}
                 value={jdText}
                 onChange={(e) => setJdText(e.target.value)}
-                placeholder="Paste key responsibilities or tech stack to generate tailored technical questions..."
+                placeholder="Paste it for questions about this job"
                 className="w-full rounded-lg border border-border bg-white/[0.02] p-3 text-xs text-text-primary outline-none transition focus:border-accent/60 focus:ring-1 focus:ring-accent/15 placeholder:text-text-faint"
               />
             </div>
             <div className="flex justify-end">
               <Button onClick={handleGeneratePrep} disabled={loadingPrep} className="h-8 text-xs font-medium gap-2">
                 {loadingPrep ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
-                <span>Generate Interview Kit</span>
+                <span>{loadingPrep ? "Writing questions…" : "Get questions"}</span>
               </Button>
             </div>
           </CardContent>
         </Card>
 
+        {problem && <p role="alert" className="rounded-lg border border-coral/30 bg-coral/[0.06] px-3 py-2 text-[13px] text-coral">{problem}</p>}
+
         {/* Generated Kit Display */}
         {prepKit?.offline && (
           <div className="text-xs text-amber bg-amber/10 border border-amber/30 rounded-lg p-3">
-            AI is unavailable right now (check your AI keys in Settings), so this is a generic backup kit, not one
-            researched for this job or company.
+            AI is unavailable right now (check your AI keys in Settings), so these are general questions, not ones
+            about this job or company.
           </div>
         )}
         {prepKit ? (
@@ -171,7 +176,7 @@ export default function InterviewPage({ embedded = false }: { embedded?: boolean
               <Card className="rounded-xl border-border">
                 <CardHeader className="py-4">
                   <CardTitle className="text-xs font-medium uppercase tracking-wider text-text-muted flex items-center gap-2">
-                    <HelpCircle className="h-3.5 w-3.5 text-accent" /> Behavioral Questions (STAR Guidance)
+                    <HelpCircle className="h-3.5 w-3.5 text-accent" /> Questions about you
                   </CardTitle>
                 </CardHeader>
                 <CardContent className="space-y-3">
@@ -180,7 +185,9 @@ export default function InterviewPage({ embedded = false }: { embedded?: boolean
                     return (
                       <div
                         key={idx}
+                        role="button" tabIndex={0} aria-pressed={isSelected}
                         onClick={() => setSelectedQuestion(bq.question)}
+                        onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setSelectedQuestion(bq.question) } }}
                         className={cn(
                           "p-3.5 rounded-lg border cursor-pointer transition text-xs space-y-2",
                           isSelected
@@ -198,7 +205,7 @@ export default function InterviewPage({ embedded = false }: { embedded?: boolean
                         </div>
                         <p className="font-medium text-text-primary leading-snug">{bq.question}</p>
                         <p className="text-[11px] text-text-muted pt-2 border-t border-border/40 leading-relaxed">
-                          <strong className="text-text-secondary font-medium">STAR Approach: </strong>
+                          <strong className="text-text-secondary font-medium">How to answer: </strong>
                           {bq.star_guidance}
                         </p>
                       </div>
@@ -211,7 +218,7 @@ export default function InterviewPage({ embedded = false }: { embedded?: boolean
               <Card className="rounded-xl border-border">
                 <CardHeader className="py-4">
                   <CardTitle className="text-xs font-medium uppercase tracking-wider text-text-muted flex items-center gap-2">
-                    <Sparkles className="h-3.5 w-3.5 text-accent" /> Technical Drill-Down Questions
+                    <Sparkles className="h-3.5 w-3.5 text-accent" /> Technical questions
                   </CardTitle>
                 </CardHeader>
                 <CardContent className="space-y-3">
@@ -220,7 +227,9 @@ export default function InterviewPage({ embedded = false }: { embedded?: boolean
                     return (
                       <div
                         key={idx}
+                        role="button" tabIndex={0} aria-pressed={isSelected}
                         onClick={() => setSelectedQuestion(tq.question)}
+                        onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setSelectedQuestion(tq.question) } }}
                         className={cn(
                           "p-3.5 rounded-lg border cursor-pointer transition text-xs space-y-2",
                           isSelected
@@ -233,7 +242,7 @@ export default function InterviewPage({ embedded = false }: { embedded?: boolean
                         </div>
                         <p className="font-medium text-text-primary leading-snug">{tq.question}</p>
                         <p className="text-[11px] text-text-muted pt-2 border-t border-border/40 leading-relaxed">
-                          <strong className="text-text-secondary font-medium">Key Answer Outline: </strong>
+                          <strong className="text-text-secondary font-medium">A good answer covers: </strong>
                           {tq.expected_answer_outline}
                         </p>
                       </div>
@@ -246,7 +255,7 @@ export default function InterviewPage({ embedded = false }: { embedded?: boolean
               <Card className="rounded-xl border-border">
                 <CardHeader className="py-4">
                   <CardTitle className="text-xs font-medium uppercase tracking-wider text-text-muted flex items-center gap-2">
-                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" /> From the Job Post & Points to Emphasize
+                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" /> From the job post, and what to bring up
                   </CardTitle>
                 </CardHeader>
                 <CardContent className="space-y-3 text-xs">
@@ -259,7 +268,7 @@ export default function InterviewPage({ embedded = false }: { embedded?: boolean
                       ` ${prepKit.company_insights_dropped} AI note${prepKit.company_insights_dropped === 1 ? "" : "s"} with no quote in the post ${prepKit.company_insights_dropped === 1 ? "was" : "were"} left out.`}
                   </p>
                   <div className="space-y-1.5 pt-1">
-                    {prepKit.talking_points.length > 0 && <span className="text-[11px] font-medium text-text-muted">Key Talking Points:</span>}
+                    {prepKit.talking_points.length > 0 && <span className="text-[11px] font-medium text-text-muted">Bring up:</span>}
                     {prepKit.talking_points.map((tp, idx) => (
                       <div key={idx} className="flex items-start gap-2 text-[11px] text-text-secondary">
                         <span className="h-1.5 w-1.5 rounded-full bg-accent mt-1.5 shrink-0" />
@@ -277,24 +286,24 @@ export default function InterviewPage({ embedded = false }: { embedded?: boolean
               <Card className="rounded-xl border-border">
                 <CardHeader className="py-4">
                   <CardTitle className="text-xs font-medium uppercase tracking-wider text-text-muted flex items-center gap-2">
-                    <Award className="h-3.5 w-3.5 text-amber" /> Interactive Simulator & AI Evaluator
+                    <Award className="h-3.5 w-3.5 text-amber" /> Practise an answer
                   </CardTitle>
                 </CardHeader>
                 <CardContent className="space-y-4 text-xs">
                   <div>
-                    <label className="text-[11px] font-medium text-text-muted mb-1 block">Active Question</label>
+                    <p className="text-[11px] font-medium text-text-muted mb-1">Question</p>
                     <div className="p-3 rounded-lg bg-bg-secondary border border-border text-xs font-medium text-text-primary leading-snug">
-                      {selectedQuestion || "Select a question from the left panel to begin practice."}
+                      {selectedQuestion || "Pick a question to practise."}
                     </div>
                   </div>
 
                   <div>
-                    <label className="text-[11px] font-medium text-text-muted mb-1 block">Your Response Practice</label>
-                    <textarea
+                    <label htmlFor="iv-answer" className="text-[11px] font-medium text-text-muted mb-1 block">Your answer</label>
+                    <textarea id="iv-answer"
                       rows={6}
                       value={userAnswer}
                       onChange={(e) => setUserAnswer(e.target.value)}
-                      placeholder="Type your response using Situation, Task, Action, and Result (STAR)..."
+                      placeholder="What was the situation, what did you do, and what came of it?"
                       className="w-full rounded-lg border border-border bg-white/[0.02] p-3 text-xs text-text-primary outline-none transition focus:border-accent/60 focus:ring-1 focus:ring-accent/15 placeholder:text-text-faint"
                     />
                   </div>
@@ -305,14 +314,14 @@ export default function InterviewPage({ embedded = false }: { embedded?: boolean
                     className="w-full h-9 text-xs font-medium gap-2"
                   >
                     {evaluating ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
-                    <span>Evaluate Response with AI</span>
+                    <span>Ask AI about my answer</span>
                   </Button>
 
                   {/* Feedback Display */}
                   {evaluation && (
                     <div className="space-y-3 pt-3 border-t border-border/60">
                       <div className="flex items-center justify-between bg-white/[0.02] p-3 rounded-lg border border-border/60">
-                        <span className="text-xs font-medium text-text-muted">Answer Quality Score</span>
+                        <span className="text-xs font-medium text-text-muted">Score</span>
                         <span className={cn(
                           "text-base font-bold",
                           evaluation.score == null ? "text-text-muted" : evaluation.score >= 75 ? "text-emerald-400" : evaluation.score >= 50 ? "text-amber" : "text-coral"
@@ -322,7 +331,7 @@ export default function InterviewPage({ embedded = false }: { embedded?: boolean
                       </div>
 
                       <div className="text-xs leading-relaxed text-text-secondary bg-bg-secondary p-3 rounded-lg border border-border/60">
-                        <span className="font-medium text-accent block mb-1">{evaluation.offline ? "AI feedback unavailable:" : "AI Evaluation Feedback:"}</span>
+                        <span className="font-medium text-accent block mb-1">{evaluation.offline ? "AI feedback unavailable:" : "What AI thinks:"}</span>
                         <FormattedText content={evaluation.feedback} />
                       </div>
 

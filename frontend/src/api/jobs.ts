@@ -17,6 +17,8 @@ export interface JobListParams {
   show_hidden?: boolean
   /** Only the jobs that miss one rule by a little. */
   almost?: boolean
+  /** Only the jobs this person hid. */
+  hidden_only?: boolean
 }
 
 /** Filter keys stored in the Discover URL (and remembered between visits). */
@@ -50,6 +52,7 @@ function jobListQuery(params?: JobListParams): string {
   if (params?.big_tech) sp.set("big_tech", "1")
   if (params?.show_hidden) sp.set("show_hidden", "1")
   if (params?.almost) sp.set("view", "almost")
+  if (params?.hidden_only) sp.set("view", "hidden")
   const qs = sp.toString()
   return qs ? `/api/jobs?${qs}` : "/api/jobs"
 }

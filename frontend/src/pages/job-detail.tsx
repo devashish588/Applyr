@@ -2,7 +2,7 @@ import { useParams, useNavigate, Link } from "react-router-dom"
 import { useQuery } from "@tanstack/react-query"
 import { useJobDetail, useHideJob } from "@/hooks/use-jobs"
 import { fetchOpportunityIntelligence } from "@/api/opportunity"
-import { useApplications, useCreateApplication } from "@/hooks/use-applications"
+import { useApplications, useCreateApplication, useMarkApplied } from "@/hooks/use-applications"
 import { FoundOn } from "@/components/jobs/found-on"
 import { JobSources } from "@/components/jobs/job-sources"
 import { AskAboutJob } from "@/components/jobs/ask-about-job"
@@ -16,7 +16,7 @@ import { PriorityBadge } from "@/components/ui/priority-badge"
 import { MatchScore } from "@/components/ui/match-score"
 import { EvidenceList } from "@/components/ui/evidence-list"
 import { FormattedText } from "@/components/ui/formatted-text"
-import { getNextActionForJob } from "@/lib/next-action"
+import { dayAndTime } from "@/lib/dates"
 import { sanitizeCompany } from "@/lib/utils"
 import { JobContactCard } from "@/components/contacts/contact-finder"
 import { ArrowLeft, ExternalLink, Sparkles, Target, AlertTriangle, Building, MapPin } from "lucide-react"
@@ -37,8 +37,8 @@ export default function JobDetailPage() {
   const job: any = (data as any)?.job || (data as any)
   const hookMatch: any = (data as any)?.match
   const { data: apps } = useApplications()
-  const application = apps?.find((a: any) => a.job_id === id) || null
-  const next = job ? getNextActionForJob(job, application) : null
+  const application = apps?.find((a: any) => a.job_id === id && a.current_state !== "CLOSED") || null
+  const applied = useMarkApplied()
   const hideMut = useHideJob()
   const saveMut = useCreateApplication()
   const isHidden = Boolean((job as any)?.hidden_at)
@@ -68,9 +68,9 @@ export default function JobDetailPage() {
   const priority = (job as any).priority_tier || (job as any).priority || hookMatch?.priority_tier
   const appStatus: any = (job as any).application_status || null
   const appStateLabel = (() => {
-    if (!appStatus) return "Not Applied"
+    if (!appStatus) return "Not applied yet"
     const s = String(appStatus.state)
-    const map: Record<string,string> = { PREPARING:"Preparing", READY_TO_APPLY:"Ready to Apply", APPLIED:"✓ Applied", SCREENING:"Screening", INTERVIEW:"Interview", FINAL:"Final", OFFER:"Offer", CLOSED:"Closed", DISCOVERED:"Discovered" }
+    const map: Record<string,string> = { PREPARING:"Saved", READY_TO_APPLY:"Saved", APPLIED:"Applied", SCREENING:"Applied", INTERVIEW:"Interview", FINAL:"Final round", OFFER:"Offer", CLOSED:"Closed", DISCOVERED:"Saved" }
     return map[s] || s
   })()
 
@@ -121,6 +121,11 @@ export default function JobDetailPage() {
               </div>
             </div>
 
+            {job.closed_at && (
+              <p role="status" className="rounded-lg border border-amber/30 bg-amber/[0.06] px-3 py-2 text-[13px] text-amber">
+                This job has closed: the company took it down by {dayAndTime(job.closed_at).split(",")[0] || "now"}. You probably can't apply any more.
+              </p>
+            )}
             <div className="flex flex-wrap gap-2 pt-2 border-t border-border/40">
               {job.url && (
                 <a href={job.url} target="_blank" rel="noreferrer">
@@ -130,7 +135,7 @@ export default function JobDetailPage() {
                 </a>
               )}
               <Link to={`/studio/${job.id}`}>
-                <Button size="sm" className="h-8 text-xs gap-1.5">
+                <Button size="sm" variant={job.closed_at ? "outline" : "primary"} className="h-8 text-xs gap-1.5">
                   <Sparkles className="h-3.5 w-3.5" /> Prepare application
                 </Button>
               </Link>
@@ -139,7 +144,7 @@ export default function JobDetailPage() {
                   {hideMut.isPending ? "Restoring…" : "Restore to discovery"}
                 </Button>
               ) : (
-                <Button variant="ghost" size="sm" className="h-8 text-xs gap-1.5 text-text-faint hover:text-text-secondary" disabled={hideMut.isPending} onClick={() => { if (id && !hideMut.isPending) hideMut.mutate({ jobId: id, hide: true }) }} title="Hide job from active discovery (reversible)">
+                <Button variant="ghost" size="sm" className="h-8 text-xs gap-1.5 text-text-faint hover:text-text-secondary" disabled={hideMut.isPending} onClick={() => { if (id && !hideMut.isPending) hideMut.mutate({ jobId: id, hide: true }) }} title="Take this job out of your lists. Jobs you hid keeps it.">
                   {hideMut.isPending ? "Hiding…" : "Hide job"}
                 </Button>
               )}
@@ -149,26 +154,21 @@ export default function JobDetailPage() {
                   {saveMut.isSuccess ? "Saved to Applications" : saveMut.isPending ? "Saving…" : "Save to Applications"}
                 </Button>
               )}
+              {(!application || ["DISCOVERED", "PREPARING", "READY_TO_APPLY"].includes(application.current_state)) && (
+                <Button variant="outline" size="sm" className="h-8 text-xs" disabled={applied.isPending} onClick={() => { if (id) applied.mutate(id) }}>
+                  {applied.isPending ? "Saving…" : "I've applied"}
+                </Button>
+              )}
               {application && (
                 <Link to={`/applications/${application.id}`}>
                   <Button variant="secondary" size="sm" className="h-8 text-xs">
-                    View Active Application
+                    Open your application
                   </Button>
                 </Link>
               )}
             </div>
           </Card>
         </div>
-
-        {/* Next Action Banner */}
-        {next && (
-          <div className="rounded-xl border border-accent/30 bg-accent/[0.03] p-4 text-xs flex items-center justify-between">
-            <div>
-              <span className="font-semibold text-accent block">Next: {next.label}</span>
-              <span className="text-text-muted">{next.description}</span>
-            </div>
-          </div>
-        )}
 
         {/* Application Status (Phase 26) */}
         <div className="rounded-xl border border-border bg-surface p-5">
@@ -178,10 +178,9 @@ export default function JobDetailPage() {
             {appStatus?.applied_at && <span className="text-xs text-text-faint">Applied on {new Date(appStatus.applied_at).toLocaleDateString()}</span>}
             {appStatus?.updated_at && appStatus.state!=="APPLIED" && <span className="text-xs text-text-faint">Updated {new Date(appStatus.updated_at).toLocaleDateString()}</span>}
           </div>
-          {!appStatus && <p className="mt-2 text-xs text-text-faint">No application yet. Press Prepare application to start one.</p>}
+          {!appStatus && <p className="mt-2 text-xs text-text-faint">Press Prepare application for a letter and resume, or I've applied if you already have.</p>}
           {appStatus?.state==="APPLIED" && <p className="mt-2 text-xs text-text-muted">You have already applied to this job.</p>}
-          {appStatus?.state==="READY_TO_APPLY" && <p className="mt-2 text-xs text-text-muted">Ready to send — check Applications for the draft.</p>}
-        </div>
+                  </div>
 
         <AskAboutJob jobId={job.id} />
 

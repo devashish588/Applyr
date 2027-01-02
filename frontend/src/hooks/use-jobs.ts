@@ -1,5 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query"
 import { fetchJobs, fetchJobsMeta, fetchJobDetail, hideJob, unhideJob } from "@/api/jobs"
+import { showDone, showError } from "@/store/toast-store"
+import { errorReason } from "@/lib/utils"
 import type { JobListParams } from "@/api/jobs"
 
 export function useJobs() {
@@ -18,7 +20,7 @@ export function useDiscoverJobs(params: JobListParams & { page?: number }) {
   const filters = {
     job_type: params.job_type, posted_within: params.posted_within, location: params.location,
     category: params.category, big_tech: params.big_tech, sort: params.sort,
-    show_hidden: params.show_hidden, almost: params.almost,
+    show_hidden: params.show_hidden, almost: params.almost, hidden_only: params.hidden_only,
   }
   return useQuery({
     queryKey: ["jobs", "discover", q, experience, page, filters],
@@ -46,6 +48,11 @@ export function useHideJob() {
       queryClient.invalidateQueries({ queryKey: ["jobs-prioritized"] })
       queryClient.invalidateQueries({ queryKey: ["job", vars.jobId] })
       queryClient.invalidateQueries({ queryKey: ["today"] })
+      if (vars.hide) showDone("Hidden. You can find it again under Jobs you hid.", () => {
+        unhideJob(vars.jobId)
+          .then(() => { for (const k of ["jobs", "jobs-prioritized", "job", "today"]) queryClient.invalidateQueries({ queryKey: [k] }) })
+          .catch((e) => showError(`Couldn't bring it back. ${errorReason(e)}`))
+      })
     },
   })
 }

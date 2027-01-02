@@ -101,6 +101,12 @@ export function truncate(str: string, maxLen: number): string {
 
 /** The reason the server gave for a failed request, or the best we have. */
 export function errorReason(err: unknown): string {
-  const e = err as { response?: { data?: { error?: string } }; message?: string } | null
-  return e?.response?.data?.error || e?.message || "Something went wrong. Please try again."
+  const e = err as { response?: { status?: number; data?: { error?: string } }; code?: string; message?: string } | null
+  const said = e?.response?.data?.error
+  if (said && said !== "Internal server error") return said
+  if (e?.response?.status === 429) return "That's too many tries in a short time. Wait a few minutes and try again."
+  if (e?.response) return "Applyr had a problem. Please try again in a minute."
+  if (e?.code === "ECONNABORTED") return "It took too long. Please try again."
+  if (e?.code === "ERR_NETWORK") return "Applyr can't be reached. Check your internet and try again."
+  return e?.message || "Something went wrong. Please try again."
 }

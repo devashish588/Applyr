@@ -1,101 +1,47 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query"
-import {
-  fetchInterviews,
-  createInterview,
-  completeInterview,
-  cancelInterview,
-  fetchInterviewPrep,
-  fetchFollowUps,
-  createFollowUp,
-  reviewFollowUp,
-  approveFollowUp,
-  sendFollowUp,
-} from "@/api/interviews"
+import { fetchInterviews, createInterview, completeInterview, cancelInterview, fetchFollowUps, writeFollowUp, updateFollowUp, type NewInterview } from "@/api/interviews"
+import { applicationsChanged } from "./use-applications"
 
 export function useInterviews(appId: number | null) {
-  return useQuery({
-    queryKey: ["interviews", appId],
-    queryFn: () => fetchInterviews(appId!),
-    enabled: !!appId,
-  })
+  return useQuery({ queryKey: ["interviews", appId], queryFn: () => fetchInterviews(appId!), enabled: !!appId })
 }
 
+/** Shows its own message beside the form. */
 export function useCreateInterview() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: ({ appId, payload }: { appId: number; payload: any }) => createInterview(appId, payload),
-    onSuccess: (_data, vars) => {
-      qc.invalidateQueries({ queryKey: ["interviews", vars.appId] })
-      qc.invalidateQueries({ queryKey: ["application-timeline", vars.appId] })
-    },
+    mutationFn: ({ appId, payload }: { appId: number; payload: NewInterview }) => createInterview(appId, payload),
+    onSuccess: () => applicationsChanged(qc),
   })
 }
 
-export function useCompleteInterview() {
+export function useEndInterview() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: ({ id, notes }: { id: number; notes?: string }) => completeInterview(id, notes),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["interviews"] })
-    },
-  })
-}
-
-export function useCancelInterview() {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: (id: number) => cancelInterview(id),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["interviews"] }),
-  })
-}
-
-export function useInterviewPrep(appId: number | null) {
-  return useQuery({
-    queryKey: ["interview-prep", appId],
-    queryFn: () => fetchInterviewPrep(appId!),
-    enabled: !!appId,
+    mutationFn: ({ id, how }: { id: number; how: "done" | "cancelled" }) => (how === "done" ? completeInterview(id) : cancelInterview(id)),
+    meta: { failed: "change that interview" },
+    onSettled: () => applicationsChanged(qc),
   })
 }
 
 export function useFollowUps(appId: number | null) {
-  return useQuery({
-    queryKey: ["followups", appId],
-    queryFn: () => fetchFollowUps(appId!),
-    enabled: !!appId,
+  return useQuery({ queryKey: ["application-followups", appId], queryFn: () => fetchFollowUps(appId!), enabled: !!appId })
+}
+
+export function useWriteFollowUp() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (appId: number) => writeFollowUp(appId),
+    meta: { failed: "start a follow-up" },
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["application-followups"] }),
   })
 }
 
-export function useCreateFollowUp() {
+/** Shows its own message beside the text. */
+export function useUpdateFollowUp() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: ({ appId, payload }: { appId: number; payload: any }) => createFollowUp(appId, payload),
-    onSuccess: (_data, vars) => {
-      qc.invalidateQueries({ queryKey: ["followups", vars.appId] })
-      qc.invalidateQueries({ queryKey: ["application-timeline", vars.appId] })
-    },
-  })
-}
-
-export function useReviewFollowUp() {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: (id: number) => reviewFollowUp(id),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["followups"] }),
-  })
-}
-
-export function useApproveFollowUp() {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: (id: number) => approveFollowUp(id),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["followups"] }),
-  })
-}
-
-export function useSendFollowUp() {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: (id: number) => sendFollowUp(id),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["followups"] }),
+    mutationFn: ({ id, ...fields }: { id: number; subject?: string; message?: string; status?: "SENT" | "CANCELLED" }) => updateFollowUp(id, fields),
+    onSuccess: () => { for (const k of ["application-followups", "application-timeline"]) qc.invalidateQueries({ queryKey: [k] }) },
   })
 }

@@ -427,7 +427,7 @@ function ActiveWorkSection() {
           {recentOutcomes.length === 0 ? <p className="text-[12px] text-text-muted">Complete an application to see learning</p> : recentOutcomes.map((a: any) => (
             <div key={a.id} className="py-2 text-[12px] border-b border-border last:border-0 -mx-2 px-2">
               <div className="font-medium text-text-primary">{a.job_title_snapshot}</div>
-              <div className="text-[11px] text-text-faint">{a.final_outcome || "CLOSED"} · {new Date(a.last_state_change_at || a.created_at).toLocaleDateString()}</div>
+              <div className="text-[11px] text-text-faint">Closed · {new Date(a.last_state_change_at || a.created_at).toLocaleDateString()}</div>
             </div>
           ))}
           <Link to="/analytics" className="mt-3 inline-flex text-[11px] font-medium text-accent-sub/80 hover:text-accent-sub transition-colors">View Outcome Analytics →</Link>

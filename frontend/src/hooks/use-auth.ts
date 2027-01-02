@@ -16,6 +16,7 @@ export function useAuth() {
 export function useLogout() {
   return useMutation({
     mutationFn: logout,
+    meta: { failed: "sign you out" },
     // A full reload drops everything this account had on screen or in memory.
     onSuccess: () => window.location.assign("/"),
   })

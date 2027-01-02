@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from psycopg2.extras import RealDictCursor
@@ -93,8 +93,8 @@ TERMINAL_OUTCOMES = {"REJECTED", "WITHDRAWN", "EXPIRED", "ACCEPTED", "DECLINED"}
 
 
 # ── Applications board (PRD phase 3) ──────────────────────────────────────
-# Five columns over the existing states. Moves only go forward, through the
-# same transitions the state machine already allows.
+# Five columns over the existing states. Moves forward go through the transitions
+# the state machine allows; a move back corrects a mistake (ApplicationService.put_back).
 BOARD_COLUMNS = {
     "saved": ("DISCOVERED", "PREPARING", "READY_TO_APPLY"),
     "applied": ("APPLIED", "SCREENING"),
@@ -103,6 +103,17 @@ BOARD_COLUMNS = {
     "closed": ("CLOSED",),
 }
 BOARD_ORDER = ["saved", "applied", "interview", "offer", "closed"]
+
+
+BACK_TO = {"saved": "PREPARING", "applied": "APPLIED", "interview": "INTERVIEW", "offer": "OFFER"}
+# What a stage leaves in the history. Moving back before it takes these out again, so a
+# wrong click doesn't count as an interview in the numbers.
+_STAGE_EVENTS = {
+    "applied": ["application_submitted", "application_recorded_externally", "screening", "screening_started"],
+    "interview": ["interview", "final", "final_stage_reached"],
+    "offer": ["offer", "offer_received"],
+    "closed": ["closed", "withdrawn", "expired", "application_withdrawn"],
+}
 
 
 def board_column(state: str) -> str:
@@ -115,22 +126,19 @@ def board_column(state: str) -> str:
 def board_steps(state: str, column: str, outcome: Optional[str] = None) -> List[tuple]:
     """The steps that move an application in `state` to board `column`.
 
-    Each step is ("state", NEW_STATE), ("apply",) or ("outcome", OUTCOME).
-    Raises ValueError for a move the lifecycle does not allow (backwards, or
-    closing without a final outcome)."""
+    Each step is ("state", NEW_STATE), ("apply",), ("outcome", OUTCOME) or ("back", COLUMN).
+    Raises ValueError for closing without a final outcome."""
     if column not in BOARD_COLUMNS:
         raise ValueError(f"Unknown column: {column}")
     here = board_column(state)
     if here == column:
         return []
-    if here == "closed":
-        raise ValueError("A closed application can't be reopened; save the job again to start a new attempt")
     if column == "closed":
         if outcome not in TERMINAL_OUTCOMES:
             raise ValueError("Choose how it ended: " + ", ".join(sorted(TERMINAL_OUTCOMES)))
         return [("outcome", outcome)]
     if BOARD_ORDER.index(column) < BOARD_ORDER.index(here):
-        raise ValueError("Applications only move forward; close it instead")
+        return [("back", column)]
     steps, cur = [], state
     if here == "saved":
         if cur == "DISCOVERED":
@@ -268,7 +276,9 @@ class ApplicationService:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
                 cur.execute(
                     "SELECT a.id, a.job_id, a.current_state, a.job_title_snapshot, a.company_snapshot, "
-                    "a.created_at, a.submitted_at, a.last_state_change_at, o.outcome, o.reason AS outcome_reason, "
+                    f"a.created_at, a.submitted_at, a.last_state_change_at, {self._deadline(cur)} AS deadline, "
+                    "(SELECT MIN(i.scheduled_at) FROM interviews i WHERE i.application_id = a.id AND i.status = 'SCHEDULED' "
+                    " AND i.scheduled_at >= to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD')) AS next_interview, o.outcome, o.reason AS outcome_reason, "
                     "j.location, j.url, j.closed_at AS job_closed_at "
                     "FROM applications a LEFT JOIN application_outcomes o ON o.application_id = a.id "
                     "LEFT JOIN jobs j ON j.id = a.job_id "
@@ -285,6 +295,11 @@ class ApplicationService:
             cols[d["column"]].append(d)
         return {"columns": cols, "order": BOARD_ORDER, "total": len(rows)}
 
+    @staticmethod
+    def _deadline(cur) -> str:
+        cur.execute("SELECT 1 FROM information_schema.columns WHERE table_name = 'applications' AND column_name = 'deadline'")
+        return "a.deadline" if cur.fetchone() else "NULL::date"  # before migration 040
+
     def move_to_column(self, app_id: int, column: str, outcome: Optional[str] = None,
                        reason: Optional[str] = None, user_id: Optional[int] = None) -> Dict[str, Any]:
         """Move an application to a board column, step by step through the lifecycle."""
@@ -295,10 +310,126 @@ class ApplicationService:
             if step[0] == "state":
                 self.patch_state(app_id, step[1], user_id=user_id)
             elif step[0] == "apply":
-                self.apply_application(app_id, user_id=user_id)
+                self.apply_application(app_id, submitted_at=self._applied_before(app_id), user_id=user_id)
+            elif step[0] == "back":
+                self.put_back(app_id, step[1], user_id=user_id)
             else:
                 self.set_outcome(app_id, step[1], reason=reason, user_id=user_id)
         return self.get_application(app_id, user_id=user_id)  # type: ignore
+
+    @staticmethod
+    def _applied_before(app_id: int) -> Optional[str]:
+        """When it was applied for, if it was moved back to Saved just now: pressing Undo must not make that today."""
+        conn = _conn(autocommit=True)
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT payload FROM application_events WHERE application_id = %s AND event_type = 'note' AND payload LIKE '%%moved_back_to%%' "
+                            "AND timestamp > %s::timestamptz - INTERVAL '10 minutes' ORDER BY id DESC LIMIT 1", (app_id, _now()))
+                row = cur.fetchone()
+                return json.loads(row[0]).get("applied_at") if row else None
+        finally:
+            conn.close()
+
+    def put_back(self, app_id: int, column: str, user_id: Optional[int] = None) -> None:
+        """Undo: return an application to an earlier column, or reopen a closed one."""
+        later = [e for c in BOARD_ORDER[BOARD_ORDER.index(column) + 1:] for e in _STAGE_EVENTS[c]]
+        conn = _conn()
+        try:
+            with conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute("SELECT job_id, submitted_at FROM applications WHERE id = %s AND user_id IS NOT DISTINCT FROM %s FOR UPDATE", (app_id, user_id))
+                row = cur.fetchone()
+                if not row:
+                    raise NotFoundError("Application not found")
+                cur.execute("SELECT 1 FROM applications WHERE job_id = %s AND user_id IS NOT DISTINCT FROM %s AND current_state <> 'CLOSED' AND id <> %s",
+                            (row["job_id"], user_id, app_id))
+                if cur.fetchone():
+                    raise ValueError("You've saved this job again since. Carry on with that one.")
+                cur.execute("DELETE FROM application_events WHERE application_id = %s AND event_type = ANY(%s)", (app_id, later))
+                cur.execute("UPDATE application_outcomes SET outcome = 'NONE', decided_at = NULL, reason = NULL WHERE application_id = %s", (app_id,))
+                sent = None if column == "saved" else row["submitted_at"] or _now()
+                cur.execute("UPDATE applications SET current_state = %s, last_state_change_at = %s, submitted_at = %s WHERE id = %s",
+                            (BACK_TO[column], _now(), sent, app_id))
+                if sent and not row["submitted_at"]:
+                    cur.execute("INSERT INTO application_events (application_id, event_type, timestamp, actor) VALUES (%s,'application_submitted',%s,'user')", (app_id, _now()))
+                cur.execute("INSERT INTO application_events (application_id, event_type, timestamp, actor, payload) VALUES (%s,'note',%s,'user',%s)",
+                            (app_id, _now(), json.dumps({"moved_back_to": column, "applied_at": str(row["submitted_at"]) if row["submitted_at"] else None})))
+        finally:
+            conn.close()
+
+    def remove(self, app_id: int, user_id: Optional[int] = None) -> None:
+        """Take a saved job off the board. One that was sent stays: it is part of the person's history."""
+        conn = _conn()
+        try:
+            with conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute("SELECT current_state FROM applications WHERE id = %s AND user_id IS NOT DISTINCT FROM %s FOR UPDATE", (app_id, user_id))
+                row = cur.fetchone()
+                if not row:
+                    raise NotFoundError("Application not found")
+                if board_column(row["current_state"]) != "saved":
+                    raise ValueError("Only a saved job can be removed. Move it back to Saved first, or close it.")
+                cur.execute("DELETE FROM applications WHERE id = %s", (app_id,))
+        finally:
+            conn.close()
+
+    def detail(self, app_id: int, user_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
+        """An application with its outcome, its board column and what is known about the job."""
+        conn = _conn(autocommit=True)
+        try:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute("SELECT a.*, COALESCE(o.outcome, 'NONE') AS outcome, o.reason AS outcome_reason, j.url, j.location, j.closed_at AS job_closed_at "
+                            "FROM applications a LEFT JOIN application_outcomes o ON o.application_id = a.id LEFT JOIN jobs j ON j.id = a.job_id "
+                            "WHERE a.id = %s AND a.user_id IS NOT DISTINCT FROM %s", (app_id, user_id))
+                row = cur.fetchone()
+        finally:
+            conn.close()
+        if not row:
+            return None
+        out = {**row, "column": board_column(row["current_state"])}
+        if out.get("deadline"):
+            out["deadline"] = out["deadline"].isoformat()
+        return out
+
+    def save_details(self, app_id: int, details: Dict[str, Any], user_id: Optional[int] = None) -> Dict[str, Any]:
+        """Keep the person's notes, deadline and pay. Only what is named changes."""
+        keep: Dict[str, Any] = {}
+        for key, most in (("notes", 5000), ("pay", 100)):
+            if key in details:
+                text = str(details[key] or "").strip()
+                if len(text) > most:
+                    raise ValueError(f"That's too long: {most:,} characters at most.")
+                keep[key] = text or None
+        if "deadline" in details:
+            try:
+                keep["deadline"] = date.fromisoformat(str(details["deadline"])) if details["deadline"] else None
+            except ValueError:
+                raise ValueError("That isn't a valid date.") from None
+        conn = _conn()
+        try:
+            with conn, conn.cursor() as cur:
+                if keep:
+                    cur.execute(f"UPDATE applications SET {', '.join(f'{k} = %s' for k in keep)} WHERE id = %s AND user_id IS NOT DISTINCT FROM %s",
+                                (*keep.values(), app_id, user_id))
+        finally:
+            conn.close()
+        row = self.detail(app_id, user_id)
+        if not row:
+            raise NotFoundError("Application not found")
+        return row
+
+    def applied_to(self, job_id: int, user_id: Optional[int] = None) -> Dict[str, Any]:
+        """"I've applied": the open application for this job, or a new one, moved to Applied."""
+        conn = _conn(autocommit=True)
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT id, current_state FROM applications WHERE job_id = %s AND user_id IS NOT DISTINCT FROM %s AND current_state <> 'CLOSED' "
+                            "ORDER BY id DESC LIMIT 1", (job_id, user_id))
+                row = cur.fetchone()
+        finally:
+            conn.close()
+        app_id = row[0] if row else self.create_application(job_id, user_id=user_id)["id"]
+        if row and board_column(row[1]) != "saved":
+            return self.get_application(app_id, user_id=user_id)  # type: ignore
+        return self.move_to_column(app_id, "applied", user_id=user_id)
 
     def get_timeline(self, app_id: int, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
         conn = _conn(autocommit=True)

@@ -36,6 +36,60 @@ class FollowUpService:
         finally:
             conn.close()
 
+    @staticmethod
+    def suggest(application_id: int, user_id: Optional[int]=None) -> Dict[str,str]:
+        """{subject, message_preview, follow_up_type}: a first version in the person's own facts, to edit."""
+        from core.services.application_service import get_application_service
+        from core.services.contacts.drafts import _proof, resume_facts
+        app = get_application_service().detail(application_id, user_id)
+        if not app:
+            raise NotFoundError("Application not found")
+        title, company = app.get("job_title_snapshot") or "the", app.get("company_snapshot") or "your company"
+        facts = resume_facts(user_id)
+        met = app["column"] in ("interview", "offer")
+        sent = app.get("submitted_at")
+        from core.services.interview_store_service import get_interview_store_service
+        rows = get_interview_store_service().list_for_application(application_id, user_id)
+        now = _now()
+        ahead = met and any(r["status"] == "SCHEDULED" and (not r["scheduled_at"] or r["scheduled_at"] > now) for r in rows) \
+            and not any(r["status"] == "COMPLETED" for r in rows)
+        opening = (f"I'm looking forward to our interview for the {title} role at {company}." if ahead else f"Thank you for your time talking about the {title} role at {company}." if met else
+                   f"I applied for the {title} role at {company}{f' on {sent.day} {sent:%B}' if sent else ''} and wanted to check whether you need anything else from me.")
+        lines = ["Hello,", "", opening, "", *([_proof(facts), ""] if not met and _proof(facts) else []),
+                 "Is there anything I should prepare or bring?" if ahead else "Could you tell me what the next step is?" if met else "I'm still very interested. Is there an update you can share?",
+                 "", "Thank you,", facts["name"] or ""]
+        return {"follow_up_type": "POST_INTERVIEW" if met else "POST_APPLICATION",
+                "subject": f"{title} role at {company}"[:200], "message_preview": "\n".join(lines).strip()[:2000]}
+
+    def update(self, follow_up_id: int, user_id: Optional[int]=None, subject: Optional[str]=None, message: Optional[str]=None, status: Optional[str]=None) -> Dict[str,Any]:
+        """Save the text, or say it was sent (SENT) or isn't wanted (CANCELLED). Applyr sends none of these itself."""
+        if status not in (None, "SENT", "CANCELLED"):
+            raise ValueError("Unknown status")
+        if message is not None and len(message) > 2000:
+            raise ValueError("The message is too long: 2,000 characters at most.")
+        conn=_conn()
+        try:
+            with conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute("SELECT t.* FROM follow_ups t JOIN applications a ON a.id = t.application_id "
+                            "WHERE t.id=%s AND a.user_id IS NOT DISTINCT FROM %s FOR UPDATE OF t", (follow_up_id, user_id))
+                r=cur.fetchone()
+                if not r: raise NotFoundError("Follow-up not found")
+                if r["status"] in ("SENT","CANCELLED"):
+                    raise ValueError("This follow-up is already finished.")
+                body = r["message_preview"] if message is None else message
+                if status == "SENT" and not (body or "").strip():
+                    raise ValueError("Write the message first, so you can see later what you said.")
+                event=None
+                if status == "SENT":
+                    cur.execute("INSERT INTO application_events (application_id, event_type, timestamp, actor, payload) VALUES (%s,'follow_up_sent',%s,'user',%s) RETURNING id",
+                                (r["application_id"], _now(), json.dumps({"follow_up_id": follow_up_id})))
+                    event=cur.fetchone()["id"]
+                cur.execute("UPDATE follow_ups SET subject=%s, message_preview=%s, status=%s, sent_at=%s, event_id=COALESCE(%s, event_id), updated_at=%s WHERE id=%s RETURNING *",
+                            (r["subject"] if subject is None else subject[:200], body, status or r["status"], _now() if status == "SENT" else None, event, _now(), follow_up_id))
+                return dict(cur.fetchone())
+        finally:
+            conn.close()
+
     def review(self, follow_up_id: int, user_id: Optional[int]=None) -> Dict[str,Any]:
         conn=_conn()
         try:

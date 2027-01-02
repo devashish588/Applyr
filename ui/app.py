@@ -34,6 +34,7 @@ from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 from markupsafe import escape
 from werkzeug.utils import secure_filename
+import psycopg2
 from psycopg2.extras import RealDictCursor
 
 ROOT = Path(__file__).parent.parent
@@ -2261,7 +2262,8 @@ def api_jobs():
         show_hidden = request.args.get("show_hidden") in ("1", "true")
         pg = get_db().get_jobs_page(q=q, experience=experience, page=page, page_size=page_size,
                                     filters=filters, sort=sort, show_hidden=show_hidden,
-                                    almost=request.args.get("view") == "almost")
+                                    almost=request.args.get("view") == "almost",
+                                    hidden_only=request.args.get("view") == "hidden")
         jobs = pg["jobs"]
         for j in jobs:  # real-job score reasons are stored as JSON text (migration 028)
             try:
@@ -2299,7 +2301,7 @@ def api_jobs():
             pass
         # Phase 26: total is canonical library size for KPI clarity, not just visible slice
         total_library = len(jobs)
-        trust_hidden = 0
+        trust_hidden = hidden_by_you = 0
         try:
             conn2 = get_db()._conn()
             try:
@@ -2310,6 +2312,8 @@ def api_jobs():
                     if _trust:  # jobs kept out by the real-job check, for the "Show hidden jobs" switch
                         cur.execute(f"SELECT COUNT(*) FROM {my_jobs.source()} WHERE is_duplicate_of IS NULL AND hidden_at IS NULL AND NOT ({_trust})")
                         trust_hidden = cur.fetchone()[0] or 0
+                    cur.execute(f"SELECT COUNT(*) FROM {my_jobs.source()} WHERE is_duplicate_of IS NULL AND hidden_at IS NOT NULL")
+                    hidden_by_you = cur.fetchone()[0] or 0
             finally:
                 get_db()._put_conn(conn2)
         except Exception:
@@ -2323,7 +2327,7 @@ def api_jobs():
         total_pages = (filtered_total + page_size_eff - 1) // page_size_eff if filtered_total else 0
         return jsonify({"success": True, "jobs": jobs, "total": len(jobs), "total_library": total_library, "visible": len(jobs), "filtered_total": filtered_total,
                         "page": pg["page"], "page_size": page_size_eff, "total_pages": total_pages,
-                        "trust_hidden": trust_hidden, "show_hidden": show_hidden,
+                        "trust_hidden": trust_hidden, "hidden_by_you": hidden_by_you, "show_hidden": show_hidden,
                         "has_next": pg["page"] * page_size_eff < filtered_total,
                         "has_previous": pg["page"] > 1})
     except Exception as e:
@@ -3101,7 +3105,7 @@ def api_applications():
     try:
         from core.services.application_service import get_application_service
         svc = get_application_service()
-        apps = svc.list_applications(limit=50, user_id=auth_service.current_user_id())
+        apps = svc.list_applications(limit=1000, user_id=auth_service.current_user_id())
         return jsonify({"success": True, "applications": apps})
     except Exception as e:
         logger.error("List applications failed: %s", e, exc_info=True)
@@ -3121,6 +3125,8 @@ def api_applications_create():
     try:
         from core.services.application_service import get_application_service
         svc = get_application_service()
+        if data.get("applied"):
+            return jsonify({"success": True, "application": svc.applied_to(int(job_id), user_id=auth_service.current_user_id())}), 201
         app_row = svc.create_application(job_id=int(job_id), application_method=data.get("application_method", "MANUAL"), user_id=auth_service.current_user_id())
         return jsonify({"success": True, "application": app_row}), 201
     except ValueError as e:
@@ -3167,7 +3173,7 @@ def api_application_get(app_id):
     try:
         from core.services.application_service import get_application_service
         svc = get_application_service()
-        app_row = svc.get_application(app_id, user_id=auth_service.current_user_id())
+        app_row = svc.detail(app_id, user_id=auth_service.current_user_id())
         if not app_row:
             return jsonify({"error": "Application not found"}), 404
         timeline = svc.get_timeline(app_id, user_id=auth_service.current_user_id())
@@ -3177,6 +3183,54 @@ def api_application_get(app_id):
     except Exception as e:
         logger.error("Get application failed: %s", e, exc_info=True)
         return jsonify({"error": "Internal server error"}), 500
+
+
+@app.route("/api/applications/<int:app_id>", methods=["DELETE"])
+def api_application_remove(app_id):
+    """Take a saved job off the board."""
+    from core.services.application_service import get_application_service
+    try:
+        get_application_service().remove(app_id, user_id=auth_service.current_user_id())
+        return jsonify({"success": True})
+    except NotFoundError as e:
+        return jsonify({"error": str(e)}), 404
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    except Exception as e:
+        logger.error("Remove application failed: %s", e, exc_info=True)
+        return jsonify({"error": "Internal server error"}), 500
+
+
+@app.route("/api/applications/<int:app_id>/details", methods=["PUT"])
+def api_application_details(app_id):
+    """The person's own notes, deadline and pay."""
+    from core.services.application_service import get_application_service
+    try:
+        row = get_application_service().save_details(app_id, request.get_json(silent=True) or {}, user_id=auth_service.current_user_id())
+        return jsonify({"success": True, "application": row})
+    except NotFoundError as e:
+        return jsonify({"error": str(e)}), 404
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    except psycopg2.errors.UndefinedColumn:
+        return jsonify({"error": "The server's database needs an update before this can be saved."}), 503
+    except Exception as e:
+        logger.error("Save details failed: %s", e, exc_info=True)
+        return jsonify({"error": "Internal server error"}), 500
+
+
+@app.route("/api/sent-emails")
+def api_sent_emails():
+    """Emails this person sent with Applyr, for one job with ?job_id=."""
+    from core.services import sent_mail
+    try:
+        rows = sent_mail.sent(auth_service.current_user_id(), request.args.get("job_id", type=int))
+    except Exception as e:
+        logger.error("Sent emails failed: %s", type(e).__name__)
+        return jsonify({"error": "Could not load your sent emails."}), 500
+    if rows is None:
+        return jsonify({"error": "The server's database needs an update first."}), 503
+    return jsonify({"success": True, "emails": rows})
 
 
 @app.route("/api/applications/<int:app_id>", methods=["PATCH"])
@@ -3374,9 +3428,12 @@ def api_application_interviews(app_id):
         return jsonify({"error": "Notes too long"}), 400
     if scheduled_at:
         try:
-            datetime.fromisoformat(scheduled_at.replace("Z", "+00:00"))
+            at = datetime.fromisoformat(scheduled_at.replace("Z", "+00:00"))
         except (AttributeError, ValueError):
             return jsonify({"error": "That isn't a valid date and time"}), 400
+        away = (at if at.tzinfo else at.replace(tzinfo=timezone.utc)) - datetime.now(timezone.utc)
+        if not -90 < away.days < 366:
+            return jsonify({"error": "Check the date: it's more than a year ahead or 3 months ago."}), 400
     try:
         from core.services.interview_store_service import get_interview_store_service
         svc = get_interview_store_service()
@@ -3458,6 +3515,13 @@ def api_application_followups(app_id):
     scheduled_at = data.get("scheduled_at")
     subject = data.get("subject")
     preview = data.get("message_preview") or data.get("preview")
+    if data.get("write"):  # a first version from the person's own facts
+        from core.services.follow_up_service import get_follow_up_service
+        try:
+            made = get_follow_up_service().suggest(app_id, user_id=auth_service.current_user_id())
+        except NotFoundError as e:
+            return jsonify({"error": str(e)}), 404
+        ftype, subject, preview = made["follow_up_type"], made["subject"], made["message_preview"]
     try:
         from core.services.follow_up_service import get_follow_up_service
         svc = get_follow_up_service()
@@ -3469,6 +3533,24 @@ def api_application_followups(app_id):
         return jsonify({"error": str(e)}), 400
     except Exception as e:
         logger.error("Create follow-up failed: %s", e, exc_info=True)
+        return jsonify({"error": "Internal server error"}), 500
+
+
+@app.route("/api/follow-ups/<int:follow_up_id>", methods=["PATCH"])
+def api_followup_update(follow_up_id):
+    """Save the text, or say it was sent or isn't wanted."""
+    data = request.get_json(silent=True) or {}
+    from core.services.follow_up_service import get_follow_up_service
+    try:
+        row = get_follow_up_service().update(follow_up_id, auth_service.current_user_id(), subject=data.get("subject"),
+                                             message=data.get("message"), status=data.get("status"))
+        return jsonify({"success": True, "follow_up": row})
+    except NotFoundError as e:
+        return jsonify({"error": str(e)}), 404
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    except Exception as e:
+        logger.error("Update follow-up failed: %s", e, exc_info=True)
         return jsonify({"error": "Internal server error"}), 500
 
 

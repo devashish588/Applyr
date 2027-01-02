@@ -8,6 +8,7 @@ export function useFollowUps() {
 export function useSyncFollowUps() {
   const queryClient = useQueryClient()
   return useMutation({
+    meta: { failed: "check Gmail" },
     mutationFn: syncFollowUps,
     onSuccess: (data) => queryClient.setQueryData(["followups"], data),
   })

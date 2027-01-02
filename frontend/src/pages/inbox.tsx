@@ -7,6 +7,7 @@ import { useEmailDrafts, useSendEmails, useSendTestEmail } from "@/hooks/use-ema
 import { useEmailStatus } from "@/hooks/use-dashboard"
 import { cn, errorReason, sanitizeCompany, scoreColor } from "@/lib/utils"
 import { Link } from "react-router-dom"
+import { SentEmails } from "@/components/applications/sent-emails"
 import { LoadError } from "@/components/ui/load-error"
 import type { EmailDraft } from "@/types/api"
 
@@ -38,7 +39,7 @@ export default function InboxPage({ embedded = false }: { embedded?: boolean }) 
 
   return (
     <>
-      {!embedded && <Topbar parent={{ to: "/opportunities", label: "Applications" }} title="Drafts and replies" icon={<Mail className="h-4 w-4 text-text-muted" />} />}
+      {!embedded && <Topbar parent={{ to: "/opportunities", label: "Applications" }} title="Drafts and sent" icon={<Mail className="h-4 w-4 text-text-muted" />} />}
       <div className="w-full min-w-0 flex-1 overflow-y-auto p-4 sm:p-6 max-w-6xl mx-auto space-y-6">
         <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }}>
 
@@ -123,6 +124,11 @@ export default function InboxPage({ embedded = false }: { embedded?: boolean }) 
               </div>
             )}
           </div>
+
+          <section aria-labelledby="sent-title" className="mt-6 rounded-xl border border-border bg-bg-secondary p-5">
+            <h2 id="sent-title" className="mb-3 text-sm font-semibold">Sent</h2>
+            <SentEmails />
+          </section>
 
           {/* Test Email Section */}
           <div className="mt-6 rounded-xl border border-border bg-bg-secondary p-5 space-y-3">

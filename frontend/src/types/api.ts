@@ -31,6 +31,8 @@ export interface FoundOn {
 }
 
 export interface Job {
+  /** Set when this person hid it. */
+  hidden_at?: string | null
   id: number
   title: string | null
   company: string | null
