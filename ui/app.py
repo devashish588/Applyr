@@ -9,6 +9,7 @@ Run:
 """
 
 import contextvars
+import io
 import json
 import logging
 import os
@@ -28,7 +29,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from flask import Flask, Response, jsonify, make_response, request, session, redirect, stream_with_context, render_template, send_from_directory
+from flask import Flask, Response, jsonify, make_response, request, session, redirect, stream_with_context, render_template, send_file, send_from_directory
 from flask_cors import CORS
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
@@ -130,9 +131,29 @@ def _require_login():
         return None
     if any(path.startswith(p) for p in _AUTH_EXEMPT_PREFIXES):
         return None
-    if auth_service.current_user_id() is None:
+    uid = auth_service.current_user_id()
+    if uid is not None and _signed_out_elsewhere(uid):
+        session.clear()
+        uid = None
+    if uid is None:
         return jsonify({"error": "Authentication required"}), 401
     return None
+
+
+def _signed_out_elsewhere(uid: int) -> bool:
+    """A new password ends the sign-ins made before it."""
+    from core.services import password_reset
+    try:
+        return float(session.get("at") or 0) < password_reset.signed_out_since(uid)
+    except Exception as e:
+        logger.warning("[auth] could not check the sign-in's age: %s", type(e).__name__)
+        return False
+
+
+def _start_session(user_id: int) -> None:
+    session.clear()
+    session["user_id"] = user_id
+    session["at"] = time.time()
 
 
 @app.after_request
@@ -188,7 +209,7 @@ def _sign_in_stopped(reason: str):
 
 
 @app.route("/api/auth/login")
-@limiter.limit("20 per hour", on_breach=lambda _limit: _sign_in_stopped("busy"))
+@limiter.limit("200 per hour", on_breach=lambda _limit: _sign_in_stopped("busy"))
 def auth_login():
     try:
         flow = auth_service.build_auth_flow()
@@ -199,12 +220,13 @@ def auth_login():
         logger.exception("[auth] Could not start Google sign-in")
         return _sign_in_stopped("failed")
     session["oauth_state"] = state
+    session["oauth_for"] = "reset" if request.args.get("reset") else "sign_in"
     session["oauth_code_verifier"] = getattr(flow.oauth2session, "_code_verifier", None)
     return redirect(authorization_url)
 
 
 @app.route("/api/auth/callback")
-@limiter.limit("20 per hour", on_breach=lambda _limit: _sign_in_stopped("busy"))
+@limiter.limit("200 per hour", on_breach=lambda _limit: _sign_in_stopped("busy"))
 def auth_callback():
     state = session.get("oauth_state")
     if not state or request.args.get("state") != state:
@@ -219,6 +241,8 @@ def auth_callback():
         flow.oauth2session._code_verifier = session.get("oauth_code_verifier")
         flow.fetch_token(code=code)
         claims = auth_service.verify_id_token(flow.credentials.id_token)
+        if session.get("oauth_for") == "reset":
+            return _reset_with_google(claims)
         if auth_service.has_password_account(claims.get("email", "")):
             return _sign_in_stopped("password")
         with auth_service.db_conn() as conn:
@@ -230,9 +254,96 @@ def auth_callback():
         logger.exception("[auth] Google OAuth callback failed")
         return _sign_in_stopped("failed")
 
-    session.clear()
-    session["user_id"] = user_id
+    _start_session(user_id)
     return redirect(_frontend_url())
+
+
+def _reset_with_google(claims: dict):
+    """Google has just said whose address this is, so they may set its password."""
+    from core.services import password_reset
+    uid = password_reset.account_for(claims.get("email", ""))
+    session.clear()
+    if uid is None:
+        return _sign_in_stopped("no_password")
+    if not password_reset.google_vouches(claims):
+        return _sign_in_stopped("not_vouched")
+    session["may_reset"] = {"user_id": uid, "until": time.time() + 900}
+    return redirect(f"{_frontend_url()}/reset-password")
+
+
+@app.route("/api/auth/forgot", methods=["POST"])
+@limiter.limit("30 per hour", on_breach=lambda _limit: _too_many_tries(_limit))
+@limiter.limit("5 per hour", key_func=lambda: _email_limit_key(), on_breach=lambda _limit: _too_many_tries(_limit))
+def auth_forgot():
+    """Ask for a new password. The answer is the same whether or not the address has an account."""
+    from core.services import password_reset
+    email = str((request.get_json(silent=True) or {}).get("email") or "").strip().lower()
+    if not auth_service.EMAIL_RE.fullmatch(email) or len(email) > 254:
+        return jsonify({"error": "Enter a valid email address."}), 400
+    by_email = password_reset.can_email()
+    try:
+        password_reset.ask(email)
+    except psycopg2.errors.UndefinedTable:
+        return jsonify({"error": "This can't be done yet: the server's database needs an update."}), 503
+    if by_email:
+        # In the background: how long it takes must not tell whether there is an account.
+        threading.Thread(target=password_reset.send_link, args=(email, _frontend_url()), daemon=True).start()
+    return jsonify({"how": "email" if by_email else "owner"})
+
+
+@app.route("/api/auth/reset", methods=["GET", "POST"])
+@limiter.limit("60 per hour", on_breach=lambda _limit: _too_many_tries(_limit))
+def auth_reset():
+    """GET: whether Google just vouched for this browser. POST: set the new password and sign in."""
+    from core.services import password_reset
+    may = session.get("may_reset") or {}
+    vouched = may.get("user_id") if may.get("until", 0) > time.time() else None
+    if request.method == "GET":
+        return jsonify({"vouched": vouched is not None})
+    data = request.get_json(silent=True) or {}
+    try:
+        uid = password_reset.use(str(data.get("password") or ""), str(data.get("token") or ""), vouched)
+    except auth_service.SignInError as e:
+        return jsonify({"error": str(e)}), 400
+    except Exception:
+        logger.exception("[auth] Setting a new password failed")
+        return jsonify({"error": "Couldn't reach the database. Try again in a minute."}), 503
+    _start_session(uid)
+    return jsonify({"authenticated": True})
+
+
+@app.route("/api/user/password", methods=["POST"])
+@auth_service.login_required
+@limiter.limit("10 per hour", on_breach=lambda _limit: _too_many_tries(_limit))
+def change_password():
+    from core.services import password_reset
+    data = request.get_json(silent=True) or {}
+    uid = auth_service.current_user_id()
+    try:
+        password_reset.change(uid, str(data.get("old") or ""), str(data.get("new") or ""))
+    except auth_service.SignInError as e:
+        return jsonify({"error": str(e)}), 400
+    except psycopg2.errors.UndefinedColumn:
+        return jsonify({"error": "The server's database needs an update before this can be done."}), 503
+    _start_session(uid)  # this device stays signed in
+    return jsonify({"success": True})
+
+
+@app.route("/api/password-requests", methods=["GET", "POST"])
+@auth_service.login_required
+def password_requests():
+    """For the owner, when the server can't send email: who forgot their password, and a link to send them."""
+    from core.services import password_reset
+    if not auth_service.is_owner(auth_service.current_user_id()):
+        return jsonify({"requests": []}) if request.method == "GET" else (jsonify({"error": "Only the owner of this Applyr can do this."}), 403)
+    try:
+        if request.method == "GET":
+            return jsonify({"requests": password_reset.waiting()})
+        uid = (request.get_json(silent=True) or {}).get("user_id")
+        made = password_reset.make_link(uid, _frontend_url()) if isinstance(uid, int) else None
+        return jsonify(made) if made else (jsonify({"error": "That request is no longer waiting."}), 404)
+    except psycopg2.errors.UndefinedTable:
+        return jsonify({"requests": []})
 
 
 def _email_limit_key() -> str:
@@ -256,13 +367,12 @@ def _email_session(make_user_id):
     except Exception:
         logger.exception("[auth] Email sign-in failed")
         return jsonify({"error": "Couldn't reach the database. Try again in a minute."}), 503
-    session.clear()
-    session["user_id"] = user_id
+    _start_session(user_id)
     return jsonify({"authenticated": True})
 
 
 @app.route("/api/auth/email/register", methods=["POST"])
-@limiter.limit("20 per hour", on_breach=_too_many_tries)
+@limiter.limit("100 per hour", on_breach=_too_many_tries)
 def auth_email_register():
     return _email_session(auth_service.register)
 
@@ -290,9 +400,9 @@ def auth_me():
         return jsonify(signed_out), 200
     with auth_service.db_conn() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            cur.execute("SELECT id, email, name, llm_provider FROM users WHERE id=%s", (user_id,))
+            cur.execute("SELECT id, email, name, llm_provider, to_jsonb(users) ->> 'password_hash' IS NOT NULL AS has_password FROM users WHERE id=%s", (user_id,))
             row = cur.fetchone()
-    if not row:
+    if not row or _signed_out_elsewhere(user_id):
         session.clear()
         return jsonify(signed_out), 200
     return jsonify({"authenticated": True, "user": dict(row)})
@@ -349,6 +459,8 @@ def revoke_user_api_key():
 @auth_service.login_required
 def export_user_data():
     user_id = auth_service.current_user_id()
+    if request.args.get("file"):
+        return send_file(io.BytesIO(auth_service.export_file(user_id)), mimetype="application/zip", as_attachment=True, download_name="applyr-my-data.zip")
     data = auth_service.export_user_data(user_id)
     return jsonify({"success": True, "data": data})
 
@@ -356,7 +468,13 @@ def export_user_data():
 @app.route("/api/user/account", methods=["DELETE"])
 @auth_service.login_required
 def delete_user_account():
+    """Delete the account and everything in it. The person types their address, so a stray click can't."""
     user_id = auth_service.current_user_id()
+    with auth_service.db_conn(autocommit=True) as conn, conn.cursor() as cur:
+        cur.execute("SELECT email FROM users WHERE id = %s", (user_id,))
+        email = (cur.fetchone() or [""])[0]
+    if str((request.get_json(silent=True) or {}).get("email") or "").strip().lower() != (email or "").lower():
+        return jsonify({"error": "Type your email address exactly to confirm."}), 400
     auth_service.delete_user(user_id)
     session.clear()
     return jsonify({"status": "deleted"})
@@ -3374,6 +3492,40 @@ def api_studio_chat(job_id):
     except Exception as e:
         logger.error("Studio refine failed for %s: %s", job_id, e, exc_info=True)
         return jsonify({"error": "Internal server error"}), 500
+
+
+@app.route("/api/applications/studio/<int:job_id>/<any(letter, resume):what>", methods=["PUT"])
+def api_studio_edit(job_id, what):
+    """Save the letter or this job's resume as the person changed it. A resume with text null goes back to Applyr's."""
+    from core.services.studio_service import get_studio_service
+    text = (request.get_json(silent=True) or {}).get("text")
+    svc, uid = get_studio_service(), auth_service.current_user_id()
+    try:
+        if what == "letter":
+            return jsonify({"success": True, **svc.edit_letter(job_id, str(text or ""), user_id=uid)})
+        return jsonify({"success": True, "resume": svc.edit_resume(job_id, None if text is None else str(text), user_id=uid)})
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    except Exception as e:
+        logger.error("Saving the edited %s failed for %s: %s", what, job_id, e, exc_info=True)
+        return jsonify({"error": "Internal server error"}), 500
+
+
+@app.route("/api/applications/studio/<int:job_id>/<any(letter, resume):what>.<any(pdf, docx):kind>")
+@limiter.limit("60 per hour")
+def api_studio_file(job_id, what, kind):
+    """The saved letter or resume as a PDF or Word file."""
+    from core.services import documents
+    from core.services.studio_service import get_studio_service
+    try:
+        ctx = get_studio_service().latest(job_id, user_id=auth_service.current_user_id()) or {}
+        text = (ctx.get("cover_letter") or {}).get("text") if what == "letter" else (ctx.get("tailored_resume") or {}).get("preview")
+        if not text:
+            return jsonify({"error": "There's nothing to download yet."}), 404
+        return send_file(io.BytesIO(documents.make(text, what, kind)), mimetype=documents.MIME[kind], as_attachment=True, download_name=f"{what}.{kind}")
+    except Exception as e:
+        logger.error("Making a %s for %s failed: %s", kind, job_id, e, exc_info=True)
+        return jsonify({"error": "The file couldn't be made. Try the other format."}), 500
 
 
 @app.route("/api/applications/studio/<int:job_id>/versions", methods=["GET"])

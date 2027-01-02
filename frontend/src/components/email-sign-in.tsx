@@ -1,4 +1,5 @@
 import { useState } from "react"
+import { Link } from "react-router-dom"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { emailSignIn } from "@/api/auth"
 import { apiError } from "@/api/contacts"
@@ -42,7 +43,7 @@ export function EmailSignIn() {
       <Button type="submit" size="lg" className="h-11 w-full" loading={submit.isPending}>
         {creating ? "Create account" : "Sign in"}
       </Button>
-      {!creating && <p className="text-[12px] text-text-secondary">Forgot your password? Applyr sends no reset emails: ask whoever runs this Applyr to set a new one.</p>}
+      {!creating && <Link to="/forgot-password" className="inline-block text-[13px] text-accent-sub hover:underline">Forgot your password?</Link>}
       <p className="text-[13px] text-text-secondary">
         {creating ? "Already have an account?" : "New here?"}{" "}
         <button type="button" onClick={swap} className="font-medium text-accent-sub hover:text-text-primary">

@@ -3,7 +3,7 @@ Auth Service — Applyr 2.0 multi-user accounts
 ================================================
 
 Google OAuth or email-and-password login + per-user BYOK LLM API key storage,
-encrypted at rest. There are no reset emails: scripts/reset_password.py.
+encrypted at rest. A forgotten password: core/services/password_reset.py.
 
 Built on `google-auth-oauthlib` / `google-auth`, already a dependency for
 Gmail integration — no new heavy dependency added for login.
@@ -163,7 +163,14 @@ def google_configured() -> bool:
 def _checked_password(password: str) -> str:
     if not MIN_PASSWORD <= len(password) <= MAX_PASSWORD:
         raise SignInError(f"Use a password of at least {MIN_PASSWORD} characters.")
+    if len(set(password.lower().replace(" ", ""))) < 4:  # "aaaaaaaa", eight spaces
+        raise SignInError("That password is too easy to guess. Use more different letters or numbers.")
     return password
+
+
+def new_hash(password: str) -> str:
+    """The hash to store for a new password, or SignInError with what is wrong with it."""
+    return generate_password_hash(_checked_password(password))
 
 
 def _accounts_changed() -> None:
@@ -262,6 +269,7 @@ _USER_DATA_TABLES = (
     "resumes", "applications", "studio_runs", "interviews",
     "follow_ups", "feedback", "human_decisions",
     "user_profiles", "job_drafts",  # migration 031
+    "studio_chat_messages", "contact_searches", "contacts", "outreach",
 )
 
 
@@ -288,13 +296,65 @@ def export_user_data(user_id: int) -> dict:
             return data
 
 
+def export_file(user_id: int) -> bytes:
+    """A zip of everything above as readable JSON, with the resume files as they were uploaded."""
+    import io
+    import json
+    import zipfile
+    data = export_user_data(user_id)
+    with db_conn(autocommit=True) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("SELECT title, company, location, url, jd_text, scraped_at FROM jobs j WHERE to_jsonb(j) ->> 'private_to' = %s", (str(user_id),))
+        data["jobs_you_added"] = [dict(r) for r in cur.fetchall()]
+        cur.execute("SELECT r.id, r.filename, f.data FROM resumes r JOIN resume_files f ON f.resume_id = r.id WHERE r.user_id = %s", (user_id,))
+        files = [dict(r) for r in cur.fetchall()]
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("applyr-data.json", json.dumps(data, indent=2, default=str, ensure_ascii=False))
+        for f in files:
+            name = re.sub(r"[^\w. -]", "_", os.path.basename(f["filename"] or "resume"))
+            z.writestr(f"resumes/{f['id']}-{name}", bytes(f["data"]))
+    return buf.getvalue()
+
+
 def delete_user(user_id: int) -> None:
     """Permanently delete a user and everything they own (cascades via the
-    ON DELETE CASCADE foreign keys added in migration 022)."""
+    ON DELETE CASCADE foreign keys added in migration 022), and the files on the server's disk."""
+    try:
+        from core.services.gmail_service import get_gmail_service
+        get_gmail_service().revoke_token(user_id)  # Google forgets the permission too
+    except Exception as e:
+        logger.warning("[auth] Gmail permission not withdrawn: %s", type(e).__name__)
+    with db_conn() as conn, conn.cursor() as cur:
+        cur.execute("SELECT stored_path FROM resumes WHERE user_id = %s", (user_id,))
+        paths = [r[0] for r in cur.fetchall()]
+        cur.execute("SELECT tailored_resume_path, cover_letter_path FROM job_drafts WHERE user_id = %s", (user_id,))
+        paths += [p for r in cur.fetchall() for p in r]
+        conn.commit()
     with db_conn() as conn:
         with conn.cursor() as cur:
             cur.execute("DELETE FROM users WHERE id = %s", (user_id,))
         conn.commit()
+    _accounts_changed()
+    forget_files(paths)
+
+
+def forget_files(paths) -> None:
+    """Delete a person's files, only ever inside the folders Applyr writes them to."""
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[2]
+    homes = [root / "resume", root / "uploads", Path(os.getenv("UPLOAD_DIR", root / "uploads")).resolve()]
+    try:
+        from core.services.master_resume_service import _resume_dir
+        homes.append(_resume_dir().resolve())
+    except Exception:
+        pass
+    for p in {p for p in paths if p}:
+        try:
+            full = (root / p).resolve()
+            if full.is_file() and any(full.is_relative_to(h) for h in homes):
+                full.unlink()
+        except (OSError, ValueError):
+            logger.warning("[auth] a deleted person's file could not be removed")
 
 
 # ── BYOK API key encryption (Fernet, key derived from SECRET_KEY) ──────────────

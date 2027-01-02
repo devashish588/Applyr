@@ -775,6 +775,49 @@ class StudioService:
         finally:
             conn.close()
 
+    BY_HAND = "[Edited by hand]"  # the person's own words: they back what a later check finds in the letter
+
+    def edit_letter(self, job_id: int, text: str, user_id: Optional[int] = None) -> Dict[str, Any]:
+        """Save the letter as the person changed it, as the newest version."""
+        text = text.replace("\r\n", "\n").strip()
+        if not text or len(text) > 10000:
+            raise ValueError("Write a letter of up to 10,000 characters.")
+        conn = _safe_conn()
+        try:
+            with conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute("SELECT * FROM studio_runs WHERE job_id=%s AND user_id IS NOT DISTINCT FROM %s ORDER BY created_at DESC, id DESC LIMIT 1", (job_id, user_id))
+                newest = cur.fetchone()
+                if not newest:
+                    raise ValueError("Press Prepare for this job first.")
+                run_id = self._clone_run_with_new_cover_letter(conn, dict(newest), text, "COMPLETED", user_id)
+                self._save_chat_message(conn, job_id, user_id, "user", f"{self.BY_HAND}\n\n{text}", studio_run_id=run_id)
+            return {"studio_run_id": run_id, "cover_letter_text": text, "status": "READY"}
+        finally:
+            conn.close()
+
+    def edit_resume(self, job_id: int, text: Optional[str], user_id: Optional[int] = None) -> Dict[str, Any]:
+        """Save this job's resume as the person changed it; None puts back what Applyr wrote."""
+        text = None if text is None else text.replace("\r\n", "\n").strip()
+        if text is not None and (not text or len(text) > 20000):
+            raise ValueError("Write a resume of up to 20,000 characters.")
+        conn = _safe_conn()
+        try:
+            with conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute("SELECT id, context_json FROM studio_runs WHERE job_id=%s AND user_id IS NOT DISTINCT FROM %s AND context_json IS NOT NULL "
+                            "ORDER BY created_at DESC, id DESC LIMIT 1 FOR UPDATE", (job_id, user_id))
+                built = cur.fetchone()
+                if not built:
+                    raise ValueError("Press Prepare for this job first.")
+                ctx = built["context_json"]
+                now = ctx.get("tailored_resume") or {}
+                first = now.get("written") or {"preview": now.get("preview"), "made_by": now.get("made_by")}
+                resume = {**now, **first, "written": None} if text is None else {**now, "preview": text, "made_by": "you", "written": first}
+                ctx["tailored_resume"] = ctx["tailoring_proposal"] = resume
+                cur.execute("UPDATE studio_runs SET context_json=%s WHERE id=%s", (json.dumps(ctx, default=str), built["id"]))
+            return resume
+        finally:
+            conn.close()
+
     def restore_version(self, job_id: int, studio_run_id: int, user_id: Optional[int] = None) -> Dict[str, Any]:
         """Undo: re-activate an older version's cover letter as a brand-new latest run."""
         conn = _safe_conn()

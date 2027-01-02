@@ -14,6 +14,8 @@ const STOPPED: Record<string, string> = {
   expired: "That sign-in took too long or was opened twice. Please try again.",
   busy: "There have been too many sign-in attempts. Please try again in an hour.",
   password: "That email already has an account with a password. Sign in with it below.",
+  no_password: "No account with a password has that Google address. If you first used the Google button, sign in with it below.",
+  not_vouched: "Google doesn't run that address, so it can't confirm it's yours. Ask for a link instead.",
   failed: "Signing in with Google didn't work. Please try again in a minute.",
 }
 
@@ -70,7 +72,7 @@ export default function SignInPage() {
         ))}
       </ul>
       <p className="text-[12px] text-text-secondary">
-        Got an email from someone using Applyr? <Link to="/opt-out" className="text-accent-sub hover:underline">Stop them</Link>
+        Got an email from someone using Applyr? <Link to="/opt-out" className="text-accent-sub hover:underline">Stop them</Link> · <Link to="/privacy" className="text-accent-sub hover:underline">Your data</Link>
       </p>
     </PlainPage>
   )

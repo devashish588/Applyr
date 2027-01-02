@@ -1,4 +1,4 @@
-"""Give an email account a new password (Applyr sends no reset emails).
+"""Give an email account a new password from the command line.
 
     python scripts/reset_password.py person@example.com
 """

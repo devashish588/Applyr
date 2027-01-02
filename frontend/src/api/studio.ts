@@ -20,6 +20,16 @@ export async function sendStudioChatMessage(jobId: number, message: string): Pro
   return data
 }
 
+/** Keep the letter as the person changed it. */
+export async function saveLetter(jobId: number, text: string): Promise<{ cover_letter_text: string; status: string }> {
+  return (await client.put(`/api/applications/studio/${jobId}/letter`, { text })).data
+}
+
+/** Keep this job's resume as the person changed it; null puts back what Applyr wrote. */
+export async function saveJobResume(jobId: number, text: string | null): Promise<any> {
+  return (await client.put(`/api/applications/studio/${jobId}/resume`, { text })).data.resume
+}
+
 export async function fetchStudioVersions(jobId: number): Promise<any[]> {
   const { data } = await client.get(`/api/applications/studio/${jobId}/versions`)
   return data.versions

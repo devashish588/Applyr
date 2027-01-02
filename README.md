@@ -105,7 +105,7 @@ scripts/                  # pilot_report.py
 
 ## First Visit
 
-1. Sign in with Google, or create an account with an email and password. Google needs `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`; email needs nothing. There are no reset emails: `python scripts/reset_password.py person@example.com` sets a new password.
+1. Sign in with Google, or create an account with an email and password. Google needs `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`; email needs nothing. A forgotten password is set again with Google (for a Gmail address), with an emailed link when `RESEND_API_KEY` and `FROM_EMAIL` are set, or with a link the owner makes in Settings. `python scripts/reset_password.py person@example.com` works too.
 2. Add a resume (PDF, Word or text). Applyr reads it and fills in the name, phone, links, city, roles and experience level. This works without an AI key.
 3. Check the details and choose **Find my jobs**. The first search starts.
 

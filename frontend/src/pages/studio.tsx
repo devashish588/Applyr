@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react"
+import { saveJobResume, saveLetter } from "@/api/studio"
+import { download } from "@/lib/download"
+import { showError } from "@/store/toast-store"
 import { Link, useNavigate, useParams } from "react-router-dom"
-import { ArrowLeft, Check, Copy, Download, FileText, Mail, RefreshCw, Send, Sparkles } from "lucide-react"
+import { ArrowLeft, Check, Copy, Download, FileText, Mail, RefreshCw, Send, Sparkles, Pencil } from "lucide-react"
 import { Topbar } from "@/components/layout/topbar"
 import { Badge, Button, Spinner } from "@/components/ui"
 import { LoadError } from "@/components/ui/load-error"
@@ -46,10 +49,13 @@ export default function StudioPage() {
 
   const loadLetters = () => {
     fetchStudioVersions(Number(jobId)).then((v) => setVersions(v || [])).catch(() => {})
-    fetchStudioChat(Number(jobId)).then((m) => setAsked((m || []).filter((x: any) => x.role === "user").map((x: any) => x.content))).catch(() => {})
+    fetchStudioChat(Number(jobId)).then((m) => setAsked((m || []).filter((x: any) => x.role === "user" && !x.content.startsWith("[Edited by hand]")).map((x: any) => x.content))).catch(() => {})
   }
 
-  const writeAgain = () => load(true)
+  const writeAgain = () => {
+    if (resume.made_by === "you" && !window.confirm("Your own changes to the resume will be replaced. Carry on?")) return
+    load(true)
+  }
   useEffect(() => { load(false) }, [jobId]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const ask = async () => {
@@ -77,6 +83,11 @@ export default function StudioPage() {
     } catch (e) {
       setChatError(`Couldn't bring that one back. ${errorReason(e)}`)
     }
+  }
+
+  const putResume = async (text: string | null) => {
+    const r = await saveJobResume(Number(jobId), text)
+    setStudio((p: any) => ({ ...p, tailored_resume: r, tailoring_proposal: r }))
   }
 
   const save = async () => {
@@ -108,7 +119,7 @@ export default function StudioPage() {
   const gaps: any[] = studio.skill_gaps || []
   const matched: string[] = studio.ats?.details?.matched_keywords || []
   const missing = gaps.filter((g) => g.gap_type === "UNSUPPORTED").map((g) => g.skill)
-  const file = (kind: string) => `${[job.company, job.title, kind].filter(Boolean).join(" ").replace(/[^\w ]+/g, "").replace(/ +/g, "_")}.txt`
+  const file = (kind: string) => `${[job.company, job.title, kind].filter(Boolean).join(" ").replace(/[^\w ]+/g, "").replace(/ +/g, "_")}`
 
   return (
     <>
@@ -144,7 +155,12 @@ export default function StudioPage() {
             </div>
           )}
 
-          <Document title="Cover letter" icon={<Mail className="h-4 w-4 text-accent" aria-hidden />} text={letter.text} file={file("cover letter")}
+          <Document title="Cover letter" icon={<Mail className="h-4 w-4 text-accent" aria-hidden />} text={letter.text} file={file("cover letter")} url={`/api/applications/studio/${jobId}/letter`}
+            onSave={async (text) => {
+              const r = await saveLetter(Number(jobId), text)
+              setStudio((p: any) => ({ ...p, cover_letter: { status: r.status, text: r.cover_letter_text } }))
+              loadLetters()
+            }}
             badge={letter.status === "READY" ? null : letter.status === "REQUIRES_REVIEW" ? "Check the facts" : "A start to edit"}
             hint={letter.status === "DRAFT" ? "A plain letter from your resume. Add a line on why this company before you send it." : letter.status === "REQUIRES_REVIEW" ? (letter.doubts?.length ? `Your resume doesn't back this up: ${letter.doubts.join(", ")}. Check it before you send the letter.` : "This version may say something your resume doesn't.") : undefined}>
             {letter.text && (
@@ -175,10 +191,12 @@ export default function StudioPage() {
             )}
           </Document>
 
-          <Document title="Your resume for this job" icon={<FileText className="h-4 w-4 text-accent" aria-hidden />} text={resume.preview} file={file("resume")}
-            hint={resume.made_by === "ai" ? "Put in order for this job by AI, using only what your resume says. Read it before you use it."
+          <Document title="Your resume for this job" icon={<FileText className="h-4 w-4 text-accent" aria-hidden />} text={resume.preview} file={file("resume")} url={`/api/applications/studio/${jobId}/resume`}
+            onSave={putResume}
+            hint={resume.made_by === "you" ? "Your own version for this job." : resume.made_by === "ai" ? "Put in order for this job by AI, using only what your resume says. Read it before you use it."
               : "Your own resume, with the skills this job asks for first."}
             empty={<p className="text-[13px] text-text-secondary">There's no resume to work from. <Link to="/resume" className="text-accent-sub hover:underline">Add yours</Link>, then press Write again.</p>}>
+            {resume.made_by === "you" && <button type="button" onClick={() => putResume(null).catch((e) => showError(`Couldn't put it back. ${errorReason(e)}`))} className="self-start text-[13px] text-accent-sub hover:underline">Go back to the one Applyr wrote</button>}
             {resume.suggestions?.length > 0 && <p className="text-[13px] text-text-secondary">You have {resume.suggestions.join(", ")}, and this job asks for {resume.suggestions.length === 1 ? "it" : "them"}: show where you used {resume.suggestions.length === 1 ? "it" : "them"}.</p>}
           </Document>
 
@@ -192,33 +210,56 @@ export default function StudioPage() {
   )
 }
 
-function Document({ title, icon, text, file, badge, hint, empty, children }: {
-  title: string; icon: React.ReactNode; text?: string | null; file: string; badge?: string | null; hint?: string; empty?: React.ReactNode; children?: React.ReactNode
+function Document({ title, icon, text, file, url, onSave, badge, hint, empty, children }: {
+  title: string; icon: React.ReactNode; text?: string | null; file: string; url: string; onSave: (text: string) => Promise<void>; badge?: string | null; hint?: string; empty?: React.ReactNode; children?: React.ReactNode
 }) {
   const [copied, setCopied] = useState(false)
   const copy = async () => {
     try { await navigator.clipboard.writeText(text || ""); setCopied(true); setTimeout(() => setCopied(false), 2000) } catch { /* the text can still be selected by hand */ }
   }
-  const download = () => {
-    const a = document.createElement("a")
-    a.href = URL.createObjectURL(new Blob([text || ""], { type: "text/plain" }))
-    a.download = file
-    a.click()
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+  const [making, setMaking] = useState<string | null>(null)
+  const get = async (kind: "pdf" | "docx") => {
+    setMaking(kind)
+    try { await download(`${url}.${kind}`, `${file}.${kind}`) } catch (e) { showError(`Couldn't make the file. ${errorReason(e)}`) } finally { setMaking(null) }
   }
+  const [draft, setDraft] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
+  const [problem, setProblem] = useState<string | null>(null)
+  const keep = async () => {
+    setSaving(true)
+    setProblem(null)
+    try { await onSave(draft!); setDraft(null) } catch (e) { setProblem(`Not saved. ${errorReason(e)}`) } finally { setSaving(false) }
+  }
+  const changed = draft !== null && draft !== text
+  useEffect(() => {
+    if (!changed) return
+    const ask = (e: BeforeUnloadEvent) => e.preventDefault()
+    window.addEventListener("beforeunload", ask)
+    return () => window.removeEventListener("beforeunload", ask)
+  }, [changed])
   return (
     <section className="space-y-4 rounded-xl border border-border bg-bg-secondary p-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="flex items-center gap-2 text-sm font-semibold">{icon} {title} {badge && <Badge variant="amber">{badge}</Badge>}</h2>
-        {text && (
-          <div className="flex gap-2">
-            <Button size="xs" variant="secondary" onClick={copy}>{copied ? <Check className="h-3 w-3" aria-hidden /> : <Copy className="h-3 w-3" aria-hidden />}{copied ? "Copied" : "Copy"}</Button>
-            <Button size="xs" variant="secondary" onClick={download}><Download className="h-3 w-3" aria-hidden />Download</Button>
+        {text && draft === null && (
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" variant="secondary" onClick={() => setDraft(text)}><Pencil className="h-3 w-3" aria-hidden />Edit</Button>
+            <Button size="sm" variant="secondary" onClick={copy}>{copied ? <Check className="h-3 w-3" aria-hidden /> : <Copy className="h-3 w-3" aria-hidden />}{copied ? "Copied" : "Copy"}</Button>
+            <Button size="sm" variant="secondary" disabled={!!making} onClick={() => get("pdf")}><Download className="h-3 w-3" aria-hidden />{making === "pdf" ? "Making…" : "PDF"}</Button>
+            <Button size="sm" variant="secondary" disabled={!!making} onClick={() => get("docx")}><Download className="h-3 w-3" aria-hidden />{making === "docx" ? "Making…" : "Word"}</Button>
           </div>
         )}
       </div>
       {hint && text && <p className="text-[13px] text-text-secondary">{hint}</p>}
-      {text ? <div tabIndex={0} className="max-h-[420px] overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-black/20 p-4 text-[13px] leading-relaxed">{text}</div>
+      {draft !== null ? (
+        <div className="space-y-3">
+          <textarea aria-label={title} value={draft} onChange={(e) => setDraft(e.target.value)} rows={18} autoFocus
+            className="w-full rounded-lg border border-border bg-black/20 p-4 text-[13px] leading-relaxed outline-none focus:border-accent/60" />
+          {problem && <p role="alert" className="text-[13px] text-coral">{problem}</p>}
+          <div className="flex gap-2"><Button size="sm" disabled={saving || !changed || !draft.trim()} onClick={keep}>{saving ? "Saving…" : "Save"}</Button>
+            <Button size="sm" variant="ghost" disabled={saving} onClick={() => { setDraft(null); setProblem(null) }}>Don't change it</Button></div>
+        </div>
+      ) : text ? <div tabIndex={0} className="max-h-[420px] overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-black/20 p-4 text-[13px] leading-relaxed">{text}</div>
         : empty ?? <p className="text-[13px] text-text-secondary">Nothing written yet. Press Write again below.</p>}
       {children}
     </section>

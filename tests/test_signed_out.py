@@ -87,7 +87,7 @@ def test_too_many_sign_in_attempts_returns_to_the_app(web, monkeypatch):
     web.limiter.reset()
     try:
         c = _visitor(web)
-        assert {c.get("/api/auth/login").headers["Location"] for _ in range(20)} == {"https://accounts.google.com/x"}
+        assert {c.get("/api/auth/login").headers["Location"] for _ in range(200)} == {"https://accounts.google.com/x"}
         assert _reason(c.get("/api/auth/login")) == "busy"
     finally:
         web.limiter.reset()

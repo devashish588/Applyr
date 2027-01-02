@@ -641,7 +641,15 @@ class MasterResumeService:
                     return None
                 row = dict(row)
                 cur.execute("UPDATE resumes SET active=FALSE, status='INACTIVE' WHERE id=%s", (row["id"],))
+                if user_id is not None:  # removed means gone: what it said and the file, not only the switch
+                    cur.execute("UPDATE resumes SET parsed_json=NULL, skills_json=NULL, roles_json=NULL, health_json=NULL WHERE id=%s", (row["id"],))
+                    cur.execute("SELECT to_regclass('resume_files') IS NOT NULL AS there")
+                    if cur.fetchone()["there"]:
+                        cur.execute("DELETE FROM resume_files WHERE resume_id=%s", (row["id"],))
             conn.commit()
+            if user_id is not None:
+                from core.services.auth_service import forget_files
+                forget_files([row.get("stored_path")])
             # Legacy global cache/pointer files only apply to the legacy
             # single-user path; never wipe them on behalf of a real user.
             if user_id is None:

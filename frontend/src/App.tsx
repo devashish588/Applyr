@@ -5,6 +5,9 @@ import { ErrorBoundary } from "@/components/error-boundary"
 import { AuthGate } from "@/components/auth-gate"
 import { AppLayout } from "@/components/layout/app-layout"
 import OptOutPage from "@/pages/opt-out"
+import ForgotPasswordPage from "@/pages/forgot-password"
+import ResetPasswordPage from "@/pages/reset-password"
+import PrivacyPage from "@/pages/privacy"
 import DashboardPage from "@/pages/dashboard"
 import ForYouPage from "@/pages/for-you"
 import WelcomePage, { welcomeSkipped } from "@/pages/welcome"
@@ -97,6 +100,9 @@ export default function App() {
           </Route>
           </Route>
           <Route path="/opt-out" element={<OptOutPage />} />
+          <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+          <Route path="/reset-password" element={<ResetPasswordPage />} />
+          <Route path="/privacy" element={<PrivacyPage />} />
           <Route path="/login" element={<Navigate to="/" replace />} />
           <Route path="/jobs" element={<Navigate to="/discover" replace />} />
           <Route path="*" element={<NotFoundPage />} />

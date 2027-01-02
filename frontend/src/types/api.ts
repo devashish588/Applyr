@@ -10,6 +10,8 @@ export interface AuthUser {
   email: string
   name: string | null
   llm_provider: string | null
+  /** False for an account that signs in with Google. */
+  has_password?: boolean
 }
 
 export interface AuthStatus {
